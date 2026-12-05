@@ -865,6 +865,39 @@ REVIEW20_OUTSIDE = [
 ]
 OUTSIDE += REVIEW20_OUTSIDE
 
+# accept6 D3 (deferred): a here-doc commit message is not read, so each of these asks, as at ee09d832
+D3_OUTSIDE = [
+    # accept6 D3 DEFERRED (owner 12-04 19:30): Claude's heredoc commit command is not read;
+    # it asks, as at ee09d832 (workaround: Allow once)
+    ('bash', 'git add README.md && git commit -m "$(cat <<\'EOF\'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"'),
+    ('bash', 'cd src && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -a -m "$(cat <<\'EOF\'\nUse `code`, $(not run), \'quotes\', "dq", #hash and ../x\nEOF\n)" && git log -1'),
+    ('bash', 'git commit --amend --no-edit -m "$(cat <<\'EOF\'\nmsg (with parens)\nEOF\n)"'),
+    # rev2 run 35 F1b: Bash 3.2 skips a `(` after a word-initial `#` in its $( ) scan
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\n# (\n) $(touch ../pwned1) (\n)\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\na # ( comment\n) $(touch ../pwned4) (\n)\nEOF\n)"'),
+    # Bash 3.2 (the stock macOS Bash) scans the command substitution without here-doc
+    # awareness.  A message `)` can therefore close `$(` and expose the rest as shell.
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\n)"; touch ../pwned1; echo "(\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nline one\n)\n"; touch ../pwned10; echo "\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nx)"; touch ../pwned12 #\nEOF\n)"'),
+    ('bash', 'rm "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<EOF\n$(rm ../victim)\nEOF\n)"'),
+    ('bash', 'git commit -m # x -m "$(cat <<\'EOF\'\nmsg\nrm ../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF)"\nrm ../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\n  EOF\nrm ../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\r\nmsg\r\nEOF\r\n)"; rm ../victim'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" ; rm ../victim'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" > ../out.txt'),
+    ('bash', 'git commit -m\\ "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
+    ('bash', 'GIT_DIR=../x git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -F -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"x ; rm ../victim'),
+    ('bash', 'echo \'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"\' ; rm ../victim'),
+    ('', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+]
+OUTSIDE += D3_OUTSIDE
+
 
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),

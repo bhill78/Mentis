@@ -203,6 +203,76 @@ def is_protected(path: str, roots: list[str] | None = None) -> bool:
                                          else protected_roots()))
 
 
+#: Names that make a location protected wherever they are (the native reader's
+#: `protected_spelling` components): no run's own directory is one, or holds one.
+PROTECTED_NAMES = {".ssh", ".codex", ".claude", ".gemini", ".kimi", ".aws", ".azure",
+                   ".gnupg", ".docker", ".kube", ".mentis-ambient-backup",
+                   ".git-credentials", ".npmrc", ".pypirc", ".netrc", "_netrc"}
+
+#: THE RUN'S OWN FILES (accept6 D2): the directories its runtime saves this session's
+#: own oversize tool results in, as MARS declared them (`own_files`, `describe` sets it
+#: from the request). A READ strictly inside one is the run reading back what it was
+#: handed, not a protected location; anything else there is as before.
+_OWN_FILES: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "_OWN_FILES", default=())
+
+
+def own_file_dirs(declared, roots: list[str]) -> tuple[str, ...]:
+    """The declared own-file directories this reader accepts: absolute, spelt without
+    `.`/`..`, not protected-named themselves, and holding neither the home directory nor
+    any protected root (a Brain, MARS's data, a credential store). Anything else is
+    ignored: then its files are read as before (fail closed)."""
+    if not isinstance(declared, (list, tuple)):
+        return ()
+    home = os.path.expanduser("~")
+    out: list[str] = []
+    for d in declared[:16]:
+        if not isinstance(d, str) or not d or "\0" in d or not os.path.isabs(d):
+            continue
+        parts = [x for x in re.split(r"[\\/]+", d) if x]
+        if not parts or any(x in (".", "..") for x in parts) \
+                or parts[-1].casefold() in PROTECTED_NAMES:
+            continue
+        if any(inside(r, d) for r in [home, *roots] if r):
+            continue
+        # not inside a Brain or other data root (a credential store, protected by its
+        # name, may hold it: `~/.claude/projects/...`)
+        if any(inside(d, r) for r in roots
+               if r and os.path.basename(r.rstrip("\\/")).casefold() not in PROTECTED_NAMES):
+            continue
+        out.append(d)
+    return tuple(out)
+
+
+def _within_spelt(path: str, root: str) -> bool:
+    """`path` inside `root` as written (`..` resolved, links not followed)."""
+    try:
+        p = os.path.normcase(os.path.abspath(path))
+        r = os.path.normcase(os.path.abspath(root))
+        return os.path.commonpath([p, r]) == r
+    except (ValueError, OSError):
+        return False
+
+
+def own_file(path: str, dirs: tuple[str, ...] | None = None) -> bool:
+    """Whether reading `path` reads the run's own saved files: inside a declared
+    directory both as written and as it really is (`inside` follows links), with no
+    protected name below it and no secret name."""
+    dirs = _OWN_FILES.get() if dirs is None else dirs
+    if not dirs or not isinstance(path, str) or _SECRET_NAMES.search(path.replace("/", os.sep)):
+        return False
+    for d in dirs:
+        if not (_within_spelt(path, d) and inside(path, d)):
+            continue
+        below = [os.path.relpath(os.path.abspath(path), os.path.abspath(d)),
+                 os.path.relpath(norm(path), norm(d))]
+        if any(x.casefold() in PROTECTED_NAMES or x == ".."
+               for rel in below for x in re.split(r"[\\/]+", rel)):
+            continue
+        return True
+    return False
+
+
 def is_guarded(path: str, root: str) -> bool:
     try:
         rel = os.path.relpath(norm(path), norm(root))
@@ -3425,6 +3495,19 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
              shell: str | None = None) -> Operation:
     """One permission request as an operation, checked against these
     workspaces and permitted categories."""
+    roots = protected if protected is not None else protected_roots()
+    # THE RUN'S OWN FILES as MARS declared them for its session (accept6 D2)
+    token = _OWN_FILES.set(own_file_dirs(request.get("own_files"), roots))
+    try:
+        return _describe(request, cwd=cwd, workspaces=workspaces, categories=categories,
+                         protected=roots, run_workspace=run_workspace, shell=shell)
+    finally:
+        _OWN_FILES.reset(token)
+
+
+def _describe(request: dict, *, cwd: str | None, workspaces: list[str],
+              categories, protected: list[str], run_workspace: str | None,
+              shell: str | None) -> Operation:
     tool = request.get("tool_call") or {}
     kind = tool.get("kind")
     title = " ".join(str(tool.get("title") or "").split())
@@ -3837,7 +3920,9 @@ def _check(op: Operation, *, writes, unknown, runs_in, reads, workspaces, catego
     outside: list[str] = []
     ws = [w for w in workspaces if w]
     touched = list(writes) + [r for r in (runs_in or []) if r]
-    protected_hit = [p for p in [*touched, *reads] if is_protected(p, roots)]
+    # A READ of the run's own saved files is its own (accept6 D2); never a write or a run
+    protected_hit = [p for p in [*touched, *(r for r in reads if not own_file(r))]
+                     if is_protected(p, roots)]
     if protected_hit:
         outside.append(f"it touches a protected location ({protected_hit[0]}): "
                        f"Brains, MARS data and credentials are never part of a task")

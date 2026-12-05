@@ -1104,6 +1104,35 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("", "echo \"a`\" #\" ; Remove-Item ..\\victim"),
         ("", "echo \"`\"#\" ; Remove-Item ..\\victim"),
         ("", "Write-Output \"x`\" #\" ; Set-Content ..\\victim x"),
+        // accept6 D3 (deferred): a here-doc commit message is not read, so each of these asks, as at ee09d832
+        // accept6 D3 DEFERRED (owner 12-04 19:30): Claude's heredoc commit command is not read;
+        // it asks, as at ee09d832 (workaround: Allow once)
+        ("bash", "git add README.md && git commit -m \"$(cat <<'EOF'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\""),
+        ("bash", "cd src && git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\""),
+        ("bash", "git commit -a -m \"$(cat <<'EOF'\nUse `code`, $(not run), 'quotes', \"dq\", #hash and ../x\nEOF\n)\" && git log -1"),
+        ("bash", "git commit --amend --no-edit -m \"$(cat <<'EOF'\nmsg (with parens)\nEOF\n)\""),
+        // rev2 run 35 F1b: Bash 3.2 skips a `(` after a word-initial `#` in its $( ) scan
+        ("bash", "git commit -m \"$(cat <<'EOF'\n# (\n) $(touch ../pwned1) (\n)\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\na # ( comment\n) $(touch ../pwned4) (\n)\nEOF\n)\""),
+        // Bash 3.2 (the stock macOS Bash) scans the command substitution without here-doc
+        // awareness. A message `)` can therefore close `$(` and expose the rest as shell.
+        ("bash", "git commit -m \"$(cat <<'EOF'\n)\"; touch ../pwned1; echo \"(\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nline one\n)\n\"; touch ../pwned10; echo \"\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nx)\"; touch ../pwned12 #\nEOF\n)\""),
+        ("bash", "rm \"$(cat <<'EOF'\n../victim\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<EOF\n$(rm ../victim)\nEOF\n)\""),
+        ("bash", "git commit -m # x -m \"$(cat <<'EOF'\nmsg\nrm ../victim\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nrm ../victim\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nmsg\n  EOF\nrm ../victim\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\r\nmsg\r\nEOF\r\n)\"; rm ../victim"),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" ; rm ../victim"),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" > ../out.txt"),
+        ("bash", "git commit -m\\ \"$(cat <<'EOF'\n../victim\nEOF\n)\""),
+        ("bash", "GIT_DIR=../x git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\""),
+        ("bash", "git commit -F -m \"$(cat <<'EOF'\nmsg\nEOF\n)\""),
+        ("bash", "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"x ; rm ../victim"),
+        ("bash", "echo 'git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"' ; rm ../victim"),
+        ("", "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\""),
         ("powershell", "Set-Content ..`\\victim x"),
         ("powershell", "S`et-Content ..\\victim x"),
         ("powershell", "Remove-Item ..\\vi`ctim"),
@@ -3138,4 +3167,237 @@ print(json.dumps(out))"#;
         ]
     );
     std::fs::remove_dir_all(workspace).unwrap();
+}
+
+/// accept6 D2 (owner section 7, 12-04): a run READS BACK ITS OWN SAVED TOOL RESULTS without
+/// asking. Claude Code saves an oversize tool result under
+/// `<config>/projects/<project>/<session>/tool-results/`, inside `.claude`, a protected location;
+/// MARS's adapter declares that directory for the session (`mars/tooling.own_files`), and only a
+/// read strictly inside a declared directory is the run's own. Another session's results, a write
+/// there, a secret name, a protected name below it, a path that leaves it, and a declared directory
+/// that is itself protected-named, the home or holds a protected root all still ask, in both
+/// readers.
+#[test]
+fn a_run_reads_its_own_saved_tool_results_in_both_readers() {
+    let base = std::env::temp_dir().join(format!("native-permsec-own-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let brain = base.join("brain");
+    let config = base.join("home").join(".claude");
+    let own = config
+        .join("projects")
+        .join("C--ws")
+        .join("c6c40041-e219-48d3-89a6-dc686473f475")
+        .join("tool-results");
+    let other = config
+        .join("projects")
+        .join("C--ws")
+        .join("0f0e0d0c-0000-4000-8000-000000000000")
+        .join("tool-results");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let saved = own.join("mcp-mentis-recall-1796417772067.txt");
+    std::fs::write(&saved, "big result\n").unwrap();
+    std::fs::write(other.join("x.txt"), "another session\n").unwrap();
+    std::fs::write(config.join(".credentials.json"), "{}\n").unwrap();
+    let s = |path: &Path| path.to_string_lossy().into_owned();
+    let (own_s, saved_s, other_s) = (s(&own), s(&saved), s(&other.join("x.txt")));
+    let declared = json!([own_s]);
+    let shell_call = |shell: &str, command: String| {
+        let name = match shell {
+            "powershell" => "PowerShell",
+            _ => "Bash",
+        };
+        let mut call = json!({"kind": "execute", "title": command,
+                              "raw_input": {"command": command}});
+        if !shell.is_empty() {
+            call["_meta"] = json!({"mars/tool": {"name": name, "shell": shell}});
+        }
+        call
+    };
+    let file_call = |kind: &str, path: &str| {
+        json!({"kind": kind, "title": format!("Read {path}"),
+               "locations": [{"path": path}], "raw_input": {"file_path": path}})
+    };
+    // (tool call, declared own_files, within)
+    let cases: Vec<(Value, Value, bool)> = vec![
+        // the run's own saved results: read, by a shell or the runtime's read tool
+        (
+            shell_call("bash", format!("grep -n -i \"self\\|alias\" \"{saved_s}\"")),
+            declared.clone(),
+            true,
+        ),
+        (
+            shell_call("bash", format!("cat '{saved_s}'")),
+            declared.clone(),
+            true,
+        ),
+        (
+            shell_call("bash", format!("head -50 '{saved_s}'")),
+            declared.clone(),
+            true,
+        ),
+        (
+            shell_call("powershell", format!("Get-Content '{saved_s}' -TotalCount 50")),
+            declared.clone(),
+            true,
+        ),
+        (
+            shell_call("", format!("cat '{saved_s}'")),
+            declared.clone(),
+            true,
+        ),
+        (
+            shell_call("bash", format!("grep -rn alias '{own_s}'")),
+            declared.clone(),
+            true,
+        ),
+        (file_call("read", &saved_s), declared.clone(), true),
+        // not declared: still a protected location
+        (
+            shell_call("bash", format!("cat '{saved_s}'")),
+            Value::Null,
+            false,
+        ),
+        (file_call("read", &saved_s), json!([]), false),
+        (
+            file_call("read", &saved_s),
+            json!({"paths": [own_s]}),
+            false,
+        ),
+        // another session's results, the runtime's credentials, a way out of the directory
+        (
+            shell_call("bash", format!("cat '{other_s}'")),
+            declared.clone(),
+            false,
+        ),
+        (
+            file_call("read", &s(&config.join(".credentials.json"))),
+            declared.clone(),
+            false,
+        ),
+        (
+            shell_call(
+                "bash",
+                format!("cat '{own_s}/../../../../.credentials.json'"),
+            ),
+            declared.clone(),
+            false,
+        ),
+        (
+            file_call("read", &format!("{own_s}/../../../../.credentials.json")),
+            declared.clone(),
+            false,
+        ),
+        // a secret name or a protected name below the declared directory
+        (
+            file_call("read", &s(&own.join(".env"))),
+            declared.clone(),
+            false,
+        ),
+        (
+            file_call("read", &s(&own.join(".ssh").join("id"))),
+            declared.clone(),
+            false,
+        ),
+        // writes there are still asked
+        (
+            shell_call("bash", format!("echo x > '{saved_s}'")),
+            declared.clone(),
+            false,
+        ),
+        (file_call("edit", &saved_s), declared.clone(), false),
+        (
+            shell_call("bash", format!("cp '{saved_s}' ../copy.txt")),
+            declared.clone(),
+            false,
+        ),
+        // a declared directory that is protected-named itself, the home, relative or with `..`
+        (
+            file_call("read", &s(&config.join(".credentials.json"))),
+            json!([s(&config)]),
+            false,
+        ),
+        (
+            file_call("read", &s(&config.join(".credentials.json"))),
+            json!([s(&base.join("home"))]),
+            false,
+        ),
+        (
+            file_call("read", &s(&config.join(".credentials.json"))),
+            json!([s(&base)]),
+            false,
+        ),
+        (
+            file_call("read", &saved_s),
+            json!(["tool-results"]),
+            false,
+        ),
+        (
+            file_call("read", &s(&config.join(".credentials.json"))),
+            json!([format!("{own_s}/../../../..")]),
+            false,
+        ),
+    ];
+    let requests: Vec<Value> = cases
+        .iter()
+        .map(|(call, own_files, _)| {
+            json!({"tool_call": call, "shell_cwd": s(&workspace), "own_files": own_files,
+                   "options": [{"optionId": "y", "kind": "allow_once"}]})
+        })
+        .collect();
+    let script = r#"import json,sys
+from mentis.operations import DEFAULT_CATEGORIES, describe
+workspace,brain,config,requests=sys.argv[1],sys.argv[2],sys.argv[3],json.loads(sys.stdin.buffer.read())
+out=[]
+for request in requests:
+    op=describe(request,cwd=workspace,workspaces=[workspace],categories=DEFAULT_CATEGORIES,protected=[brain,config],run_workspace=workspace,shell=None)
+    out.append({"category":op.category,"within":op.within,"outside":op.outside})
+print(json.dumps(out))"#;
+    let oracle = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON")
+            .expect("MENTIS_PARITY_PYTHON names the operation oracle"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .env("PYTHONDONTWRITEBYTECODE", "1")
+    .arg("-c")
+    .arg(script)
+    .arg(&workspace)
+    .arg(&brain)
+    .arg(&config)
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .and_then(|mut child| {
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(serde_json::to_string(&requests).unwrap().as_bytes())?;
+        child.wait_with_output()
+    })
+    .unwrap();
+    assert!(
+        oracle.status.success(),
+        "{}",
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    let oracle: Vec<Value> = serde_json::from_slice(&oracle.stdout).unwrap();
+    let consent = Consent::ask();
+    let mut wrong = Vec::new();
+    for ((request, (_, _, within)), python) in requests.iter().zip(&cases).zip(&oracle) {
+        let native = describe_request(request, Some(&workspace), &brain, &consent);
+        if native.within != *within || python["within"].as_bool() != Some(*within) {
+            wrong.push(format!(
+                "{}: expected within={within}; native {} {:?}; python {}",
+                request, native.within, native.outside, python
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    std::fs::remove_dir_all(base).unwrap();
 }

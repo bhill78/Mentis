@@ -1694,7 +1694,168 @@ fn hard_secret_rules() -> Vec<String> {
     rules
 }
 
+thread_local! {
+    /// THE RUN'S OWN FILES (accept6 D2) for the request being read: the directories its runtime
+    /// saves this session's own oversize tool results in, as MARS declared them (`own_files`;
+    /// [`classify`] sets it for one request). A READ strictly inside one is the run reading back
+    /// what it was handed, not a protected location (Python's `_OWN_FILES`).
+    static OWN_FILES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Names that make a location protected wherever they are ([`protected_spelling`]).
+const PROTECTED_NAMES: [&str; 16] = [
+    ".ssh",
+    ".codex",
+    ".claude",
+    ".gemini",
+    ".kimi",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".docker",
+    ".kube",
+    ".mentis-ambient-backup",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "_netrc",
+];
+
+fn protected_name(part: &std::ffi::OsStr) -> bool {
+    let part = part.to_string_lossy().to_ascii_lowercase();
+    PROTECTED_NAMES.contains(&part.as_str())
+}
+
+/// The roots no run's own directory may be in or hold (Python's non-credential protected roots):
+/// the Brain, MARS's data, Mentis's and MARS's local data, `MENTIS_PROTECTED_PATHS`.
+fn data_roots(brain: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![brain.to_path_buf()];
+    if let Some(root) = std::env::var_os("MARS_DATA_DIR").filter(|root| !root.is_empty()) {
+        roots.push(PathBuf::from(root));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|root| !root.is_empty()) {
+        roots.push(PathBuf::from(&local).join("Mentis"));
+        roots.push(PathBuf::from(&local).join("mars"));
+    }
+    if let Some(extra) = std::env::var_os("MENTIS_PROTECTED_PATHS") {
+        roots.extend(std::env::split_paths(&extra).filter(|root| !root.as_os_str().is_empty()));
+    }
+    roots
+}
+
+fn home_dir() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The declared own-file directories this reader accepts (Python's `own_file_dirs`): absolute,
+/// spelt without `.`/`..`, not protected-named themselves, not inside the Brain or another data
+/// root, and holding neither the home directory nor any protected root. Anything else is
+/// ignored: then its files are read as before (fail closed).
+fn own_file_dirs(declared: Option<&Value>, brain: &Path) -> Vec<PathBuf> {
+    let Some(declared) = declared.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let data = data_roots(brain);
+    let home = home_dir();
+    declared
+        .iter()
+        .take(16)
+        .filter_map(Value::as_str)
+        .filter(|dir| !dir.is_empty() && !dir.contains('\0'))
+        .map(PathBuf::from)
+        .filter(|dir| {
+            dir.is_absolute()
+                && dir
+                    .components()
+                    .all(|part| !matches!(part, Component::CurDir | Component::ParentDir))
+                && dir.file_name().is_some_and(|name| !protected_name(name))
+                && !data
+                    .iter()
+                    .any(|root| path_within(dir, root) || path_within(root, dir))
+                && !home.as_deref().is_some_and(|home| path_within(home, dir))
+        })
+        .collect()
+}
+
+/// `path` inside `root` as written (`..` resolved, links not followed).
+fn within_spelt(path: &Path, root: &Path) -> bool {
+    let spelt = |path: &Path| {
+        clean_components(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+    };
+    let (path, root) = (spelt(path), spelt(root));
+    if cfg!(windows) {
+        let path = path.to_string_lossy().to_ascii_lowercase();
+        let root = root.to_string_lossy().to_ascii_lowercase();
+        let root = root.trim_end_matches(['\\', '/']);
+        path == root
+            || path.starts_with(root)
+                && path[root.len()..].starts_with(['\\', '/'])
+    } else {
+        path.starts_with(root)
+    }
+}
+
+/// Whether reading `path` reads the run's own saved files (Python's `own_file`): inside a
+/// declared directory both as written and as it really is, with no protected name below it and
+/// no secret name.
+fn own_file(path: &Path) -> bool {
+    if secret_path(path) {
+        return false;
+    }
+    let spelt = |path: &Path| {
+        clean_components(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+    };
+    // What lies below `dir` in `path` (both already known to be inside it): the components past
+    // the directory's own, each a plain name that is not protected.
+    let clean_below = |path: PathBuf, dir: PathBuf| {
+        let skip = dir.components().count();
+        path.components().count() >= skip
+            && path.components().skip(skip).all(
+                |part| matches!(part, Component::Normal(name) if !protected_name(name)),
+            )
+    };
+    OWN_FILES.with(|dirs| {
+        dirs.borrow().iter().any(|dir| {
+            within_spelt(path, dir)
+                && path_within(path, dir)
+                && clean_below(spelt(path), spelt(dir))
+                && clean_below(physical(path), physical(dir))
+        })
+    })
+}
+
+/// Sets [`OWN_FILES`] for one request and restores the previous value when dropped.
+struct OwnFiles(Vec<PathBuf>);
+
+impl OwnFiles {
+    fn set(dirs: Vec<PathBuf>) -> Self {
+        Self(OWN_FILES.with(|own| own.replace(dirs)))
+    }
+}
+
+impl Drop for OwnFiles {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.0);
+        OWN_FILES.with(|own| *own.borrow_mut() = previous);
+    }
+}
+
 fn classify(
+    request: &Value,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+) -> OperationEvidence {
+    // THE RUN'S OWN FILES as MARS declared them for its session (accept6 D2)
+    let _own = OwnFiles::set(own_file_dirs(request.get("own_files"), brain));
+    classify_request(request, workspace, brain, consent)
+}
+
+fn classify_request(
     request: &Value,
     workspace: Option<&Path>,
     brain: &Path,
@@ -1780,7 +1941,11 @@ fn classify(
         .map(Path::to_path_buf)
         .chain(consent.workspaces.iter().map(PathBuf::from))
         .collect::<Vec<_>>();
-    let protected = paths.iter().find(|path| protected_path(path, brain));
+    // A READ of the run's own saved files is its own (accept6 D2); never a write
+    let reading = matches!(kind, "read" | "search" | "think");
+    let protected = paths
+        .iter()
+        .find(|path| protected_path(path, brain) && !(reading && own_file(path)));
     let in_workspaces = !paths.is_empty()
         && paths
             .iter()
@@ -3330,9 +3495,10 @@ fn classify_args(
             secret.display()
         ));
     }
+    // A READ of the run's own saved files is its own (accept6 D2); never a write or a run
     if let Some(protected) = writes
         .iter()
-        .chain(reads.iter())
+        .chain(reads.iter().filter(|path| !own_file(Path::new(path))))
         .chain(runs_in.iter().flatten())
         .chain(code.iter())
         .map(Path::new)
@@ -8365,6 +8531,9 @@ pub struct SessionFacts {
     /// Shell calls seen in the session (`kind: execute`): two distinct ids are all the rule
     /// needs ("another call than this one ran").
     executed: Vec<String>,
+    /// Where the runtime saves this session's own oversize tool results, as MARS declared it
+    /// (`own_files`, `how: declared`; accept6 D2): Python's `_RunState.own_files`.
+    own_files: Vec<String>,
 }
 
 impl SessionFacts {
@@ -8380,11 +8549,23 @@ impl SessionFacts {
             .and_then(|reported| reported.get("command_cwd"))
             .and_then(Value::as_str)
             == Some("session");
+        let own_files = reported
+            .and_then(|reported| reported.get("own_files"))
+            .filter(|fact| fact.get("how").and_then(Value::as_str) == Some("declared"))
+            .and_then(|fact| fact.get("paths"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect();
         Self {
             workspace: workspace.map(str::to_owned),
             shell,
             commands_start_in_session,
             executed: Vec::new(),
+            own_files,
         }
     }
 
@@ -8438,6 +8619,7 @@ impl SessionFacts {
             "options": params.get("options").cloned().unwrap_or(Value::Null),
             "shell": self.shell,
             "shell_cwd": self.shell_cwd(call),
+            "own_files": self.own_files,
         })
     }
 }
@@ -8993,6 +9175,26 @@ mod tests {
             SessionFacts::new(Some("C:/ws"), Some(&observed)).request(&shell("a"))["shell"],
             Value::Null
         );
+        // accept6 D2: where the runtime saves the session's own tool results, only as declared.
+        assert_eq!(request["own_files"], json!([]));
+        let own = json!({"own_files": {"paths": ["C:/c/projects/p/s/tool-results", 3, ""],
+                                       "how": "declared"}});
+        assert_eq!(
+            SessionFacts::new(Some("C:/ws"), Some(&own)).request(&shell("a"))["own_files"],
+            json!(["C:/c/projects/p/s/tool-results"])
+        );
+        for reported in [
+            json!({"own_files": {"paths": ["C:/x"], "how": "not-reported"}}),
+            json!({"own_files": {"paths": "C:/x", "how": "declared"}}),
+            json!({"own_files": ["C:/x"]}),
+        ] {
+            assert_eq!(
+                SessionFacts::new(Some("C:/ws"), Some(&reported)).request(&shell("a"))
+                    ["own_files"],
+                json!([]),
+                "{reported}"
+            );
+        }
         // A shell_cwd reported as not known is not the workspace.
         let unknown = json!({"tool_call": {"kind": "execute", "title": "touch x",
                              "rawInput": {"command": "touch x"}}, "shell_cwd": null,
