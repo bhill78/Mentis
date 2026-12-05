@@ -947,19 +947,23 @@ fn supervise(shared: &Shared, process_started: f64) {
     supervise_with(writer, ReleaseLaunch::from_shared(shared), held_runs(shared), started);
 }
 
-fn held_runs(shared: &Shared) -> Vec<String> {
-    shared
-        .native_control
-        .active()
-        .into_iter()
-        .map(|(run, _)| run)
-        .collect()
+fn held_runs(shared: &Shared) -> Vec<crate::supervision::HeldRun> {
+    let (_, observed) = shared.mars.runs().observed();
+    shared.native_control.active().into_iter().filter_map(|(run, _)| {
+        let row = observed.get(&run)?;
+        let event_at = serde_json::from_str::<serde_json::Value>(row.last_event.text()).ok()
+            .and_then(|event| event.get("at").and_then(serde_json::Value::as_f64));
+        Some(crate::supervision::HeldRun {
+            start: run,
+            last_event_at: event_at.unwrap_or(row.opened_at),
+        })
+    }).collect()
 }
 
 fn supervise_with(
     writer: mentis_record::write::Writer,
     launch: ReleaseLaunch,
-    held: Vec<String>,
+    held: Vec<crate::supervision::HeldRun>,
     started: f64,
 ) {
     match crate::supervision::pass(&writer, &launch.root, epoch(), started, &held, &fresh) {
@@ -988,6 +992,11 @@ fn supervise_with(
                     },
                     format!("{request} ({because})"),
                 );
+            }
+            for run in done.cancel {
+                if launch.control.cancel_run(&run).is_none() {
+                    say(&format!("the stale run {run} is not one this server holds"));
+                }
             }
             dispatch_asked(&writer, &launch, done.dispatch);
         }

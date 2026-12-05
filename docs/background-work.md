@@ -201,6 +201,13 @@ spent rediscovering that it still waits.
   (`work-continued`, part (d)) was recorded more than its pause + 1800 s ago and nothing started
   (its start was lost to a server restart). A stall already acted on (same basis) is passed over
   without counting against the pass's bound.
+- **Stale process-owned runs**: process ownership is not liveness by itself. The front supplies
+  each owned start with its latest MARS event time (or its open time before the first event). With
+  no runtime event for `HELD_STALE_S` = **1800 s**, the pass records the stall as Activity / Needs
+  You and then asks the front to cancel that exact run. A learning evaluation is a small bounded
+  reading and uses `LEARNING_STALE_S` = **300 s**. This check comes before the durable Work-state
+  exclusions above because a stale live-registry entry can outlast a claim or other recorded state;
+  it must not count as live forever or hold a deployment drain.
 - **What it may do, per pass at most `ACT_MOST` = 5 requests, one decision each**: record an
   abandoned run's end (`delivery-failed`, `terminal: interrupted`, cause `environment`), and
   continue the work through the native dispatch door, at most `RELAUNCH_ATTEMPTS` = **2** times per
@@ -211,14 +218,16 @@ spent rediscovering that it still waits.
   only when the basis is an abandoned start or a failed end; a lost bounded continuation is told
   its continuation was recorded but no run of it started. After
   that, one question per stall (`work-supervised` `action: asked`, never twice for one basis): to
-  the Work's coordinator, else the owner.
+  the Work's coordinator, else the owner. A stale process-owned run is cancelled only after this
+  durable report commits.
 - **What it may not do**: decide scope, change a Workflow, consent, grants or coordination,
   override an owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the
   window. It never writes governance.
 - **Tests**: `tests/supervision.rs` (`the_liveness_pass_keeps_to_its_bounds`: one pass acts on at
   most 5, a stall is acted on once, no request is continued more than twice over ten passes, off
   means nothing is read or written; `a_run_this_process_holds_or_began_is_never_abandoned`;
-  `a_pass_is_never_sooner_than_its_cadence`); `door_query_plans` plans both reads.
+  `a_pass_is_never_sooner_than_its_cadence`; `a_held_run_with_no_runtime_event_is_reported_stale_and_cancelled`;
+  `an_idle_learning_evaluation_does_not_linger_as_a_running_run`); `door_query_plans` plans both reads.
 
 ### 4. (d) Bounded continuation of a long-running assignment (`dependency.rs`)
 

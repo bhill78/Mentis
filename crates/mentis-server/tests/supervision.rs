@@ -197,6 +197,68 @@ fn a_run_this_process_holds_or_began_is_never_abandoned() {
     task.join();
 }
 
+/// P2a: process ownership is not proof of liveness forever. A run whose runtime feed has emitted
+/// nothing within the bound is shown in Activity / Needs You and cancelled after that report.
+#[test]
+fn a_held_run_with_no_runtime_event_is_reported_stale_and_cancelled() {
+    let (base, ids) = seeded("held-stale");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let at = 1_700_010_000.0;
+    append(&writer, "opr-held-stale", at, "execution-started", "E-held-stale", &work,
+        serde_json::json!({}));
+    let probe = work.clone();
+    writer.run(move |tx| {
+        let mut recent = false;
+        tx.query(supervision::RECENT, &[], &mut |row| {
+            recent |= row.value(0)?.text() == Some(probe.as_str());
+            Ok(Flow::Continue)
+        })?;
+        assert!(recent, "stale probe request is in the bounded candidate set");
+        Ok(())
+    }).unwrap();
+    let now = at + supervision::HELD_STALE_S + 1.0;
+    let done = supervision::pass(&writer, &base, now, at - 1.0, &[supervision::HeldRun {
+        start: "opr-held-stale".into(), last_event_at: at,
+    }], &fresh).unwrap();
+    assert_eq!(done.cancel, ["opr-held-stale"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
+/// P2b: a learning evaluation is a small bounded reading, so an idle carrier is reported and
+/// ended sooner than ordinary work instead of lingering as a running evaluation.
+#[test]
+fn an_idle_learning_evaluation_does_not_linger_as_a_running_run() {
+    let (base, ids) = seeded("learning-stale");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let at = 1_700_010_000.0;
+    let actor = ids["coach"].as_str().unwrap().to_owned();
+    let conversation = ids["c1"].as_str().unwrap().to_owned();
+    let parent = ids["bare"].as_str().unwrap().to_owned();
+    let turn = ids["bare_turn"].as_str().unwrap().to_owned();
+    writer.run(move |tx| tx.append_act(&mentis_record::write::ActRecord {
+        id: "opr-learning-stale".into(), at, actor, act: "expectation-recorded".into(),
+        conversation: Some(conversation), turn: Some(turn), caused_by: Some(parent),
+        detail: mentis_record::pyjson::loads(r#"{"expects":"result","learning_evaluation":true}"#),
+        ..mentis_record::write::ActRecord::default()
+    })).unwrap();
+    append(&writer, "opr-learning-run", at + 1.0, "execution-started", "E-learning",
+        "opr-learning-stale", serde_json::json!({}));
+    let now = at + 1.0 + supervision::LEARNING_STALE_S + 1.0;
+    let done = supervision::pass(&writer, &base, now, at, &[supervision::HeldRun {
+        start: "opr-learning-run".into(), last_event_at: at + 1.0,
+    }], &fresh).unwrap();
+    assert_eq!(done.cancel, ["opr-learning-run"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(work, action)|
+        work == "opr-learning-stale" && action == "asked"));
+    assert!(supervision::LEARNING_STALE_S < supervision::HELD_STALE_S);
+    drop(writer);
+    task.join();
+}
+
 #[test]
 fn a_pass_is_never_sooner_than_its_cadence() {
     assert!(supervision::due(None, 0.0));
@@ -402,7 +464,9 @@ fn an_ended_earlier_run_is_never_called_abandoned() {
     let bare = ids["bare"].as_str().unwrap().to_owned();
     let now = 1_700_000_000.0 + 10_000.0;
     append(&writer, "opr-bare-second", now - 10.0, "execution-started", "E-bare-2", &bare, serde_json::json!({}));
-    let done = supervision::pass(&writer, &base, now, now + 100.0, &["opr-bare-second".to_owned()], &fresh)
+    let done = supervision::pass(&writer, &base, now, now + 100.0, &[supervision::HeldRun {
+        start: "opr-bare-second".to_owned(), last_event_at: now,
+    }], &fresh)
         .unwrap();
     assert!(done.relaunch.iter().all(|(r, _, _)| *r != bare), "{done:?}");
     assert!(supervised(&writer).iter().all(|(r, _)| *r != bare), "the earlier run ended; the second is held");

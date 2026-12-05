@@ -30,7 +30,7 @@
 //! What it may not: decide scope, change a Workflow, consent, grants or coordination, override an
 //! owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the window.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::Writer;
@@ -44,6 +44,11 @@ pub const WINDOW_S: f64 = 72.0 * 3600.0;
 pub const READ_MOST: usize = 200;
 pub const ACT_MOST: usize = 5;
 pub const QUIET_S: f64 = 1800.0;
+/// A process-owned run with no runtime event for this long is stale. It is reported and cancelled
+/// instead of being counted as live forever (a stale run once held a production drain open).
+pub const HELD_STALE_S: f64 = 1800.0;
+/// Learning evaluations are small, bounded readings. An idle one must not linger as running work.
+pub const LEARNING_STALE_S: f64 = 300.0;
 pub const RELAUNCH_ATTEMPTS: usize = 2;
 /// Candidates read per writer transaction, so a pass never holds the writer long.
 const CHUNK: usize = 20;
@@ -77,6 +82,18 @@ pub struct Pass {
     pub relaunch: Vec<(String, Option<String>, String)>,
     /// (request, why): a question put to an agent coordinator, to dispatch.
     pub dispatch: Vec<(String, String)>,
+    /// Process-owned run starts whose runtime feed went stale. The caller cancels them only after
+    /// the Activity / Needs You record above has committed.
+    pub cancel: Vec<String>,
+}
+
+/// What the front knows about one run this process still owns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldRun {
+    /// The durable `execution-started` act id.
+    pub start: String,
+    /// Its latest runtime event, or the run's open time until the first event arrives.
+    pub last_event_at: f64,
 }
 
 /// Whether the owner has turned supervision off.
@@ -120,6 +137,8 @@ enum Stall {
     Continuation(Act),
     /// A credential failure cannot be repaired by silently retrying the same runtime.
     NeedsAttention(Act),
+    /// The process still owns the run, but its runtime has emitted no event within its bound.
+    StaleRun(Act),
 }
 
 impl Stall {
@@ -127,7 +146,7 @@ impl Stall {
     fn basis(&self) -> &str {
         match self {
             Stall::Abandoned(a) | Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a)
-            | Stall::NeedsAttention(a) => &a.id,
+            | Stall::NeedsAttention(a) | Stall::StaleRun(a) => &a.id,
         }
     }
 }
@@ -173,7 +192,7 @@ fn needs_attention(end: &Act) -> bool {
 fn stall_of(
     rec: &mut Rec<'_, '_>,
     request: &Act,
-    held: &HashSet<String>,
+    held: &HashMap<String, f64>,
     process_started: f64,
     now: f64,
 ) -> R<Option<Stall>> {
@@ -181,6 +200,22 @@ fn stall_of(
         request.detail_get("expects")?.and_then(Py::as_str),
         Some("decision" | "input")
     ) {
+        return Ok(None);
+    }
+    let own = rec.children(&request.id)?;
+    // Process ownership is inspected before the durable Work state. A runtime can remain held
+    // after its request has recorded a claim or otherwise stopped looking live; that is precisely
+    // the stale registry entry that must not hold Activity or a deployment drain forever.
+    for start in own.iter().filter(|a| a.is(STARTED)) {
+        let Some(last_event_at) = held.get(&start.id) else { continue };
+        let stale_after = if request.detail_get(crate::learning::MARK)?.is_some_and(Py::truthy) {
+            LEARNING_STALE_S
+        } else {
+            HELD_STALE_S
+        };
+        if now - last_event_at >= stale_after {
+            return Ok(Some(Stall::StaleRun(start.clone())));
+        }
         return Ok(None);
     }
     let standing = crate::resumption::standing_of_work(rec, &request.id)?;
@@ -197,7 +232,6 @@ fn stall_of(
     if !decisions.is_empty() || !inputs.is_empty() {
         return Ok(None);
     }
-    let own = rec.children(&request.id)?;
     if standing.live {
         // Going, by the record: abandoned only if this process does not hold it and it began
         // before this process did.
@@ -210,7 +244,7 @@ fn stall_of(
             if !live.contains(exe) {
                 continue;
             }
-            if held.contains(&start.id) || start.at >= process_started {
+            if start.at >= process_started {
                 return Ok(None);
             }
             return Ok(Some(Stall::Abandoned(start.clone())));
@@ -279,7 +313,7 @@ pub fn pass(
     root: &std::path::Path,
     now: f64,
     process_started: f64,
-    held: &[String],
+    held: &[HeldRun],
     new_id: &(dyn Fn(&str) -> String + Sync),
 ) -> Result<Pass, String> {
     let mut out = Pass::default();
@@ -308,7 +342,8 @@ pub fn pass(
     };
     out.enabled = true;
     out.read = ids.len().min(READ_MOST);
-    let held: HashSet<String> = held.iter().cloned().collect();
+    let held: HashMap<String, f64> = held.iter()
+        .map(|run| (run.start.clone(), run.last_event_at)).collect();
     let mut decided = 0usize;
     for chunk in ids.chunks(CHUNK) {
         if decided >= ACT_MOST {
@@ -352,6 +387,7 @@ pub fn pass(
         out.acted += done.acted;
         out.relaunch.extend(done.relaunch);
         out.dispatch.extend(done.dispatch);
+        out.cancel.extend(done.cancel);
     }
     Ok(out)
 }
@@ -465,6 +501,10 @@ fn act_on(
             None,
             true,
         ),
+        Stall::StaleRun(start) => {
+            out.cancel.push(start.id.clone());
+            (start.id.clone(), "its runtime emitted no event within the stale-run bound", None, true)
+        }
     };
     // A Work this server is draining for would only be held; the dispatch door decides that.
     if !ask_now && relaunched < RELAUNCH_ATTEMPTS {
