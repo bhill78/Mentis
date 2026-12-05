@@ -183,7 +183,11 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
   const [reviewing, setReviewing] = useState(false)
   const [showDeferred, setShowDeferred] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
+  /* busy: answers are being written (approving); discussing: a discussion is being opened. Apart, so a slow
+     approval (each adoption is written in turn) never stops the owner discussing or copying meanwhile */
   const [busy, setBusy] = useState(false)
+  const [discussing, setDiscussing] = useState(false)
+  const [approving, setApproving] = useState<{ done: number; total: number } | null>(null)
   const answering = !readOnly && !stale
 
   /* WHAT IS KEPT FOR A DECISION NO LONGER ASKED is dropped: once the list itself has been read
@@ -214,7 +218,8 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
   const discuss = async (ds: Decision[], key: string, title: string) => {
     const had = kept.discussions[key]?.conversation
     if (had && store.conversations.get(had)?.state !== 'deleted') { go(had); return }
-    setBusy(true)
+    if (discussing) return
+    setDiscussing(true)
     try {
       const me = await store.loadMe()
       const made = await store.createConversation(me, undefined, title.slice(0, 120))
@@ -239,20 +244,22 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
       go(conv)
     } catch (e) {
       tell(`Could not open a discussion: ${String((e as Error)?.message ?? e)}`)
-    } finally { setBusy(false) }
+    } finally { setDiscussing(false) }
   }
 
   /* APPROVE RECOMMENDATIONS: each decision answered on its own, as its form would */
   const approve = async (ds: Decision[]) => {
     const can = ds.filter(approvable)
-    if (!can.length) return
+    if (!can.length || busy) return
     setBusy(true)
+    setApproving({ done: 0, total: can.length })
     let done = 0
     let why: string | null = null
     for (const d of can) {
       const r = d.recommended!
       if (d.adoption) {
         try { await decideAdoption(d.adoption, true, r.because ?? ''); done += 1; change(d.id, null) } catch (e) { why = String((e as Error)?.message ?? e); break }
+        setApproving({ done, total: can.length })
         continue
       }
       const pick: D.Pick = r.option !== null ? { kind: 'option', option: r.option } : { kind: 'own' }
@@ -261,7 +268,9 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
         const got = await D.send(d.form, [{ ask: d.ask, pick, text }], youOf(d.item))
         if (got.sent.includes(d.id)) { done += 1; change(d.id, null) } else { why = got.refused?.why ?? 'its outcome is not known yet'; break }
       } catch (e) { why = String((e as Error)?.message ?? e); break }
+      setApproving({ done, total: can.length })
     }
+    setApproving(null)
     setBusy(false)
     setReviewing(false)
     void store.loadNeedsItems().catch(() => {})
@@ -284,12 +293,13 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
               Review recommended answers ({recommendable.length})
             </button>
           )}
-          {answering && <button type="button" className="q2-nyi-act" disabled={busy} onClick={() => void discuss(all, 'queue', 'Needs You: the whole queue')} data-discuss="queue">
+          {answering && <button type="button" className="q2-nyi-act" disabled={discussing} onClick={() => void discuss(all, 'queue', 'Needs You: the whole queue')} data-discuss="queue">
             {kept.discussions.queue ? 'Continue discussing the queue' : 'Discuss all with an agent'}
           </button>}
           <button type="button" className="q2-nyi-act" onClick={() => void copy(all, 'Decisions waiting for the owner')} data-copy="queue">Copy all</button>
         </span>
       </div>
+      {approving && <p className="q2-nyi-said" role="status" data-approving>Approving {approving.done + 1 < approving.total ? `${approving.done + 1} of ${approving.total}` : approving.total === 1 ? 'one recommendation' : `the last of ${approving.total}`}… each is written in turn and can take a while; you can keep reading, copying or discussing meanwhile.</p>}
       {said && <p className="q2-nyi-said" role="status">{said}</p>}
       {keptError && <p className="q2-nyi-said" role="alert">Progress is not being kept beside the Brain just now ({keptError}); it stays on this page.</p>}
 
@@ -300,7 +310,7 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
           <span>{selected.length} selected</span>
           {answering && selected.some(approvable) && <button type="button" className="q2-nyi-act" disabled={busy} onClick={() => void approve(selected)}>Approve recommended ({selected.filter(approvable).length})</button>}
           {answering && <button type="button" className="q2-nyi-act" onClick={() => selected.forEach((d) => change(d.id, { deferred: true, selected: false }))}>Defer</button>}
-          {answering && <button type="button" className="q2-nyi-act" disabled={busy} onClick={() => void discuss(selected, selectionKey(selected), `Needs You: ${selected.length} decisions`)}>Discuss</button>}
+          {answering && <button type="button" className="q2-nyi-act" disabled={discussing} onClick={() => void discuss(selected, selectionKey(selected), `Needs You: ${selected.length} decisions`)}>Discuss</button>}
           <button type="button" className="q2-nyi-act" onClick={() => void copy(selected, `${selected.length} selected decisions`)} data-copy="selected">Copy</button>
           <button type="button" className="q2-link-quiet" onClick={clearSel}>Clear</button>
         </div>
@@ -311,7 +321,7 @@ export default function Inbox({ items, listed = true, go, readOnly, stale }: {
           <header className="q2-nyi-group-head">
             <h3>{repairText(g.name)} <span className="q2-nyi-n">{g.decisions.length}</span></h3>
             <span className="q2-nyi-group-acts">
-              {answering && <button type="button" className="q2-link-quiet" disabled={busy} onClick={() => void discuss(g.decisions, `group:${g.name}`, `Needs You: ${g.name}`)}>Discuss</button>}
+              {answering && <button type="button" className="q2-link-quiet" disabled={discussing} onClick={() => void discuss(g.decisions, `group:${g.name}`, `Needs You: ${g.name}`)}>Discuss</button>}
               <button type="button" className="q2-link-quiet" onClick={() => void copy(g.decisions, g.name)}>Copy</button>
             </span>
           </header>
@@ -451,7 +461,7 @@ function Detail({ d, kept, answering, change, you, go, onDiscuss, onCopy, tell, 
             )}
             <button type="button" className="q2-nyi-act" onClick={() => change({ deferred: !kept?.deferred })}>{kept?.deferred ? 'Bring back' : 'Defer'}</button>
             <button type="button" className="q2-nyi-act" aria-expanded={clarifying} onClick={() => setClarifying(!clarifying)}>Ask for clarification</button>
-            <button type="button" className="q2-nyi-act" disabled={busy} onClick={onDiscuss}>Discuss with an agent</button>
+            <button type="button" className="q2-nyi-act" onClick={onDiscuss}>Discuss with an agent</button>
             <button type="button" className="q2-link-quiet" onClick={onCopy}>Copy</button>
           </div>
           {clarifying && (
