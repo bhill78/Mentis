@@ -261,7 +261,8 @@ pub(crate) fn submit_job(
         conversation,
         post,
         arming_run,
-    } = match detached::armed_from(rec, grant, args, armed, PLACING)? {
+        ..
+    } = match detached::armed_from(rec, grant, args, armed, PLACING, detached::Unnamed::RequestPost)? {
         Ok(armed) => armed,
         Err(refusal) => return Ok(refusal),
     };
