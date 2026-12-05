@@ -1566,7 +1566,9 @@ async fn run_once(
     let resumed = resumed_from.is_some();
     // Offer discovery is pre-start work. Mars bounds and asks each node concurrently, so a silent
     // linked node is unavailable without delaying an answering node or losing the whole catalogue.
-    let offers = mars.offers().await;
+    // The larger whole-catalogue bound is only a backstop beyond the longest per-node bound.
+    const CATALOGUE_BACKSTOP_S: u64 = 55;
+    let offers = bounded_catalogue(mars.offers(), CATALOGUE_BACKSTOP_S).await?;
     let asked = handoff::Asked {
         triggered_at: Some(triggered_at),
         dispatch_began: Some(dispatch_began),
@@ -1738,6 +1740,26 @@ async fn run_once(
         .await?;
     }
     Ok(ran)
+}
+
+async fn bounded_catalogue<F, T>(catalogue: F, bound_s: u64) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::time::timeout(std::time::Duration::from_secs(bound_s), catalogue)
+        .await
+        .map_err(|_| format!("runtime catalogue did not answer within {bound_s} s"))
+}
+
+#[cfg(test)]
+mod dispatch_bound_tests {
+    use super::bounded_catalogue;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_scan_has_a_backstop_beyond_each_node_s_bound() {
+        let result = bounded_catalogue(std::future::pending::<()>(), 55).await;
+        assert_eq!(result.unwrap_err(), "runtime catalogue did not answer within 55 s");
+    }
 }
 
 fn fresh(prefix: &str) -> String {
