@@ -497,27 +497,12 @@ mod tests {
             ("magnet-collection-new", "GET", "/fluid/api/magnets/m-1/collection/new"),
             ("working", "GET", "/api/working"),
             // Round 2 (pyretire 40cfed8f): native exercise and zero forwards on batch-B TEST, the
-            // span and counts in docs/rust/PY-RETIREMENT.md "Round 2".
-            ("posts", "GET", "/fluid/api/posts"),
-            ("fluid-conversation-open-compat", "POST", "/fluid/api/conversations"),
-            ("artifact-stage-compat", "POST", "/api/artifacts"),
-            ("artifact-serve", "GET", "/api/artifacts/sha256/ab"),
-            ("execution", "GET", "/api/execution"),
-            ("magnet-collection", "GET", "/fluid/api/magnets/m-1/collection"),
-            ("magnet-perspectives", "GET", "/fluid/api/magnets/m-1/perspectives"),
-            ("magnet-perspective", "GET", "/fluid/api/magnets/m-1/perspectives/p-1"),
-            ("magnet-perspective-history", "GET", "/fluid/api/magnets/m-1/perspectives/p-1/history"),
-            ("magnet-perspective-intent", "GET", "/fluid/api/magnets/m-1/perspectives/p-1/intents/i-1"),
-            ("references", "GET", "/api/references"),
-            ("api-conversations", "GET", "/api/conversations"),
+            // span and counts in docs/rust/PY-RETIREMENT.md "Round 2". After the R2 correction only
+            // the three reads below that decline nothing but another path (or availability) remain, with the Needs You
+            // progress pair, which Python never had a handler for.
             ("needs-you-brain", "GET", "/fluid/api/needs-you/brain"),
-            ("needs-you-about", "GET", "/fluid/api/needs-you/about"),
             ("needs-you-progress", "GET", "/fluid/api/needs-you/progress"),
             ("fluid-needs-progress", "POST", "/fluid/api/needs-you/progress"),
-            ("conversation-participants-compat", "POST", "/api/conversations/c-1/participants"),
-            ("fluid-runs", "GET", "/fluid/api/runs"),
-            ("work", "GET", "/api/work"),
-            ("record-who", "GET", "/api/who/ent-1"),
             ("presentation", "GET", "/api/presentation"),
             ("presentation-picture", "GET", "/api/presentation/pictures/x-1"),
         ];
@@ -541,6 +526,26 @@ mod tests {
         // Still handed to Python: forwarded on TEST, too little traffic, not measured there, or (the
         // Magnet perspective write) a compatibility case zero forwards does not erase.
         for (method, path) in [
+            // KEPT FOR PYTHON (coordinator 12-05 00:25, R2 blocker): retired in round 2, but each
+            // handler can still decline a case on a real record, which must reach an attached
+            // Python rather than end "not supported" (docs/rust/PY-RETIREMENT.md, "R2 correction").
+            ("GET", "/fluid/api/posts"),
+            ("POST", "/fluid/api/conversations"),
+            ("POST", "/api/artifacts"),
+            ("GET", "/api/artifacts/sha256/ab"),
+            ("GET", "/api/execution"),
+            ("GET", "/fluid/api/magnets/m-1/collection"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives/p-1"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives/p-1/history"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives/p-1/intents/i-1"),
+            ("GET", "/api/references"),
+            ("GET", "/api/conversations"),
+            ("GET", "/fluid/api/needs-you/about"),
+            ("POST", "/api/conversations/c-1/participants"),
+            ("GET", "/fluid/api/runs"),
+            ("GET", "/api/work"),
+            ("GET", "/api/who/ent-1"),
             ("GET", "/api/work/w-1"),
             ("POST", "/fluid/api/magnets/m-1/perspectives/p-1/prepare"),
             ("POST", "/fluid/api/posts"),

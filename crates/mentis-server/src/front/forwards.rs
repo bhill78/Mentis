@@ -136,16 +136,17 @@ pub struct Natively<'a> {
 /// The reads listed last answer from the record alone: their handlers see no family, dispatcher or
 /// MARS (`handlers::Context`), so every case they leave is a request shape. The write routes above
 /// state their exact family gates; no retired route goes through `entry_writes` or `erasure`.
+///
+/// NOT HERE, deliberately (coordinator 12-05 00:25, the R2 blocker): the 17 round-2 routes whose
+/// handlers can still decline a case on a real record (`work`'s items Python words, `references`'
+/// and `api-conversations`' forwards in production's front.log, and the like). Zero forwards on
+/// one span did not show they cannot decline; with Python attached such a case goes to Python.
+/// `docs/rust/PY-RETIREMENT.md`, "R2 correction", has each route's reason.
 pub fn retired_route_answered_here(id: &str, here: &Natively<'_>) -> bool {
     match id {
         // `front/post.rs::post`: a post that asks an agent (or answers a choice) is answered here
         // only with the native dispatcher and `posting`, and every write needs the one writer.
         "conversation-turns-compat" => here.dispatch && here.write_door && (here.writes)("posting"),
-        "fluid-conversation-open-compat" => {
-            here.write_door && (here.writes)("conversation_writes")
-        }
-        "conversation-participants-compat" => here.write_door && (here.writes)("participants"),
-        "artifact-stage-compat" => here.write_door && (here.writes)("artifacts"),
         // `front/connection.rs`: answered at the connection only where MARS is configured.
         "capacity" => here.mars,
         // `handlers/working.rs::unheld`: a drain Python's dispatcher reports is Python's to word.
@@ -165,21 +166,7 @@ pub fn retired_route_answered_here(id: &str, here: &Natively<'_>) -> bool {
         | "ladder-items"
         | "fluid-participants"
         | "magnet-collection-new"
-        | "posts"
-        | "artifact-serve"
-        | "execution"
-        | "magnet-collection"
-        | "magnet-perspectives"
-        | "magnet-perspective"
-        | "magnet-perspective-history"
-        | "magnet-perspective-intent"
-        | "references"
-        | "api-conversations"
         | "needs-you-brain"
-        | "needs-you-about"
-        | "fluid-runs"
-        | "work"
-        | "record-who"
         | "presentation"
         | "presentation-picture" => true,
         _ => false,
@@ -315,7 +302,7 @@ mod tests {
     /// the record-only reads are, and each gate opens exactly its own routes.
     #[test]
     fn a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are() {
-        const RETIRED: [&str; 39] = [
+        const RETIRED: [&str; 22] = [
             "pulse",
             "conversation-fields",
             "capacity",
@@ -335,6 +322,11 @@ mod tests {
             "fluid-participants",
             "magnet-collection-new",
             "working",
+            "needs-you-brain",
+            "presentation",
+            "presentation-picture",
+        ];
+        const KEPT_FOR_PYTHON: [&str; 17] = [
             "posts",
             "fluid-conversation-open-compat",
             "artifact-stage-compat",
@@ -347,14 +339,11 @@ mod tests {
             "magnet-perspective-intent",
             "references",
             "api-conversations",
-            "needs-you-brain",
             "needs-you-about",
             "conversation-participants-compat",
             "fluid-runs",
             "work",
             "record-who",
-            "presentation",
-            "presentation-picture",
         ];
         let core: Vec<&str> = mentis_install::runtime::CORE_WRITES.split(',').collect();
         let core_writes = |family: &str| core.contains(&family);
@@ -373,9 +362,6 @@ mod tests {
             "capacity",
             "working",
             "activity",
-            "fluid-conversation-open-compat",
-            "artifact-stage-compat",
-            "conversation-participants-compat",
         ];
         let bare = Natively {
             dispatch: false,
@@ -435,6 +421,13 @@ mod tests {
         assert!(!retired_route_answered_here("capacity", &post));
         // A route not retired by evidence is never answered here by this rule.
         for id in ["work-detail", "worker", "personas", "source-list"] {
+            assert!(!retired_route_answered_here(id, &configured), "{id}");
+        }
+        // KEPT FOR PYTHON (coordinator 12-05 00:25, R2 blocker): each of these handlers can still
+        // decline a case on a real record (production's front.log forwards `work`, `references`,
+        // `api-conversations`), so with Python attached such a case reaches Python, never a
+        // terminal "not supported" answer. `docs/rust/PY-RETIREMENT.md`, "R2 correction".
+        for id in KEPT_FOR_PYTHON {
             assert!(!retired_route_answered_here(id, &configured), "{id}");
         }
     }

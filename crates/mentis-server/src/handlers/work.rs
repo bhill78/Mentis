@@ -39,6 +39,9 @@ enum Read {
     NotOwned,
     /// No model that may be answered from yet.
     NotYet,
+    /// A model still warming past the patience declined it: it may not have evaluated what it
+    /// declined yet (availability, not a request shape).
+    Warming,
 }
 
 pub const ROUTE: Route = Route {
@@ -99,6 +102,7 @@ fn around_commits(context: &Context, read: impl Fn(Instant) -> Read) -> Reply {
         }
         return match got {
             Read::NotYet => Reply::Busy,
+            Read::Warming => Reply::Unavailable,
             _ => Reply::NotOwned,
         };
     }
@@ -113,7 +117,7 @@ pub fn work_json(
 ) -> Option<String> {
     match read_work(record, current_work, brain_root, query, Instant::now()) {
         Read::Answered(body) => Some(body),
-        Read::NotOwned | Read::NotYet => None,
+        Read::NotOwned | Read::NotYet | Read::Warming => None,
     }
 }
 
@@ -128,7 +132,7 @@ pub fn work_json_wait(
 ) -> Option<String> {
     match read_work(record, current_work, brain_root, query, Instant::now() + wait) {
         Read::Answered(body) => Some(body),
-        Read::NotOwned | Read::NotYet => None,
+        Read::NotOwned | Read::NotYet | Read::Warming => None,
     }
 }
 
@@ -206,6 +210,11 @@ fn from_model(
                 if current_work.refresh_bounded(record).is_ok() { continue; }
                 return Read::NotOwned;
             }
+            // Still warming past the lane's patience: what it declines may be what it has not
+            // evaluated yet, a transient state, never an unsupported shape (coordinator 12-05
+            // 00:25). Availability: an attached Python answers it as before; without Python it is
+            // the retryable "nothing was done" answer.
+            Ok(Err(_)) if current_work.is_warming() => return Read::Warming,
             Ok(Err(_)) => return Read::NotOwned,
             Err(why) => why,
         };
