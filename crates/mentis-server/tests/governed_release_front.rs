@@ -20,6 +20,10 @@ const TOOLING: [&str; 4] = [
 /// Set only in the helper process the tree-kill test starts (see `helper_front`).
 const HELPER: &str = "GOVERNED_RELEASE_HELPER_DIR";
 
+/// The tests that set this process's environment (the release tooling variables) take turns:
+/// cargo runs a file's tests in parallel threads of one process.
+static PROCESS_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
@@ -166,6 +170,9 @@ async fn finished(top: &Path) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the_real_door() {
+    let _env = PROCESS_ENV
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let scratch = scratch("front");
     let tooling = tooling(&scratch);
     unsafe {
@@ -333,6 +340,140 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
             .all(|request| !request.starts_with("POST /api/worker ")),
         "{upstream_requests:#?}"
     );
+    drop(front);
+    let _ = std::fs::remove_dir_all(scratch);
+}
+
+/// Demonstration E: integration and the release build through the same governed operation and
+/// the real door: integrate is waited for and answers with the tool's outcome (a refusal in the
+/// tool's words, nothing kept for the key); build passes the tool's checks-only preflight, then
+/// starts detached. Both carry the initiating run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn integrate_and_build_are_started_through_the_real_door_with_the_tools_answers() {
+    let _env = PROCESS_ENV
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let scratch = scratch("actions");
+    let tooling = tooling(&scratch);
+    unsafe {
+        std::env::set_var("MENTIS_RUST_WRITES", "");
+        std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
+        for (var, value) in &tooling {
+            std::env::set_var(var, value);
+        }
+    }
+    let front = start_front(&scratch).await;
+    let denied = grant(&front, vec!["respond".into()], "exe-denied");
+    let allowed = grant(&front, vec!["initiate_release".into()], "exe-allowed");
+
+    let (status, body) = call(
+        front.address,
+        &denied,
+        json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c"}),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+
+    let (status, body) = call(
+        front.address,
+        &allowed,
+        json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c", "op_key": "k-int"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"], "integrated", "{body}");
+    assert_eq!(body["action"], "integrate");
+    assert!(
+        PathBuf::from(body["log"].as_str().unwrap()).starts_with(scratch.join("governed-releases"))
+    );
+    // a resend of the key answers the same, and nothing runs again
+    let (status, again) = call(
+        front.address,
+        &allowed,
+        json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c", "op_key": "k-int"}),
+    )
+    .await;
+    assert_eq!(status, 202, "{again}");
+    assert_eq!(again["replayed"], true);
+
+    let (status, body) = call(
+        front.address,
+        &allowed,
+        json!({"action": "integrate", "environment": "test", "commit": "badbadb", "op_key": "k-bad"}),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["refusal"]["boundary"], "integration-gate");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("has no current ACCEPT"),
+        "{body}"
+    );
+
+    let (status, body) = call(
+        front.address,
+        &allowed,
+        json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+               "qualification_jobs": ["opr-gate-1"]}),
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["action"], "build");
+    assert_eq!(body["commit"], "3b6ee60c");
+    let marker = scratch.join("build-finished.txt");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.is_file() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(marker.is_file(), "the detached build never ran");
+
+    let calls: Vec<Value> = std::fs::read_to_string(scratch.join("release-invocations.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let config = tooling[2].1.to_string_lossy().into_owned();
+    let initiated = json!({"execution": "exe-allowed", "runtime": "release-test"}).to_string();
+    let integrate: Vec<&Value> = calls
+        .iter()
+        .filter(|call| call["args"][2] == "integrate-test")
+        .collect();
+    assert_eq!(integrate.len(), 2, "the replay ran nothing: {calls:#?}");
+    assert_eq!(
+        integrate[0]["args"],
+        json!([
+            "--config",
+            config,
+            "integrate-test",
+            "--commit",
+            "3b6ee60c",
+            "--initiated-by",
+            initiated
+        ])
+    );
+    let build: Vec<&Value> = calls
+        .iter()
+        .filter(|call| call["args"][2] == "release-test")
+        .collect();
+    let expected = json!([
+        "--config",
+        config,
+        "release-test",
+        "--commit",
+        "3b6ee60c",
+        "--qualification-job",
+        "opr-gate-1",
+        "--initiated-by",
+        initiated
+    ]);
+    assert_eq!(build.len(), 2, "{calls:#?}");
+    let mut checks = expected.as_array().unwrap().clone();
+    checks.push(json!("--check-only"));
+    assert_eq!(build[0]["args"], Value::Array(checks));
+    assert_eq!(build[1]["args"], expected);
+    front.serving.abort();
     drop(front);
     let _ = std::fs::remove_dir_all(scratch);
 }

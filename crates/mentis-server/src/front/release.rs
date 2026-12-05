@@ -65,13 +65,50 @@ pub struct Tooling {
     pub logs: PathBuf,
 }
 
+/// What a run asks of the release process (demonstration E, 2026-12-05). One operation, one
+/// authority (the Work's `initiate_release` grant), three mechanical steps of the same TEST
+/// release process, each the release tool's own command:
+/// - `deploy` (the default): `deploy test <release>`, detached (it stops this very front);
+///   `release` may be the commit a release was built from (`release_of`);
+/// - `build`: `release-test --commit C [--qualification-job OP]...`, detached (it builds);
+/// - `integrate`: `integrate-test --commit C`, waited for (bounded): a fast-forward of TEST's
+///   integration branch to an accepted commit, through the installed pre-push hook.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::front) enum Action {
+    Deploy { release: String, wait: u64 },
+    Build { commit: String, jobs: Vec<String> },
+    Integrate { commit: String },
+}
+
+impl Action {
+    fn word(&self) -> &'static str {
+        match self {
+            Action::Deploy { .. } => "deploy",
+            Action::Build { .. } => "build",
+            Action::Integrate { .. } => "integrate",
+        }
+    }
+
+    /// The release (deploy) or commit (build, integrate) it is about: a log's name.
+    fn target(&self) -> &str {
+        match self {
+            Action::Deploy { release, .. } => release,
+            Action::Build { commit, .. } | Action::Integrate { commit } => commit,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Invocation {
     tooling: Tooling,
-    release: String,
+    action: Action,
     /// The release tool's arguments after the tool itself.
     args: Vec<String>,
 }
+
+/// How long an `integrate` is waited for: a fetch, the gate's check and one push.
+const INTEGRATE_MOST_S: u64 = 240;
+const JOBS_MOST: usize = 8;
 
 fn refusal(status: u16, kind: &str, error: String) -> (u16, Value) {
     (
@@ -129,8 +166,8 @@ fn invocation(
     args: &Map<String, Value>,
     initiator: Option<&Value>,
 ) -> Result<(Invocation, Option<String>), (u16, Value)> {
-    let (release, wait, key) = checked(args)?;
-    Ok((invocation_with(tooling()?, release, wait, initiator)?, key))
+    let (action, key) = checked(args)?;
+    Ok((invocation_with(tooling()?, action, initiator)?, key))
 }
 
 /// E-22: who initiated the deploy, for its record: the calling run as the door's grant names it
@@ -149,18 +186,29 @@ pub fn initiator(identity: Option<&super::grants::Identity>) -> Option<Value> {
         ("persona", &identity.persona),
     ] {
         if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            out.insert(field.into(), Value::String(value.chars().take(200).collect()));
+            out.insert(
+                field.into(),
+                Value::String(value.chars().take(200).collect()),
+            );
         }
     }
     (out.contains_key("execution") || out.contains_key("participant")).then_some(Value::Object(out))
 }
 
-/// The operation's own arguments, checked before anything about the tool is read: the release,
-/// the environment, the wait, and the `op_key` every run's bridge adds to every write it sends
-/// (`mentis-mcp` `write_key`; E-19). Nothing else: no words, no authority.
+fn is_commit(text: &str) -> bool {
+    (7..=40).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The operation's own arguments, checked before anything about the tool is read: the action,
+/// the release or commit, the environment, the wait, the qualification jobs, and the `op_key`
+/// every run's bridge adds to every write it sends (`mentis-mcp` `write_key`; E-19). Nothing
+/// else: no words, no authority.
 pub(in crate::front) fn checked(
     args: &Map<String, Value>,
-) -> Result<(String, u64, Option<String>), (u16, Value)> {
+) -> Result<(Action, Option<String>), (u16, Value)> {
     if args.contains_key("authorized_by") {
         // A hand-started session's note of who authorized a write it records (contribute.rs).
         // This operation records no act and its only authority is the grant the door checked:
@@ -177,7 +225,13 @@ pub(in crate::front) fn checked(
     if let Some(field) = args.keys().find(|field| {
         !matches!(
             field.as_str(),
-            "release" | "environment" | "wait_for_runs_s" | "op_key"
+            "release"
+                | "environment"
+                | "wait_for_runs_s"
+                | "op_key"
+                | "action"
+                | "commit"
+                | "qualification_jobs"
         )
     }) {
         return Err(refusal(
@@ -210,6 +264,92 @@ pub(in crate::front) fn checked(
                 .into(),
         ));
     }
+    let action = match args.get("action") {
+        None | Some(Value::Null) => "deploy",
+        Some(Value::String(word)) if matches!(word.as_str(), "deploy" | "build" | "integrate") => {
+            word.as_str()
+        }
+        Some(_) => {
+            return Err(refusal(
+                400,
+                "arguments",
+                "action is deploy (the default), build or integrate".into(),
+            ));
+        }
+    };
+    let only = |allowed: &[&str]| -> Result<(), (u16, Value)> {
+        match args.keys().find(|field| {
+            !allowed.contains(&field.as_str())
+                && !matches!(field.as_str(), "environment" | "op_key" | "action")
+        }) {
+            Some(field) => Err(refusal(
+                400,
+                "arguments",
+                format!("{field:?} is not an argument of initiate_release action {action}"),
+            )),
+            None => Ok(()),
+        }
+    };
+    if action != "deploy" {
+        only(if action == "build" {
+            &["commit", "qualification_jobs"]
+        } else {
+            &["commit"]
+        })?;
+        let commit = args
+            .get("commit")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !is_commit(&commit) {
+            return Err(refusal(
+                400,
+                "arguments",
+                format!("action {action} takes commit: a commit id, 7 to 40 hex digits"),
+            ));
+        }
+        if action == "integrate" {
+            return Ok((Action::Integrate { commit }, key));
+        }
+        let jobs = match args.get("qualification_jobs") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(jobs)) if jobs.len() <= JOBS_MOST => {
+                let mut out = Vec::new();
+                for job in jobs {
+                    match job.as_str() {
+                        Some(op)
+                            if !op.is_empty()
+                                && op.len() <= 200
+                                && op.as_bytes()[0].is_ascii_alphanumeric()
+                                && op.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+                                }) =>
+                        {
+                            out.push(op.to_string())
+                        }
+                        _ => {
+                            return Err(refusal(
+                                400,
+                                "arguments",
+                                "qualification_jobs are node jobs' operation ids (opr-...)".into(),
+                            ));
+                        }
+                    }
+                }
+                out
+            }
+            Some(_) => {
+                return Err(refusal(
+                    400,
+                    "arguments",
+                    format!("qualification_jobs is a list of at most {JOBS_MOST} operation ids"),
+                ));
+            }
+        };
+        return Ok((Action::Build { commit, jobs }, key));
+    }
+    only(&["release", "wait_for_runs_s"])?;
     let release = args
         .get("release")
         .and_then(Value::as_str)
@@ -242,31 +382,49 @@ pub(in crate::front) fn checked(
             }
         },
     };
-    Ok((release.to_string(), wait, key))
+    Ok((
+        Action::Deploy {
+            release: release.to_string(),
+            wait,
+        },
+        key,
+    ))
 }
 
 fn invocation_with(
     tooling: Tooling,
-    release: String,
-    wait: u64,
+    action: Action,
     initiator: Option<&Value>,
 ) -> Result<Invocation, (u16, Value)> {
     let mut args = vec![
         "--config".into(),
         tooling.config.to_string_lossy().into_owned(),
-        "deploy".into(),
-        "test".into(),
-        release.clone(),
-        "--wait-for-runs".into(),
-        wait.to_string(),
     ];
+    match &action {
+        Action::Deploy { release, wait } => args.extend([
+            "deploy".into(),
+            "test".into(),
+            release.clone(),
+            "--wait-for-runs".into(),
+            wait.to_string(),
+        ]),
+        Action::Build { commit, jobs } => {
+            args.extend(["release-test".into(), "--commit".into(), commit.clone()]);
+            for job in jobs {
+                args.extend(["--qualification-job".into(), job.clone()]);
+            }
+        }
+        Action::Integrate { commit } => {
+            args.extend(["integrate-test".into(), "--commit".into(), commit.clone()])
+        }
+    }
     if let Some(initiator) = initiator {
         args.push("--initiated-by".into());
         args.push(initiator.to_string());
     }
     Ok(Invocation {
         tooling,
-        release,
+        action,
         args,
     })
 }
@@ -400,10 +558,11 @@ fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis())
         .unwrap_or(0);
-    let log = call
-        .tooling
-        .logs
-        .join(format!("deploy-test-{}-{stamp}.log", call.release));
+    let log = call.tooling.logs.join(format!(
+        "{}-test-{}-{stamp}.log",
+        call.action.word(),
+        call.action.target()
+    ));
     let mut program: Vec<OsString> = vec![
         call.tooling.python.clone().into(),
         call.tooling.tool.clone().into(),
@@ -432,6 +591,9 @@ pub async fn answer(args: &Map<String, Value>, initiator: Option<Value>) -> (u16
             Ok(None) => {}
             Ok(Some((status, body))) | Err((status, body)) => return (status, body.to_string()),
         }
+    }
+    if let Action::Integrate { .. } = call.action {
+        return integrate(call, kept).await;
     }
     let checked = call.clone();
     match tokio::task::spawn_blocking(move || preflight(&checked)).await {
@@ -473,15 +635,23 @@ pub async fn answer(args: &Map<String, Value>, initiator: Option<Value>) -> (u16
         .unwrap_or_else(|error| Err(error.to_string()));
     match launched {
         Ok((pid, log)) => {
-            let body = json!({
+            let mut body = json!({
                 "ok": true,
                 "operation": OP,
                 "environment": "test",
-                "release": call.release,
+                "release": call.action.target(),
                 "pid": pid,
                 "log": log.to_string_lossy(),
                 "note": "the existing mechanical deployment tool was started outside this server's process tree; it repeats every check under the environment's lock, waits for runs as the tool's rules say, and its lifecycle record is the outcome",
             });
+            if let Action::Build { commit, .. } = &call.action {
+                body["action"] = json!("build");
+                body["commit"] = json!(commit);
+                body.as_object_mut().unwrap().remove("release");
+                body["note"] = json!(
+                    "the release tool's release-test was started outside this server's process tree: it builds (or reuses) the release of this commit and records its qualification from the named node jobs; its log and the release lifecycle record are the outcome. Deploy it with action deploy and release = this commit once it is qualified"
+                );
+            }
             if let Some(kept) = &kept {
                 // When this fails the key stays "starting": a resend is refused, never repeated.
                 let _ = kept.started(&body);
@@ -504,6 +674,147 @@ pub async fn answer(args: &Map<String, Value>, initiator: Option<Value>) -> (u16
             )
         }
     }
+}
+
+/// `integrate`: the release tool's `integrate-test`, waited for (at most INTEGRATE_MOST_S), its
+/// output kept in a log beside the deploy logs. Exit 0: integrated (or already there), its answer
+/// is the tool's. Exit 2: refused, nothing pushed, the key is not kept (a resend checks again).
+/// Anything else (a failure, the bound passed): whether the push happened is not known here, the
+/// key stays as it is (a resend is refused, never repeated) and the answer says where to look.
+async fn integrate(call: Invocation, kept: Option<Kept>) -> (u16, String) {
+    if let Some(kept) = &kept
+        && let Err(error) = kept.starting()
+    {
+        return (
+            503,
+            refusal(
+                503,
+                "deployment-tool",
+                format!(
+                    "this op_key could not be kept before the integration, so a resend could push twice: {error}. Nothing was pushed"
+                ),
+            )
+            .1
+            .to_string(),
+        );
+    }
+    let ran = call.clone();
+    let done = tokio::task::spawn_blocking(move || run_bounded(&ran, INTEGRATE_MOST_S))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    let target = call.action.target().to_string();
+    match done {
+        Ok((Some(0), out, log)) => {
+            let mut body = serde_json::from_str::<Value>(out.trim()).unwrap_or(json!({}));
+            if !body.is_object() {
+                body = json!({});
+            }
+            body["ok"] = json!(true);
+            body["operation"] = json!(OP);
+            body["action"] = json!("integrate");
+            body["commit"] = json!(target);
+            body["log"] = json!(log.to_string_lossy());
+            if let Some(kept) = &kept {
+                let _ = kept.started(&body);
+            }
+            (200, body.to_string())
+        }
+        Ok((Some(2), out, _log)) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            (
+                409,
+                refusal(409, "integration-gate", out.trim().to_string())
+                    .1
+                    .to_string(),
+            )
+        }
+        Ok((code, out, log)) => (
+            503,
+            refusal(
+                503,
+                "deployment-tool",
+                format!(
+                    "the integration of {target} did not finish cleanly (exit {code:?}): whether it was pushed is in {} and the integration branch itself; this op_key is not used again. {}",
+                    log.display(),
+                    out.trim().chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect::<String>()
+                ),
+            )
+            .1
+            .to_string(),
+        ),
+        Err(error) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            (
+                503,
+                refusal(
+                    503,
+                    "deployment-tool",
+                    format!("the integration tool could not be run: {error}. Nothing was pushed"),
+                )
+                .1
+                .to_string(),
+            )
+        }
+    }
+}
+
+/// Run the release tool as `call` says, wait at most `most_s`, keep its output in a log beside
+/// the deploy logs. (exit code -- None when it was ended at the bound --, stdout + stderr, log).
+fn run_bounded(call: &Invocation, most_s: u64) -> Result<(Option<i32>, String, PathBuf), String> {
+    std::fs::create_dir_all(&call.tooling.logs)
+        .map_err(|error| format!("its log folder could not be made: {error}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or(0);
+    let log = call.tooling.logs.join(format!(
+        "{}-test-{}-{stamp}.log",
+        call.action.word(),
+        call.action.target()
+    ));
+    let out = std::fs::File::create(&log).map_err(|error| format!("its log: {error}"))?;
+    let err = out
+        .try_clone()
+        .map_err(|error| format!("its log: {error}"))?;
+    let mut command = Command::new(&call.tooling.python);
+    command
+        .arg(&call.tooling.tool)
+        .args(&call.args)
+        .current_dir(tool_root(&call.tooling.tool))
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    hidden(&mut command);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(most_s);
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    // the tool prints its JSON answer on stdout and its refusal on stderr: the answer is the
+    // JSON object, else the words
+    let answer = match (said.find("{\n"), said.rfind("\n}")) {
+        (Some(start), Some(end)) if code == Some(0) && end > start => {
+            said[start..end + 2].to_string()
+        }
+        _ => said,
+    };
+    Ok((code, answer, log))
 }
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -538,20 +849,26 @@ impl Kept {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let wait = call
-            .args
-            .iter()
-            .skip_while(|arg| *arg != "--wait-for-runs")
-            .nth(1)
-            .cloned()
-            .unwrap_or_default();
+        // a deploy's key is kept as it always was (keys sent before the other actions existed
+        // replay unchanged); the other actions name themselves
+        let asked = match &call.action {
+            Action::Deploy { release, wait } => {
+                json!({"release": release, "environment": "test", "wait_for_runs_s": wait.to_string()})
+            }
+            Action::Build { commit, jobs } => {
+                json!({"action": "build", "commit": commit, "environment": "test", "qualification_jobs": jobs})
+            }
+            Action::Integrate { commit } => {
+                json!({"action": "integrate", "commit": commit, "environment": "test"})
+            }
+        };
         Kept {
             file: call
                 .tooling
                 .logs
                 .join("op-keys")
                 .join(format!("{digest}.json")),
-            asked: json!({"release": call.release, "environment": "test", "wait_for_runs_s": wait}),
+            asked,
         }
     }
 
@@ -658,7 +975,7 @@ mod tests {
 
     #[test]
     fn test_is_exactly_the_existing_mechanical_deploy_path_with_the_live_config() {
-        let (release, wait, key) = checked(
+        let (action, key) = checked(
             json!({"release": "20261204-abc", "environment": "test", "wait_for_runs_s": 45,
                    "op_key": "k-1"})
             .as_object()
@@ -666,7 +983,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key.as_deref(), Some("k-1"));
-        let call = invocation_with(tooling_under_test(), release, wait, None).unwrap();
+        let call = invocation_with(tooling_under_test(), action, None).unwrap();
         assert_eq!(
             call.args,
             [
@@ -763,7 +1080,15 @@ mod tests {
         let mut tooling = tooling_under_test();
         tooling.logs = logs.clone();
         let call = |release: &str, wait: u64| {
-            invocation_with(tooling.clone(), release.into(), wait, None).unwrap()
+            invocation_with(
+                tooling.clone(),
+                Action::Deploy {
+                    release: release.into(),
+                    wait,
+                },
+                None,
+            )
+            .unwrap()
         };
         let kept = Kept::of(&call("r1", 30), "key-a");
         assert_eq!(kept.earlier().unwrap(), None, "a new key was never sent");
@@ -839,12 +1164,172 @@ mod tests {
             None,
             "a grant that names no run names no initiator"
         );
-        let call = invocation_with(tooling_under_test(), "r1".into(), 30, Some(&who)).unwrap();
+        let deploy = || Action::Deploy {
+            release: "r1".into(),
+            wait: 30,
+        };
+        let call = invocation_with(tooling_under_test(), deploy(), Some(&who)).unwrap();
         assert_eq!(&call.args[7], "--initiated-by");
         let carried: Value = serde_json::from_str(&call.args[8]).unwrap();
         assert_eq!(carried, who);
         assert_eq!(call.args.len(), 9);
-        let plain = invocation_with(tooling_under_test(), "r1".into(), 30, None).unwrap();
+        let plain = invocation_with(tooling_under_test(), deploy(), None).unwrap();
         assert_eq!(Kept::of(&call, "k").asked, Kept::of(&plain, "k").asked);
+    }
+
+    /// Demonstration E: the same operation, granted the same way, starts the other mechanical
+    /// steps of the TEST release process -- build (and qualify) a release of an accepted commit,
+    /// and integrate an accepted commit into TEST's line -- each the release tool's own command,
+    /// with only the arguments that action takes.
+    #[test]
+    fn build_and_integrate_are_the_release_tools_own_commands_with_their_own_arguments() {
+        let asked = |args: Value| checked(args.as_object().unwrap());
+        let (build, key) = asked(json!({"action": "build", "environment": "test",
+            "commit": "3B6EE60C8CB3", "qualification_jobs": ["opr-gate-1"], "op_key": "k"}))
+        .unwrap();
+        assert_eq!(key.as_deref(), Some("k"));
+        assert_eq!(
+            build,
+            Action::Build {
+                commit: "3b6ee60c8cb3".into(),
+                jobs: vec!["opr-gate-1".into()]
+            }
+        );
+        let who = json!({"execution": "exe-1"});
+        let call = invocation_with(tooling_under_test(), build, Some(&who)).unwrap();
+        assert_eq!(
+            call.args,
+            [
+                "--config",
+                "C:/live/tools/env/environments.json",
+                "release-test",
+                "--commit",
+                "3b6ee60c8cb3",
+                "--qualification-job",
+                "opr-gate-1",
+                "--initiated-by",
+                &who.to_string()
+            ]
+        );
+        let (integrate, _) =
+            asked(json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c"}))
+                .unwrap();
+        let call = invocation_with(tooling_under_test(), integrate, None).unwrap();
+        assert_eq!(
+            call.args,
+            [
+                "--config",
+                "C:/live/tools/env/environments.json",
+                "integrate-test",
+                "--commit",
+                "3b6ee60c"
+            ]
+        );
+        // each action takes only its own arguments; production and an unknown action never start
+        for (args, status, words) in [
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c",
+                    "release": "r1"}),
+                400,
+                "not an argument of initiate_release action integrate",
+            ),
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c",
+                    "qualification_jobs": []}),
+                400,
+                "not an argument of initiate_release action integrate",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+                    "wait_for_runs_s": 5}),
+                400,
+                "not an argument of initiate_release action build",
+            ),
+            (
+                json!({"action": "deploy", "environment": "test", "release": "r1",
+                    "commit": "3b6ee60c"}),
+                400,
+                "not an argument of initiate_release action deploy",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "--help"}),
+                400,
+                "7 to 40 hex",
+            ),
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "main"}),
+                400,
+                "7 to 40 hex",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+                    "qualification_jobs": ["--force"]}),
+                400,
+                "operation ids",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+                    "qualification_jobs": "opr-1"}),
+                400,
+                "a list of at most",
+            ),
+            (
+                json!({"action": "promote", "environment": "test", "release": "r1"}),
+                400,
+                "deploy (the default), build or integrate",
+            ),
+            (
+                json!({"action": "integrate", "environment": "production", "commit": "3b6ee60c"}),
+                403,
+                "only the mechanical TEST",
+            ),
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c",
+                    "authorized_by": {"source": "owner"}}),
+                400,
+                "authorized only by",
+            ),
+        ] {
+            let (got, body) = asked(args.clone()).unwrap_err();
+            assert_eq!(got, status, "{args}: {body}");
+            assert!(body.to_string().contains(words), "{args}: {body}");
+        }
+    }
+
+    /// An op_key keeps what each action asked; a deploy's key keeps the shape it always had, so a
+    /// key sent before the other actions existed still replays.
+    #[test]
+    fn an_op_key_is_bound_to_its_action_and_a_deploy_key_keeps_its_old_shape() {
+        let call = |action| invocation_with(tooling_under_test(), action, None).unwrap();
+        let deploy = Kept::of(
+            &call(Action::Deploy {
+                release: "r1".into(),
+                wait: 30,
+            }),
+            "k",
+        );
+        assert_eq!(
+            deploy.asked,
+            json!({"release": "r1", "environment": "test", "wait_for_runs_s": "30"})
+        );
+        let integrate = Kept::of(
+            &call(Action::Integrate {
+                commit: "abcdef1".into(),
+            }),
+            "k",
+        );
+        let build = Kept::of(
+            &call(Action::Build {
+                commit: "abcdef1".into(),
+                jobs: vec![],
+            }),
+            "k",
+        );
+        assert_ne!(integrate.asked, build.asked);
+        assert_eq!(integrate.asked["action"], "integrate");
+        assert_eq!(
+            deploy.file, integrate.file,
+            "the key names the file; the arguments must match"
+        );
     }
 }

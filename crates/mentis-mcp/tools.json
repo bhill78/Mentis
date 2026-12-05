@@ -2649,13 +2649,33 @@
   },
   {
    "name": "initiate_release",
-   "description": "Initiate an existing mechanical release deployment from this run. The carried Work must hold the explicit `initiate_release` authority in the record. Only TEST deployment is available: it invokes tools/env/mentis_env.py deploy test and lets that versioned tool perform every preflight, drain, switch, smoke and recovery check. Production promotion is owner-only and is always refused here. This starts the mechanical process and returns its process id; inspect the release lifecycle record for its outcome.",
+   "description": "Initiate a step of the existing mechanical TEST release process from this run. The carried Work must hold the explicit `initiate_release` authority in the record. Each action is the versioned release tool's own command, which performs every check itself; production promotion is owner-only and is always refused here. `action: integrate` with `commit`: fast-forward TEST's integration branch to that commit, which must be accepted by an independent reviewer (a reviewer's ACCEPT, or your Work's assigned Reviewer's pass recorded with the commit) and contain the branch's head; waited for, its answer is the outcome. `action: build` with `commit` (on the integration branch, accepted) and optional `qualification_jobs` (node jobs that ran the configured qualification gate on that commit): build or reuse its release and record its qualification; started, returns its process id and log. `action: deploy` (the default) with `release` (a release id, or the commit a release was built from): deploy it to TEST, with drain, switch, smoke and recovery; started, returns its process id and log. The run that calls deploy holds TEST's drain open while it runs: end your run after calling it. The lifecycle record is the outcome of build and deploy.",
    "inputSchema": {
     "type": "object",
     "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "deploy",
+       "build",
+       "integrate"
+      ]
+     },
      "release": {
       "type": "string",
-      "description": "existing release id"
+      "description": "deploy: an existing release id, or the commit it was built from"
+     },
+     "commit": {
+      "type": "string",
+      "description": "build, integrate: the commit (7 to 40 hex digits)"
+     },
+     "qualification_jobs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 8,
+      "description": "build: node jobs' operation ids that ran the qualification gate on this commit"
      },
      "environment": {
       "type": "string",
@@ -2675,7 +2695,6 @@
      }
     },
     "required": [
-     "release",
      "environment"
     ]
    }

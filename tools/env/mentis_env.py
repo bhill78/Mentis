@@ -3017,6 +3017,228 @@ def cmd_integrate_test(cfg: Config, a) -> int:
     return 0 if now_head == full else 1
 
 
+# -- BUILD AND QUALIFY A RELEASE FROM A MENTIS RUN (demonstration E, item 2, 2026-12-05) ----------
+# `release-test --commit C [--qualification-job OP]...` is what the integration scripts did by
+# hand between the push and `deploy test`, as one mechanical step a governed run can start
+# (initiate_release, action "build"): C must be on the pushed integration line and covered by
+# current acceptance; the release is built from exactly C (the front reused when crates/ is the
+# same tree as the front TEST serves, else built from C; MARS from the head of its integration
+# branch, which must be covered too, built when no binary from it exists); then it is QUALIFIED:
+# an identical tree already qualified needs nothing, else the named node job's report (written by
+# the server, `reported_by: mentis-job`, read from the Brain the test environment serves,
+# read-only) must be the configured qualification gate (`qualification.job`: its repository, its
+# steps word for word, its platform) run on a checkout of C's tree; its log, composed from the
+# report and naming the tree, is recorded with `record_qualification` (a failed job records a
+# failure). A release from C that exists already is reused, not built again.
+
+def _quiet_call(fn, *args) -> tuple[int, str]:
+    """Run one of this tool's commands, keeping what it prints (the command's JSON answer)."""
+    import contextlib
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = fn(*args)
+    return rc, out.getvalue()
+
+
+def _built(text: str) -> str:
+    m = re.search(r'"built": "([^"]+)"', text)
+    if not m:
+        raise Failed(f"the build said nothing about what it built: {text[-400:]}")
+    return m.group(1)
+
+
+class _Args:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def qualification_job_spec(cfg: Config) -> dict:
+    doc = (getattr(cfg, "qualification_doc", None) or {}).get("job")
+    if not isinstance(doc, dict) or not doc.get("repo") or not isinstance(doc.get("steps"), list) or not doc["steps"]:
+        raise Refused(f"{cfg.path} names no qualification gate a node job may run (qualification.job: repo, "
+                      f"steps): a job cannot qualify a release")
+    return doc
+
+
+def _job_brain(cfg: Config, env: dict) -> pathlib.Path:
+    return pathlib.Path(env["brain"])
+
+
+def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dict | None) -> dict:
+    """Record release `rid`'s qualification from node job `op`'s report (see the section comment).
+    Refused when the report is not the configured gate run on the release's tree."""
+    import ci_from_job as cj                                    # tools/env/ci_from_job.py
+    spec = qualification_job_spec(cfg)
+    tree = release_tree(cfg, rid)
+    con = cj.open_brain(_job_brain(cfg, env))
+    try:
+        reports = cj.job_reports(con, [op])
+        if not reports:
+            raise Refused(f"{op}: no report of a node job by that operation on {env['name']}'s Brain (not "
+                          f"ended yet, or not a job)")
+        act_id, _seq, report = reports[-1]
+        try:
+            job = cj.armed_job(con, op)
+        except cj.Refused as exc:
+            raise Refused(str(exc)) from exc
+    finally:
+        con.close()
+    want = [(str(s.get("name") or ""), list(s["argv"])) for s in spec["steps"]]
+    got = [(str(s.get("name") or ""), s.get("argv")) for s in job.get("steps") or [] if isinstance(s, dict)]
+    if [g[1] for g in got] != [w[1] for w in want] or any(
+            str(s.get("cwd", ".")) != "." for s in job.get("steps") or [] if isinstance(s, dict)):
+        raise Refused(f"{op}: the job's steps are not the configured qualification gate (qualification.job.steps, "
+                      f"word for word, in the checkout): {[w[1] for w in want]}")
+    env_set = job.get("env") or {}
+    steering = sorted(k for k in env_set if str(k).upper() not in cj.QUIET_ENV) if isinstance(env_set, dict) else ["env"]
+    if steering:
+        raise Refused(f"{op}: the job sets {', '.join(steering)} for the gate's steps")
+    ws = job.get("workspace") or {}
+    if str(ws.get("repo") or "").casefold() != str(spec["repo"]).casefold():
+        raise Refused(f"{op}: the job checked out {ws.get('repo')!r}, the gate is of {spec['repo']!r}")
+    if spec.get("platform") and job.get("platform") != spec["platform"]:
+        raise Refused(f"{op}: the job asked for platform {job.get('platform')!r}, the gate runs on {spec['platform']!r}")
+    asked = str(ws.get("commit") or "")
+    r = _gitr(cfg.repo, "rev-parse", "--verify", "--quiet", f"{asked}^{{tree}}") if re.fullmatch(
+        r"[0-9a-f]{7,40}", asked) else None
+    job_tree = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+    if job_tree != tree:
+        raise Refused(f"{op}: the job checked out {asked[:12] or 'nothing'} (tree {job_tree[:12] or 'unknown'}), "
+                      f"release {rid} is tree {tree[:12]}: a gate is evidence only for the tree it ran on")
+    ran = report.get("job") or {}
+    steps = [s for s in ran.get("steps") or [] if isinstance(s, dict)]
+    result = str(report.get("result") or "").lower()
+    passed = result == "succeeded" and str(ran.get("outcome") or result) == "succeeded" and steps and all(
+        s.get("exitCode") == 0 for s in steps)
+    lines = [f"== mentis gate log: commit {cfg.release(rid)['source']['commit']} tree {tree} "
+             f"(job checkout {asked}) at {now()} on node {ran.get('node')} via node job {op}",
+             f"report {act_id} (reported_by {report.get('reported_by')}), result {result}, "
+             f"duration {ran.get('durationMs')} ms, node log {(ran.get('placed') or {}).get('log')}",
+             "tests: " + " && ".join(" ".join(a) for _n, a in want)]
+    for s in steps:
+        lines.append(f"step {s.get('name')!r} ({s.get('program')}): exit {s.get('exitCode')}, "
+                     f"{s.get('durationMs')} ms")
+        for k in ("stdoutTail", "stderrTail", "tail", "outputTail"):
+            if s.get(k):
+                lines.append(f"--- {k}\n{s[k]}")
+    if report.get("summary"):
+        lines.append(f"summary: {report['summary']}")
+    top = _qual_dir(cfg) / "from-jobs"
+    top.mkdir(parents=True, exist_ok=True)
+    log = top / f"{tree}-{op}.log"
+    log.write_text("\n".join(lines) + "\n", "utf-8")
+    by = f"node job {op} on {ran.get('node')}" + (f", started by {initiator_words(who)}" if who else "")
+    return record_qualification(cfg, rid, "pass" if passed else "fail", by, str(log))
+
+
+def _mars_integration_head(cfg: Config, env: dict, s) -> str | None:
+    """The head of MARS's integration branch a TEST release takes its MARS from, covered by current
+    acceptance and local CI like Mentis; None when no MARS repository is configured."""
+    mars = cfg.sources.get("mars") or {}
+    if not mars.get("repo"):
+        return None
+    remote = mars.get("remote") or "origin"
+    mb = env.get("mars_integration_branch") or "mars-integration"
+    if _gitr(mars["repo"], "fetch", "--quiet", remote, mb).returncode != 0:
+        raise Refused(f"MARS {mb} could not be fetched. Nothing was built")
+    m = _gitr(mars["repo"], "rev-parse", f"{remote}/{mb}").stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", m):
+        raise Refused(f"MARS {mb} could not be read. Nothing was built")
+    if s is not None:
+        acc_mod = _acceptance_module()
+        why = acc_mod.uncovered(s, mars["repo"], m) + acc_mod.ci_blockers(s, mars["repo"], m)
+        if why:
+            raise Refused(f"MARS {mb} ({m[:12]}) is not covered by current acceptance: " + "; ".join(why)
+                          + ". Nothing was built")
+    return m
+
+
+def cmd_release_test(cfg: Config, a) -> int:
+    name = a.environment or next((n for n, e in cfg.envs.items() if e.get("role") == "test"), None)
+    if not name or cfg.env(name).get("role") != "test":
+        raise Refused("release-test builds a release for a TEST environment only. Nothing was built")
+    env = cfg.env(name)
+    who = initiator(getattr(a, "initiated_by", None))
+    if not re.fullmatch(r"[0-9a-f]{7,40}", str(a.commit or "")):
+        raise Refused("--commit is a commit id (7 to 40 hex digits). Nothing was built")
+    for op in a.qualification_job or []:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", op):
+            raise Refused(f"--qualification-job {op!r} is a job's operation id. Nothing was built")
+    branch = integration_branch(env)
+    head = remote_integration_head(cfg, env)
+    if not head:
+        raise Refused(f"origin/{branch} could not be read. Nothing was built")
+    acc_mod = _acceptance_module()
+    commit = acc_mod._resolve(str(cfg.repo), a.commit)
+    if not commit or _gitr(cfg.repo, "merge-base", "--is-ancestor", commit, head).returncode != 0:
+        raise Refused(f"{a.commit} is not on origin/{branch} (at {head[:12]}): a release for TEST is built "
+                      f"only from the pushed integration line. Integrate it first. Nothing was built")
+    if getattr(cfg, "acceptance_doc", None) is not None:
+        s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
+        why = acc_mod.uncovered(s, str(cfg.repo), commit) + acc_mod.ci_blockers(s, str(cfg.repo), commit)
+        if why:
+            raise Refused(f"{commit[:12]} is not covered by current acceptance: " + "; ".join(why)
+                          + ". Nothing was built")
+    else:
+        s = None
+    existing = [r for r in cfg.all_releases() if (r.get("source") or {}).get("commit") == commit
+                and not verify_release(cfg, r["id"])]
+    mars_head = None if existing else _mars_integration_head(cfg, env, s)
+    if getattr(a, "check_only", False):
+        # CHECKS ONLY: the governed operation's preflight (initiate_release action build); the
+        # build itself repeats every check
+        print(json.dumps({"ok": True, "commit": commit, "environment": name, "preflight": "release-test",
+                          "reuses": existing[-1]["id"] if existing else None}, indent=1))
+        return 0
+    if existing:
+        rid = existing[-1]["id"]
+        how = "reused: a release from exactly this commit exists and is intact"
+    else:
+        # the front: reused when crates/ at C is the tree the serving release's front was built from
+        serving = (cfg.serving(name).get("current") or {}).get("release")
+        front = None
+        if serving:
+            prov = read_json(cfg.release_dir(serving) / "bin" / "FRONT-PROVENANCE.json") or {}
+            was = str(prov.get("commit") or "")
+            t1 = _gitr(cfg.repo, "rev-parse", f"{was}:crates").stdout.strip() if was else ""
+            t2 = _gitr(cfg.repo, "rev-parse", f"{commit}:crates").stdout.strip()
+            if t1 and t1 == t2 and (cfg.root / "binaries" / f"front-{was[:12]}").is_dir():
+                front = cfg.root / "binaries" / f"front-{was[:12]}"
+        if front is None:
+            front = cfg.root / "binaries" / f"front-{commit[:12]}"
+            if not front.is_dir():
+                _quiet_call(cmd_build_binaries, cfg, _Args(component="front", commit=commit))
+        # MARS: the head of its integration branch, covered like Mentis
+        m = mars_head or _mars_integration_head(cfg, env, s)
+        mars_from = None
+        if m:
+            mars_dir = cfg.root / "binaries" / f"mars-{m[:12]}"
+            if not (mars_dir / "mars.exe").is_file():
+                _quiet_call(cmd_build_binaries, cfg, _Args(component="mars", commit=m))
+            mars_from = str(mars_dir / "mars.exe")
+        subject = _git(cfg, "log", "-1", "--format=%s", commit)
+        rc, said = _quiet_call(cmd_build, cfg, _Args(
+            commit=commit, describe=(getattr(a, "describe", None) or f"TEST release of {branch} at {commit[:12]}: "
+                                     f"{subject}"),
+            front_from=str(front), mars_from=mars_from, front_differs_ok=None, dist_from=None, dist_reason=None))
+        rid = _built(said)
+        how = "built"
+    lifecycle_log(cfg, rid, "release-test", how, {"commit": commit, "initiated_by": who})
+    qualified, records = not qualification_blockers(cfg, rid, "test"), []
+    if not qualified:
+        for op in a.qualification_job or []:
+            records.append(import_qualification_job(cfg, rid, op, env, who))
+        qualified = not qualification_blockers(cfg, rid, "test")
+    answer = {"built": rid, "commit": commit, "how": how, "qualified": qualified,
+              "qualification": records or ("an identical tree was qualified before" if qualified else
+                                           "not qualified: run the configured qualification gate as a node "
+                                           "job on this commit (qualification.job) and name its operation "
+                                           "with --qualification-job"),
+              "initiated_by": who}
+    print(json.dumps(answer, indent=1))
+    return 0 if qualified else 3
+
+
 def tool_differs(cfg: Config, env: dict) -> str | None:
     """Why this copy of the tool may not switch a test environment, or None: it must be the
     copy on the integration branch, so an old checkout's tool is never the one deciding
@@ -3233,10 +3455,26 @@ def initiator_words(who: dict) -> str:
     return " ".join(parts) + f", through {who.get('through') or 'initiate_release'}"
 
 
+def release_of(cfg: Config, given: str) -> str:
+    """A release id, or -- given a commit id (7 to 40 hex digits; release ids never are) -- the
+    newest intact release built from exactly that commit, so a run that started `release-test`
+    can deploy what it built without knowing its id."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", given or "") or cfg.release_dir(given).is_dir():
+        return given
+    full = _gitr(cfg.repo, "rev-parse", "--verify", "--quiet", f"{given}^{{commit}}").stdout.strip()
+    built = [r["id"] for r in cfg.all_releases()
+             if full and (r.get("source") or {}).get("commit") == full and not verify_release(cfg, r["id"])]
+    if not built:
+        raise Refused(f"no intact release is built from commit {given} (release-test builds one). Nothing was changed")
+    return built[-1]
+
+
 def cmd_deploy(cfg: Config, a) -> int:
     env = cfg.env(a.environment)
     if env["role"] == "production":
         raise Refused("production takes releases through `promote`, which checks the gates")
+    if env["role"] == "test":
+        a.release = release_of(cfg, a.release)
     cfg.release(a.release)
     who = initiator(getattr(a, "initiated_by", None))
     if who and env["role"] != "test":
@@ -3655,6 +3893,16 @@ def main(argv=None) -> int:
     it.add_argument("--commit", required=True)
     it.add_argument("--environment")
     it.add_argument("--initiated-by", help="a JSON object naming the run that asked (initiate_release)")
+    rt = sub.add_parser("release-test", help="build (or reuse) the release of an accepted commit on TEST's "
+                        "integration line, and qualify it from a node job's gate report")
+    rt.add_argument("--commit", required=True)
+    rt.add_argument("--environment")
+    rt.add_argument("--describe")
+    rt.add_argument("--qualification-job", action="append", default=[], metavar="OPERATION",
+                    help="a node job (its operation id on the test environment's Brain) that ran the "
+                         "configured qualification gate on this commit's tree (repeatable)")
+    rt.add_argument("--initiated-by", help="a JSON object naming the run that asked (initiate_release)")
+    rt.add_argument("--check-only", action="store_true", help=argparse.SUPPRESS)
     sn = sub.add_parser("snapshot")
     sn.add_argument("--owner-authorized", required=True)
     sn.add_argument("--source", default=None)
@@ -3669,7 +3917,7 @@ def main(argv=None) -> int:
                 "record": cmd_record, "snapshot": cmd_snapshot, "production": cmd_production,
                 "lifecycle": cmd_lifecycle, "build-binaries": cmd_build_binaries,
                 "attest-binary": cmd_attest_binary,
-                "integrate-test": cmd_integrate_test}[a.cmd](cfg, a)
+                "integrate-test": cmd_integrate_test, "release-test": cmd_release_test}[a.cmd](cfg, a)
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
