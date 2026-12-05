@@ -125,17 +125,34 @@ fn tooling_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Tooling, (u16,
     })
 }
 
-fn invocation(args: &Map<String, Value>) -> Result<Invocation, (u16, Value)> {
-    let (release, wait) = checked(args)?;
-    invocation_with(tooling()?, release, wait)
+fn invocation(args: &Map<String, Value>) -> Result<(Invocation, Option<String>), (u16, Value)> {
+    let (release, wait, key) = checked(args)?;
+    Ok((invocation_with(tooling()?, release, wait)?, key))
 }
 
-/// The operation's own arguments, checked before anything about the tool is read.
-fn checked(args: &Map<String, Value>) -> Result<(String, u64), (u16, Value)> {
+/// The operation's own arguments, checked before anything about the tool is read: the release,
+/// the environment, the wait, and the `op_key` every run's bridge adds to every write it sends
+/// (`mentis-mcp` `write_key`; E-19). Nothing else: no words, no authority.
+pub(in crate::front) fn checked(
+    args: &Map<String, Value>,
+) -> Result<(String, u64, Option<String>), (u16, Value)> {
+    if args.contains_key("authorized_by") {
+        // A hand-started session's note of who authorized a write it records (contribute.rs).
+        // This operation records no act and its only authority is the grant the door checked:
+        // nothing a run sends can stand for, or add to, that authority.
+        return Err(refusal(
+            400,
+            "arguments",
+            "\"authorized_by\" is not an initiate_release argument: a governed TEST deploy is \
+             authorized only by the carried Work's initiate_release authority, which the door \
+             has already checked; nothing a run sends adds to it. Nothing was started"
+                .into(),
+        ));
+    }
     if let Some(field) = args.keys().find(|field| {
         !matches!(
             field.as_str(),
-            "release" | "environment" | "wait_for_runs_s"
+            "release" | "environment" | "wait_for_runs_s" | "op_key"
         )
     }) {
         return Err(refusal(
@@ -144,6 +161,18 @@ fn checked(args: &Map<String, Value>) -> Result<(String, u64), (u16, Value)> {
             format!("{field:?} is not an initiate_release argument"),
         ));
     }
+    let key = match args.get("op_key") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(key)) if key.trim().is_empty() => None,
+        Some(Value::String(key)) if key.len() <= 200 => Some(key.clone()),
+        Some(_) => {
+            return Err(refusal(
+                400,
+                "arguments",
+                "op_key is the text key of this one write (a uuid, at most 200 characters)".into(),
+            ));
+        }
+    };
     let environment = args
         .get("environment")
         .and_then(Value::as_str)
@@ -188,7 +217,7 @@ fn checked(args: &Map<String, Value>) -> Result<(String, u64), (u16, Value)> {
             }
         },
     };
-    Ok((release.to_string(), wait))
+    Ok((release.to_string(), wait, key))
 }
 
 fn invocation_with(
@@ -360,10 +389,20 @@ fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
 }
 
 pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
-    let call = match invocation(args) {
-        Ok(call) => call,
+    let (call, key) = match invocation(args) {
+        Ok(called) => called,
         Err((status, body)) => return (status, body.to_string()),
     };
+    // One initiate_release at a time in this server, so a resend of a key cannot pass the look
+    // below while its first sending is still starting the deploy.
+    let _one = ONE_AT_A_TIME.lock().await;
+    let kept = key.as_deref().map(|key| Kept::of(&call, key));
+    if let Some(kept) = &kept {
+        match kept.earlier() {
+            Ok(None) => {}
+            Ok(Some((status, body))) | Err((status, body)) => return (status, body.to_string()),
+        }
+    }
     let checked = call.clone();
     match tokio::task::spawn_blocking(move || preflight(&checked)).await {
         Ok(Ok(())) => {}
@@ -381,14 +420,30 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
             );
         }
     }
+    if let Some(kept) = &kept
+        && let Err(error) = kept.starting()
+    {
+        return (
+            503,
+            refusal(
+                503,
+                "deployment-tool",
+                format!(
+                    "this op_key could not be kept before the deploy starts, so a resend could \
+                     start it twice: {error}. Nothing was started"
+                ),
+            )
+            .1
+            .to_string(),
+        );
+    }
     let started = call.clone();
     let launched = tokio::task::spawn_blocking(move || launch(&started))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     match launched {
-        Ok((pid, log)) => (
-            202,
-            json!({
+        Ok((pid, log)) => {
+            let body = json!({
                 "ok": true,
                 "operation": OP,
                 "environment": "test",
@@ -396,19 +451,165 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
                 "pid": pid,
                 "log": log.to_string_lossy(),
                 "note": "the existing mechanical deployment tool was started outside this server's process tree; it repeats every check under the environment's lock, waits for runs as the tool's rules say, and its lifecycle record is the outcome",
-            })
-            .to_string(),
-        ),
-        Err(error) => (
-            503,
-            refusal(
+            });
+            if let Some(kept) = &kept {
+                // When this fails the key stays "starting": a resend is refused, never repeated.
+                let _ = kept.started(&body);
+            }
+            (202, body.to_string())
+        }
+        Err(error) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            (
                 503,
-                "deployment-tool",
-                format!("the mechanical deployment tool could not be started: {error}"),
+                refusal(
+                    503,
+                    "deployment-tool",
+                    format!("the mechanical deployment tool could not be started: {error}"),
+                )
+                .1
+                .to_string(),
             )
-            .1
-            .to_string(),
-        ),
+        }
+    }
+}
+
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// ONE DEPLOY PER OP_KEY (E-19), as every keyed worker write is done once (`mentis/opkeys.py`).
+///
+/// WHERE IT IS KEPT. In `<MENTIS_RELEASE_LOGS>/op-keys/<sha256 of the key>.json`: the test
+/// environment's own folder beside the deploy logs, outside every release's folder, so it
+/// survives the restart the deploy itself causes and every later deploy. It is written
+/// ("starting") after the preflight passed and before the deploy is started, and completed
+/// ("started", with the answer) once the deploy's pid is known.
+///
+/// A RESEND of the same key with the same release and wait gets the first answer again with
+/// `replayed: true`, and nothing is started. With a different release or wait it is refused: a
+/// new deploy uses a new key. A key left "starting" (this server stopped between keeping the key
+/// and recording the start) is refused, never started again: whether that deploy started is in
+/// the deploy logs and the release lifecycle record. A refused preflight keeps nothing, so a
+/// resend checks again, as a refused write keeps no key in `opkeys`.
+///
+/// AFTER A RESTART the key is still here; but a dispatched run's grant ends with the server that
+/// minted it, so the door refuses that run's resend before it reaches this (the bridge reports it
+/// refused, not recorded) -- either way no second deploy.
+struct Kept {
+    file: PathBuf,
+    asked: Value,
+}
+
+impl Kept {
+    fn of(call: &Invocation, key: &str) -> Kept {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(key.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let wait = call
+            .args
+            .iter()
+            .skip_while(|arg| *arg != "--wait-for-runs")
+            .nth(1)
+            .cloned()
+            .unwrap_or_default();
+        Kept {
+            file: call
+                .tooling
+                .logs
+                .join("op-keys")
+                .join(format!("{digest}.json")),
+            asked: json!({"release": call.release, "environment": "test", "wait_for_runs_s": wait}),
+        }
+    }
+
+    /// The answer to a resend, if this key was sent before.
+    fn earlier(&self) -> Result<Option<(u16, Value)>, (u16, Value)> {
+        let text = match std::fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(refusal(
+                    503,
+                    "deployment-tool",
+                    format!(
+                        "this op_key's earlier sending could not be read ({}): {error}. Nothing \
+                         was started",
+                        self.file.display()
+                    ),
+                ));
+            }
+        };
+        let kept: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if kept["asked"] != self.asked {
+            return Err(refusal(
+                409,
+                "op-key",
+                format!(
+                    "this op_key was already sent with other arguments ({}); a new deploy uses a \
+                     new op_key. Nothing was started",
+                    kept["asked"]
+                ),
+            ));
+        }
+        match (kept["state"].as_str(), kept["answer"].as_object()) {
+            (Some("started"), Some(answer)) => {
+                let mut answer = answer.clone();
+                answer.insert("replayed".into(), Value::Bool(true));
+                answer.insert(
+                    "replayed_note".into(),
+                    Value::String(
+                        "this op_key already started this deploy; this is its first answer and \
+                         nothing was started again"
+                            .into(),
+                    ),
+                );
+                Ok(Some((202, Value::Object(answer))))
+            }
+            _ => Err(refusal(
+                409,
+                "op-key",
+                format!(
+                    "an earlier sending of this op_key began starting this deploy and its start \
+                     was not recorded (the server stopped in between), so it is not started \
+                     again. Whether it started is in {} and the release lifecycle record; a new \
+                     deploy uses a new op_key. Nothing was started",
+                    self.file
+                        .parent()
+                        .and_then(Path::parent)
+                        .unwrap_or(&self.file)
+                        .display()
+                ),
+            )),
+        }
+    }
+
+    fn write(&self, state: &str, answer: Option<&Value>) -> std::io::Result<()> {
+        let folder = self.file.parent().expect("op-keys folder");
+        std::fs::create_dir_all(folder)?;
+        let partial = self
+            .file
+            .with_extension(format!("partial-{}", std::process::id()));
+        std::fs::write(
+            &partial,
+            json!({"format": 1, "asked": self.asked, "state": state, "answer": answer}).to_string(),
+        )?;
+        std::fs::rename(&partial, &self.file)
+    }
+
+    fn starting(&self) -> std::io::Result<()> {
+        self.write("starting", None)
+    }
+
+    fn started(&self, answer: &Value) -> std::io::Result<()> {
+        self.write("started", Some(answer))
+    }
+
+    /// The deploy could not be started: nothing to replay, so a resend tries again.
+    fn forget(&self) {
+        let _ = std::fs::remove_file(&self.file);
     }
 }
 
@@ -427,12 +628,14 @@ mod tests {
 
     #[test]
     fn test_is_exactly_the_existing_mechanical_deploy_path_with_the_live_config() {
-        let (release, wait) = checked(
-            json!({"release": "20261204-abc", "environment": "test", "wait_for_runs_s": 45})
-                .as_object()
-                .unwrap(),
+        let (release, wait, key) = checked(
+            json!({"release": "20261204-abc", "environment": "test", "wait_for_runs_s": 45,
+                   "op_key": "k-1"})
+            .as_object()
+            .unwrap(),
         )
         .unwrap();
+        assert_eq!(key.as_deref(), Some("k-1"));
         let call = invocation_with(tooling_under_test(), release, wait).unwrap();
         assert_eq!(
             call.args,
@@ -502,5 +705,75 @@ mod tests {
                 .contains("not an absolute path"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn authorized_by_is_refused_and_never_widens_authority() {
+        let (status, body) = checked(
+            json!({"release": "r1", "environment": "test",
+                   "authorized_by": {"source": "owner-in-chat", "note": "deploy it"}})
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(status, 400);
+        let words = body["error"].as_str().unwrap();
+        assert!(
+            words.contains("authorized only by the carried Work's initiate_release authority")
+                && words.contains("Nothing was started"),
+            "{words}"
+        );
+    }
+
+    #[test]
+    fn a_kept_key_replays_its_first_answer_refuses_other_arguments_and_a_half_start() {
+        let logs = std::env::temp_dir().join(format!("relop-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&logs);
+        let mut tooling = tooling_under_test();
+        tooling.logs = logs.clone();
+        let call = |release: &str, wait: u64| {
+            invocation_with(tooling.clone(), release.into(), wait).unwrap()
+        };
+        let kept = Kept::of(&call("r1", 30), "key-a");
+        assert_eq!(kept.earlier().unwrap(), None, "a new key was never sent");
+
+        // The server stopped between keeping the key and recording the start: never again.
+        kept.starting().unwrap();
+        let (status, body) = kept.earlier().unwrap_err();
+        assert_eq!(status, 409);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("not started again"),
+            "{body}"
+        );
+
+        kept.started(&json!({"ok": true, "pid": 7, "release": "r1"}))
+            .unwrap();
+        // A new Kept over the same folder stands in for the server after its restart.
+        let (status, body) = Kept::of(&call("r1", 30), "key-a")
+            .earlier()
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 202);
+        assert_eq!(body["pid"], 7);
+        assert_eq!(body["replayed"], true);
+
+        for other in [
+            Kept::of(&call("r2", 30), "key-a"),
+            Kept::of(&call("r1", 31), "key-a"),
+        ] {
+            let (status, body) = other.earlier().unwrap_err();
+            assert_eq!(status, 409);
+            assert!(
+                body["error"].as_str().unwrap().contains("other arguments"),
+                "{body}"
+            );
+        }
+        assert_eq!(Kept::of(&call("r1", 30), "key-b").earlier().unwrap(), None);
+        kept.forget();
+        assert_eq!(kept.earlier().unwrap(), None);
+        let _ = std::fs::remove_dir_all(&logs);
     }
 }

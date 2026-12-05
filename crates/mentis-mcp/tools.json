@@ -2672,29 +2672,6 @@
      "op_key": {
       "type": "string",
       "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
-     },
-     "authorized_by": {
-      "type": "object",
-      "description": "hand-started session only: who authorized this write, apart from you who executed it",
-      "properties": {
-       "source": {
-        "type": "string",
-        "enum": [
-         "owner-in-chat",
-         "request",
-         "none"
-        ]
-       },
-       "note": {
-        "type": "string"
-       },
-       "request": {
-        "type": "string"
-       }
-      },
-      "required": [
-       "source"
-      ]
      }
     },
     "required": [

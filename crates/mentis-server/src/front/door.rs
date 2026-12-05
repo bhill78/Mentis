@@ -1635,6 +1635,8 @@ pub(super) async fn push(
 mod governed_tests {
     use std::collections::BTreeSet;
 
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1677,6 +1679,73 @@ mod governed_tests {
                     super::super::release::OP,
                     "a governed operation with no Python handler must be the door's unconditional native operation"
                 );
+            }
+        }
+    }
+
+    /// E-19: a governed operation's own argument check takes every argument a run's bridge adds
+    /// (`op_key`, on every write: `mentis-mcp` `write_key`) and every session argument its schema
+    /// advertises; a schema never advertises what the check refuses.
+    #[test]
+    fn every_governed_op_takes_what_the_bridge_adds_and_its_schema_advertises() {
+        let python = include_str!("../../../../mentis/worker.py");
+        let governed = python
+            .lines()
+            .find(|line| line.starts_with("GOVERNED = "))
+            .expect("worker.py declares GOVERNED")
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .collect::<Vec<_>>();
+        let catalogue: Value = serde_json::from_str(include_str!("../../../mentis-mcp/tools.json"))
+            .expect("tools.json is JSON");
+        let not_writes = catalogue["not_writes"].as_array().unwrap();
+        for op in governed {
+            assert!(
+                !not_writes.iter().any(|name| name == op),
+                "{op} is a write, so the bridge keys it"
+            );
+            let schema = catalogue["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == op)
+                .unwrap()["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .clone();
+            let (base, check): (Value, fn(&Map<String, Value>) -> Result<(), String>) = match op {
+                "initiate_release" => (json!({"release": "r1", "environment": "test"}), |args| {
+                    super::super::release::checked(args)
+                        .map(|_| ())
+                        .map_err(|(_, body)| body.to_string())
+                }),
+                "submit_job" => (
+                    json!({"what": "build", "steps": [{"argv": ["cargo", "build"]}]}),
+                    |args| crate::jobs::spec(args).map(|_| ()),
+                ),
+                other => panic!("governed operation {other} has no argument check in this test"),
+            };
+            let mut sent = base.as_object().unwrap().clone();
+            check(&sent).unwrap_or_else(|why| panic!("{op} base: {why}"));
+            sent.insert("op_key".into(), json!("6f1c0d2e-bridge-key"));
+            check(&sent).unwrap_or_else(|why| panic!("{op} with the bridge's op_key: {why}"));
+            assert!(schema.contains_key("op_key"), "{op} advertises op_key");
+            let samples = [
+                (
+                    "authorized_by",
+                    json!({"source": "request", "request": "opr-1"}),
+                ),
+                ("under", json!("opr-1")),
+            ];
+            for (field, value) in samples {
+                if schema.contains_key(field) {
+                    let mut with = sent.clone();
+                    with.insert(field.into(), value);
+                    check(&with).unwrap_or_else(|why| {
+                        panic!("{op} advertises {field} but refuses it: {why}")
+                    });
+                }
             }
         }
     }
