@@ -216,6 +216,23 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_read_back_is_written_again_with_its_at_replaced() {
+        // TEST 12-04: the page reads entries with their `at`, changes one (a draft, then Defer) and sends it
+        // back whole. That was refused ("decisions.<id>.at: unknown"), so the second change was not kept.
+        let r = root();
+        let first = write(&r, &json!({"decisions": {"opr-0123abcd": {"text": "a draft"}}}), 10.0).unwrap();
+        let mut again = first["decisions"]["opr-0123abcd"].clone();
+        again["deferred"] = json!(true);
+        let got = write(&r, &json!({"decisions": {"opr-0123abcd": again}}), 12.0).unwrap();
+        assert_eq!(got["decisions"]["opr-0123abcd"], json!({"text": "a draft", "deferred": true, "at": 12.0}));
+        // `at` is the server's: a claimed one is not kept, and must still be a number when sent.
+        let got = write(&r, &json!({"decisions": {"opr-0123abcd": {"text": "a draft", "at": 99999.0}}}), 13.0).unwrap();
+        assert_eq!(got["decisions"]["opr-0123abcd"]["at"], json!(13.0));
+        assert!(write(&r, &json!({"decisions": {"opr-0123abcd": {"at": "soon"}}}), 14.0).is_err());
+        fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
     fn kept_merged_and_removed() {
         let r = root();
         assert_eq!(read(&r), empty());
