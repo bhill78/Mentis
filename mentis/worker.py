@@ -4870,7 +4870,11 @@ ACT_TOOLS = [
                 "review_of": {"type": "string",
                               "description": "for a review: the request "
                                              "(this work, or work you "
-                                             "delegated) it reviews. Without "
+                                             "delegated) it reviews. A review "
+                                             "activity or Reviewer Persona "
+                                             "defaults this to the Work being "
+                                             "delegated, so its verdict counts "
+                                             "for that Work. Without "
                                              "`repository` the review works "
                                              "where the reviewed work was "
                                              "done and reads the exact "
