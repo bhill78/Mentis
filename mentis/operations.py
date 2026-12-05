@@ -2878,6 +2878,53 @@ def _runner_inner(prog: str, rest: list[str]) -> tuple[str, list[str] | str] | N
     return "inner", after
 
 
+#: rev2 H2: THE PACKAGE MANAGERS' EXACT INSTALL FORMS. A package manager is read as `install`
+#: only when its leading words are one of these (no option before them, nothing it runs after
+#: them), as `read` for a listing, and as nothing otherwise (asked). `()` = any arguments.
+#: Both readers read the same (the native `INSTALL_FORMS`).
+INSTALL_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "pip": (("install",), ("uninstall",)), "pip3": (("install",), ("uninstall",)),
+    "uv": (("sync",), ("add",), ("remove",), ("lock",),
+           ("pip", "install"), ("pip", "uninstall"), ("pip", "sync")),
+    "poetry": (("install",), ("add",), ("remove",), ("lock",), ("sync",), ("update",)),
+    "pipx": (("install",), ("uninstall",), ("upgrade",)),
+    "conda": (("install",), ("remove",), ("update",)),
+    "choco": (("install",), ("uninstall",), ("upgrade",)),
+    "winget": (("install",), ("uninstall",), ("upgrade",)),
+    "scoop": (("install",), ("uninstall",), ("update",)),
+    "apt": (("install",), ("remove",), ("update",), ("upgrade",)),
+    "apt-get": (("install",), ("remove",), ("update",), ("upgrade",)),
+    "brew": (("install",), ("uninstall",), ("upgrade",), ("update",)),
+    "cargo-install": ((),),
+    "ensurepip": ((),),
+}
+#: what a package manager lists (`pip list`): a read
+INSTALL_READS = ("list", "show", "freeze", "--version")
+#: ensurepip's own options: it installs pip into the running interpreter and nothing else
+ENSUREPIP_OPTIONS = ("--upgrade", "--default-pip", "--user", "--altinstall",
+                     "-v", "--verbose")
+#: rev2 H1/H2: A PACKAGE TOOL THAT RUNS AS A MODULE (`python -m uv`, `python -m pip`): read as
+#: its executable form.
+PACKAGE_MODULES = frozenset({*RUNNERS, "pip", "ensurepip"})
+
+
+def _install_form(prog: str, rest: list[str]) -> str | None:
+    """A PACKAGE MANAGER'S READING (`INSTALL_FORMS`): `"install"` for an exact install form,
+    `"read"` for a listing, None for anything else (not read). Both readers read the same (the
+    native `install_form`)."""
+    low = [a.strip("'\"").lower() for a in rest]
+    if prog == "ensurepip":
+        return "install" if all(a in ENSUREPIP_OPTIONS for a in low) else None
+    if low[:1] and low[0] in INSTALL_READS:
+        return "read"
+    for form in INSTALL_FORMS.get(prog, ()):
+        if form and tuple(low[:len(form)]) == form:
+            return "install"
+        if not form:
+            return "install"
+    return None
+
+
 def _leading_words(words: list[str]) -> list[str]:
     """A SCRIPT'S SUBCOMMAND, and each word before it that may be an option's value: `ship.py
     --env prod deploy` deploys (rev2 run 61, the class of F2). A word straight after an option
@@ -3254,25 +3301,16 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             return part("other", why=f"the interpreter option `{name}` is not read here"), cwd
         if kind == "module":
             mod = name.split(".")[0].lower()
-            # A KNOWN RUNNER EXECUTED AS A MODULE runs the same command as its executable form
-            # (`python -m uv run git ...`; rev2 H1). Keep the interpreter's `install` category,
-            # but reserve (or fail closed on) what the runner launches exactly as `_runner_inner`
-            # does for `uv run`, `poetry run`, and the other forms in `RUNNERS`.
-            running = _runner_inner(name.lower(), after_mod)
-            if name.lower() in RUNNERS and running is not None:
-                if running[0] == "unread":
-                    return part("other", why=running[1]), cwd
-                collecting = _SECRET_SEARCHES.set(None)
-                try:
-                    inner, _ = _simple(running[1], cwd, powershell)
-                finally:
-                    _SECRET_SEARCHES.reset(collecting)
-                if inner.reserved:
-                    if holder is not None:
-                        holder.append(inner.reserved)
-                elif inner.category == "other":
-                    return part("other", why=inner.why), cwd
-                return part("install"), cwd
+            # A PACKAGE TOOL RUN AS A MODULE IS THAT TOOL (rev2 H1/H2): `python -m uv ...` and
+            # `python -m uv.__main__ ...` run exactly what `uv ...` runs, so they are read as the
+            # executable form is (what a runner launches reserved; `install` only for an exact
+            # install form). Any other part of such a package (`uv.foo`) is not read.
+            sub_mod = name.lower().partition(".")[2]
+            if mod in PACKAGE_MODULES:
+                if sub_mod not in ("", "__main__"):
+                    return part("other", why=f"`python -m {name}` runs a part of `{mod}` "
+                                             "that is not read here"), cwd
+                return carried(_simple([mod, *after_mod], cwd, powershell))
             if mod in ("compileall", "py_compile"):
                 # IT WRITES THE COMPILED FILES beside what it is given (`compileall ../x`
                 # writes ../x/__pycache__), and with nothing given compiles every directory on
@@ -3292,8 +3330,6 @@ def _simple_unredirected(words: list[str], cwd: str | None,
                 # read as the tool itself is (T1): `python -m pytest --basetemp=../y` asks
                 return tooled(part("test", runs_in=_test_location(after_mod, cwd)), mod,
                               after_mod)
-            if mod in {"pip", "pipx", "uv", "poetry", "ensurepip"}:
-                return part("install"), cwd
             if mod == "json":
                 # `json.tool IN OUT` WRITES OUT (rev2 G4): every operand past the first
                 named, k, literal = [], 0, False
@@ -3391,13 +3427,12 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             return part("other", why=f"`{prog} {sub}`"), cwd
         return tooled(part("build", runs_in=cwd))
 
-    if prog in {"pip", "pip3", "uv", "poetry", "pipx", "conda", "choco",
-                "winget", "scoop", "apt", "apt-get", "brew", "cargo-install"}:
-        if prog in {"uv", "poetry"} and rest[:1] == ["run"]:
-            return carried(_simple(rest[1:], cwd, powershell))
-        if rest[:1] in (["list"], ["show"], ["freeze"], ["--version"]):
-            return part("read"), cwd
-        return part("install"), cwd
+    if prog in INSTALL_FORMS:
+        reading = _install_form(prog, rest)
+        if reading is None:
+            return part("other", why=f"`{prog}` is read as an install only in an exact "
+                                     "install form"), cwd
+        return part(reading), cwd
 
     if prog in {"cargo", "go", "dotnet"}:
         sub = rest[0] if rest else ""

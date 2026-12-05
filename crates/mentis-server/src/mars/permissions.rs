@@ -3445,6 +3445,116 @@ fn runner_inner<'a>(program: &str, args: &'a [&'a str]) -> Option<Running<'a>> {
     Some(Running::Inner(after))
 }
 
+/// rev2 H2: THE PACKAGE MANAGERS' EXACT INSTALL FORMS. A package manager is read as `install`
+/// only when its leading words are one of these (no option before them, nothing it runs after
+/// them), as `read` for a listing, and as nothing otherwise (asked). `[]` = any arguments.
+/// Python's `INSTALL_FORMS`.
+const INSTALL_FORMS: &[(&str, &[&[&str]])] = &[
+    ("pip", &[&["install"], &["uninstall"]]),
+    ("pip3", &[&["install"], &["uninstall"]]),
+    (
+        "uv",
+        &[
+            &["sync"],
+            &["add"],
+            &["remove"],
+            &["lock"],
+            &["pip", "install"],
+            &["pip", "uninstall"],
+            &["pip", "sync"],
+        ],
+    ),
+    ("poetry", &[&["install"], &["add"], &["remove"], &["lock"], &["sync"], &["update"]]),
+    ("pipx", &[&["install"], &["uninstall"], &["upgrade"]]),
+    ("conda", &[&["install"], &["remove"], &["update"]]),
+    ("choco", &[&["install"], &["uninstall"], &["upgrade"]]),
+    ("winget", &[&["install"], &["uninstall"], &["upgrade"]]),
+    ("scoop", &[&["install"], &["uninstall"], &["update"]]),
+    ("apt", &[&["install"], &["remove"], &["update"], &["upgrade"]]),
+    ("apt-get", &[&["install"], &["remove"], &["update"], &["upgrade"]]),
+    ("brew", &[&["install"], &["uninstall"], &["upgrade"], &["update"]]),
+    ("cargo-install", &[&[]]),
+    ("ensurepip", &[&[]]),
+];
+
+/// What a package manager lists (`pip list`): a read. Python's `INSTALL_READS`.
+const INSTALL_READS: &[&str] = &["list", "show", "freeze", "--version"];
+
+/// ensurepip's own options: it installs pip into the running interpreter and nothing else.
+/// Python's `ENSUREPIP_OPTIONS`.
+const ENSUREPIP_OPTIONS: &[&str] = &[
+    "--upgrade",
+    "--default-pip",
+    "--user",
+    "--altinstall",
+    "-v",
+    "--verbose",
+];
+
+/// Python's `_install_form`: `install` for an exact install form, `read` for a listing, None for
+/// anything else (not read).
+fn install_form(program: &str, args: &[&str]) -> Option<&'static str> {
+    let (_, forms) = INSTALL_FORMS.iter().find(|(name, _)| *name == program)?;
+    if program == "ensurepip" {
+    let low = args.iter().map(|arg| arg.to_ascii_lowercase()).collect::<Vec<_>>();
+    if program == "ensurepip" {
+        return low
+            .iter()
+            .all(|arg| ENSUREPIP_OPTIONS.contains(&arg.as_str()))
+            .then_some("install");
+    }
+    if low.first().is_some_and(|word| INSTALL_READS.contains(&word.as_str())) {
+        return Some("read");
+    }
+    forms
+        .iter()
+        .any(|form| {
+            low.len() >= form.len() && low.iter().zip(form.iter()).all(|(word, part)| word == part)
+        })
+        .then_some("install")
+}
+
+/// rev2 H1/H2: whether a package tool's module (`uv`, `uv.__main__`, `pip`, `ensurepip`) is run.
+/// Python's `PACKAGE_MODULES`: the module's first part is a runner, `pip` or `ensurepip`.
+fn package_module_tool(module: &str) -> Option<(String, bool)> {
+    let module = module.to_ascii_lowercase();
+    let (first, rest) = module.split_once('.').unwrap_or((module.as_str(), ""));
+    (RUNNERS.iter().any(|(name, _)| *name == first) || matches!(first, "pip" | "ensurepip"))
+        .then(|| (first.to_owned(), matches!(rest, "" | "__main__")))
+}
+
+/// `python -m <package tool> ...` read as the tool's executable form: `Some(Some(words))` (any
+/// environment assignments in front kept), `Some(None)` for a part of the package not read, None
+/// for anything else.
+fn package_module(args: &[String]) -> Option<Option<Vec<String>>> {
+    let assignments = args.iter().take_while(|word| is_environment_assignment(word)).count();
+    let words = args[assignments..].iter().map(String::as_str).collect::<Vec<_>>();
+    let first = words.first()?.trim_start_matches('&');
+    let (program, rest) = if first.is_empty() {
+        (*words.get(1)?, words.get(2..).unwrap_or_default())
+    } else {
+        (first, &words[1..])
+    };
+    if !matches!(program_name(program).as_str(), "python" | "python3" | "py") {
+        return None;
+    }
+    let PythonRun::Module(module, after) = python_invocation(rest) else {
+        return None;
+    };
+    let (tool, read) = package_module_tool(&module)?;
+    if !read {
+        return Some(None);
+    }
+    Some(Some(
+        args[..assignments]
+            .iter()
+            .cloned()
+            .chain(std::iter::once(tool))
+            .chain(after.into_iter().map(str::to_owned))
+            .collect(),
+    ))
+}
+
 /// Marks a statement's reading as reserved to the owner: outside the task, whatever it consents,
 /// and never a read (which every mode grants).
 fn reserve(operation: &mut OperationEvidence, why: &str) {
@@ -3470,6 +3580,25 @@ fn classify_args(
     consent: &Consent,
     shell: &str,
 ) -> OperationEvidence {
+    // A PACKAGE TOOL RUN AS A MODULE IS THAT TOOL (rev2 H1/H2): `python -m uv ...` and `python
+    // -m uv.__main__ ...` run exactly what `uv ...` runs, so they are read as the executable form
+    // is (what a runner launches reserved; `install` only for an exact install form). Any other
+    // part of such a package (`uv.foo`) is not read. Python's `PACKAGE_MODULES`.
+    match package_module(&redirected.args) {
+        Some(None) => return unknown_command(command.into(), cwd, shell),
+        Some(Some(args)) => {
+            return classify_args(
+                command,
+                Redirected { args, ..redirected },
+                cwd,
+                workspace,
+                brain,
+                consent,
+                shell,
+            );
+        }
+        None => {}
+    }
     let words = redirected
         .args
         .iter()
@@ -3495,81 +3624,33 @@ fn classify_args(
             Some(first) => (first, &words[1..]),
             None => ("", &words[..0]),
         };
-        // A KNOWN RUNNER EXECUTED AS A PYTHON MODULE runs the same command as its executable
-        // form (`python -m uv run git ...`; rev2 H1). Re-read the module invocation through this
-        // same runner path, retaining Python's `install` category below while carrying out the
-        // reservation (or failing closed) from what it launches.
-        let module_runner =
-            if matches!(program_name(program).as_str(), "python" | "python3" | "py") {
-                match python_invocation(args) {
-                    PythonRun::Module(module, after) => {
-                        let runner = module.to_ascii_lowercase();
-                        RUNNERS
-                            .iter()
-                            .any(|(name, _)| *name == runner)
-                            .then(|| {
-                                std::iter::once(runner)
-                                    .chain(after.into_iter().map(str::to_owned))
-                                    .collect::<Vec<_>>()
-                            })
-                    }
-                    _ => None,
+        match runner_inner(&program_name(program), args) {
+            Some(Running::Unread) => return unknown_command(command.into(), cwd, shell),
+            Some(Running::Inner(inner)) => {
+                let inner = classify_args(
+                    command,
+                    Redirected {
+                        args: inner.iter().map(|word| (*word).to_owned()).collect(),
+                        writes: Vec::new(),
+                        unknown: 0,
+                        reads: Vec::new(),
+                    },
+                    cwd.clone(),
+                    workspace,
+                    brain,
+                    consent,
+                    shell,
+                );
+                why = inner
+                    .outside
+                    .iter()
+                    .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
+                    .map(str::to_owned);
+                if why.is_none() && inner.category == "other" {
+                    return unknown_command(command.into(), cwd, shell);
                 }
-            } else {
-                None
-            };
-        if let Some(module_runner) = module_runner {
-            let inner = classify_args(
-                command,
-                Redirected {
-                    args: module_runner,
-                    writes: Vec::new(),
-                    unknown: 0,
-                    reads: Vec::new(),
-                },
-                cwd.clone(),
-                workspace,
-                brain,
-                consent,
-                shell,
-            );
-            why = inner
-                .outside
-                .iter()
-                .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
-                .map(str::to_owned);
-            if why.is_none() && inner.category == "other" {
-                return unknown_command(command.into(), cwd, shell);
             }
-        } else {
-            match runner_inner(&program_name(program), args) {
-                Some(Running::Unread) => return unknown_command(command.into(), cwd, shell),
-                Some(Running::Inner(inner)) => {
-                    let inner = classify_args(
-                        command,
-                        Redirected {
-                            args: inner.iter().map(|word| (*word).to_owned()).collect(),
-                            writes: Vec::new(),
-                            unknown: 0,
-                            reads: Vec::new(),
-                        },
-                        cwd.clone(),
-                        workspace,
-                        brain,
-                        consent,
-                        shell,
-                    );
-                    why = inner
-                        .outside
-                        .iter()
-                        .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
-                        .map(str::to_owned);
-                    if why.is_none() && inner.category == "other" {
-                        return unknown_command(command.into(), cwd, shell);
-                    }
-                }
-                None => {}
-            }
+            None => {}
         }
     }
     let mut operation =
@@ -3647,6 +3728,29 @@ fn classify_args_read(
             return unknown_command(command.into(), cwd, shell);
         }
         if !rest.is_empty() {
+            return classify_args(
+                command,
+                Redirected {
+                    args: rest,
+                    writes,
+                    unknown,
+                    reads,
+                },
+                cwd,
+                workspace,
+                brain,
+                consent,
+                shell,
+            );
+        }
+    }
+    if matches!(program.as_str(), "uv" | "poetry")
+        && words.get(1).is_some_and(|word| word.eq_ignore_ascii_case("run"))
+    {
+        // `uv run X` and `poetry run X` are read as X (Python's `carried`)
+        let args = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(Running::Inner(inner)) = runner_inner(&program, &args) {
+            let rest = inner.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
             return classify_args(
                 command,
                 Redirected {
@@ -4491,8 +4595,9 @@ fn command_category<'a>(
                         | "coverage"
                 ) {
                     "test"
-                } else if matches!(module, "pip" | "pipx" | "uv" | "poetry" | "ensurepip") {
-                    "install"
+                } else if package_module_tool(module).is_some() {
+                    // read as the tool itself before this (`package_module`)
+                    "other"
                 } else if matches!(
                     module,
                     "json" | "tabnanny" | "this" | "site" | "platform" | "sysconfig"
@@ -4580,27 +4685,10 @@ fn command_category<'a>(
         }
         return Some("build");
     }
-    if matches!(
-        program,
-        "pip"
-            | "pip3"
-            | "uv"
-            | "poetry"
-            | "pipx"
-            | "conda"
-            | "choco"
-            | "winget"
-            | "scoop"
-            | "apt"
-            | "apt-get"
-            | "brew"
-            | "cargo-install"
-    ) {
-        return Some(if matches!(sub, "list" | "show" | "freeze" | "--version") {
-            "read"
-        } else {
-            "install"
-        });
+    if INSTALL_FORMS.iter().any(|(name, _)| *name == program) {
+        // rev2 H2: `install` only in an exact install form
+        let lower = lower.iter().map(String::as_str).collect::<Vec<_>>();
+        return Some(install_form(program, &lower).unwrap_or("other"));
     }
     if matches!(program, "cargo" | "go" | "dotnet") {
         return Some(
