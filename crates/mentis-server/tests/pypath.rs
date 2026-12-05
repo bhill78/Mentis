@@ -122,7 +122,7 @@ fn declared_directories_are_normalised_as_python_s_post_normalises_them() {
         from mentis.conversation.posting import declared_normpath\n\
         paths = json.loads(sys.stdin.buffer.read().decode('utf-8'))\n\
         sys.stdout.write(json.dumps([[declared_normpath(p, ntpath), \
-        declared_normpath(p, posixpath)] for p in paths]))\n";
+        declared_normpath(p, posixpath), ntpath.normpath(p)] for p in paths]))\n";
     let mut child = Command::new(exe)
         .current_dir(&root)
         .env("PYTHONPATH", &root)
@@ -143,7 +143,12 @@ fn declared_directories_are_normalised_as_python_s_post_normalises_them() {
     let said: Vec<Value> = serde_json::from_slice(&done.stdout).unwrap();
     assert_eq!(said.len(), paths.len());
     for (path, python) in paths.iter().zip(&said) {
-        assert_eq!(python[0], pypath::declared_normpath_on(true, path), "nt {path:?}");
+        // Where this Python's own `ntpath.normpath` differs from the 3.12 module `nt_normpath`
+        // follows (Windows Python's C `_path_normpath`, e.g. `C:./`), that is
+        // `both_flavours_answer_as_the_oracle_s_modules_do`'s question, not the declared rule's.
+        if python[2] == pypath::nt_normpath(path) {
+            assert_eq!(python[0], pypath::declared_normpath_on(true, path), "nt {path:?}");
+        }
         assert_eq!(python[1], pypath::declared_normpath_on(false, path), "posix {path:?}");
     }
 }
