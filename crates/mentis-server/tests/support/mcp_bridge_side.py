@@ -113,6 +113,9 @@ def answer(door: Door, body: dict, grant: str):
              "floats": [1.0, 0.1, 1e16, 1e-05, 2.5, 1796212627.14453125, -1796212627.14453125],
              "big": 123456789012345678901234567890, "text": "caf\u00e9 \u2014 \U0001F600 \"q\" \\ \t",
              "empty": {}, "none": None, "nested": [[], {"a": [1, {"b": True}]}]}
+    if op == "return_artifact" and not (isinstance(key, str) and key.strip()):
+        # as the native door (`front/door.rs artifact_answer`): a return is a keyed write
+        return 400, js({"error": "a write with no op_key", "kind": "NotPermitted"})
     if op == "return_artifact":
         value = {"returned": True, "got": {k: v for k, v in args.items() if k != "bytes_b64"},
                  "bytes_len": len(args.get("bytes_b64") or "")}

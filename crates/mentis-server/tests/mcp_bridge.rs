@@ -70,6 +70,32 @@ fn the_rust_bridge_says_what_the_python_bridge_says() {
             "{name}: the Rust bridge exits cleanly at the end of stdin"
         );
     }
+    // accept6 D1: each bridge's return_artifact reaches the door with its op_key (the native door
+    // refuses a return without one), and the file it read is returned, not refused.
+    let arts = &report["worker-artifacts"];
+    for side in ["python", "rust"] {
+        let seen: serde_json::Value =
+            serde_json::from_str(arts[side]["requests"].as_str().unwrap()).unwrap();
+        let returns: Vec<_> = seen
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["op"] == "return_artifact")
+            .collect();
+        assert!(!returns.is_empty(), "{side}: a return reached the door");
+        for r in returns {
+            assert!(
+                r["args"]["op_key"].as_str().is_some_and(|k| !k.trim().is_empty()),
+                "{side}: a return_artifact reached the door without its op_key: {r}"
+            );
+        }
+        let out = arts[side]["stdout"].as_str().unwrap();
+        assert!(
+            !out.contains("a write with no op_key"),
+            "{side}: the door refused a return for want of its op_key"
+        );
+        assert!(out.contains("\\\"returned\\\": true"), "{side}: a return was answered");
+    }
     let _ = std::fs::remove_dir_all(&work);
     println!("{lines} answer lines compared byte for byte");
     assert!(differ.is_empty(), "{}", differ.join("\n\n"));
