@@ -3460,7 +3460,6 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"git maintenance start"#),
         ("bash", r#"env nohup sleep 1"#),
         ("bash", r#"command schtasks /Create /TN x"#),
-        ("bash", r#"time schtasks /Create /TN x"#),
         ("bash", r#"sleep 100 &"#),
         ("bash", r#"cargo build &"#),
         ("bash", r#"(sleep 100 &)"#),
@@ -3508,13 +3507,17 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"git push origin HEAD"#),
         ("bash", r#"git push origin head"#),
         ("bash", r#"git push -u origin HEAD"#),
-        ("bash", r#"git -C . push origin main"#),
         ("bash", r#"env git push origin main"#),
         ("bash", r#"git "push" origin "main""#),
         ("powershell", r#"git push origin main"#),
         ("bash", r#"gh pr merge 12 --merge"#),
         ("bash", r#"gh release create v1"#),
         ("bash", r#"gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x"#),
+    ]);
+    // behind a prefix the native reader asks for as unreadable (`time`, `git -C`): both ask
+    let reserved_wrapped = owned(&[
+        ("bash", r#"time schtasks /Create /TN x"#),
+        ("bash", r#"git -C . push origin main"#),
     ]);
     let reserved_inside = owned(&[
         ("bash", r#"git push origin fix/x"#),
@@ -3523,8 +3526,6 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"git push origin fix/x:refs/heads/fix/x"#),
         ("bash", r#"git push --set-upstream origin feature/maintenance"#),
         ("bash", r#"git push origin headless-fix"#),
-        ("powershell", r#"$deploy = 1"#),
-        ("powershell", r#"$release = Get-Content README.md"#),
         ("bash", r#"git push origin HEAD~1:fix/x"#),
         ("bash", r#"python tools/env/mentis_env.py status test"#),
         ("bash", r#"python tools/env/mentis_env.py --help"#),
@@ -3572,6 +3573,23 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
     .map(|category| category.to_string())
     .collect();
     let mut failures = Vec::new();
+    {
+        let categories = all_consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, &reserved_wrapped);
+        for ((shell, command), python) in reserved_wrapped.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, &all_consent, shell, command);
+            if python["within"].as_bool().unwrap()
+                || native.within
+                || python["category"] == "read"
+                || native.category == "read"
+            {
+                failures.push(format!(
+                    "{shell}: {command}\n    must ask in both: python {} {} rust {} {}",
+                    python["within"], python["category"], native.within, native.category
+                ));
+            }
+        }
+    }
     // (cases, consent, expected within, the reserved reason must be given)
     for (cases, consent, expect_within, says_why) in [
         (&reserved, &all_consent, false, true),

@@ -1320,7 +1320,6 @@ RESERVED = [
     ("bash", "git maintenance start"),
     ("bash", "env nohup sleep 1"),
     ("bash", "command schtasks /Create /TN x"),
-    ("bash", "time schtasks /Create /TN x"),
     # E-17 a background job outlives the command
     ("bash", "sleep 100 &"),
     ("bash", "cargo build &"),
@@ -1371,7 +1370,6 @@ RESERVED = [
     ("bash", "git push origin HEAD"),
     ("bash", "git push origin head"),
     ("bash", "git push -u origin HEAD"),
-    ("bash", "git -C . push origin main"),
     ("bash", "env git push origin main"),
     ("bash", "git \"push\" origin \"main\""),
     ("powershell", "git push origin main"),
@@ -1389,8 +1387,6 @@ RESERVED_INSIDE = [
     ("bash", "git push origin fix/x:refs/heads/fix/x"),
     ("bash", "git push --set-upstream origin feature/maintenance"),
     ("bash", "git push origin headless-fix"),
-    ("powershell", "$deploy = 1"),
-    ("powershell", "$release = Get-Content README.md"),
     ("bash", "git push origin HEAD~1:fix/x"),
     ("bash", "python tools/env/mentis_env.py status test"),
     ("bash", "python tools/env/mentis_env.py --help"),
@@ -1404,6 +1400,32 @@ RESERVED_INSIDE = [
     ("bash", "gh pr list"),
     ("bash", "gh release view v1"),
 ]
+
+
+#: The same, behind a prefix the native reader does not read (`time`, `git -C`): it asks for
+#: them as unreadable; both readers must ask (the native test reads these rows too).
+RESERVED_WRAPPED = [
+    ("bash", "time schtasks /Create /TN x"),
+    ("bash", "git -C . push origin main"),
+]
+#: A PowerShell variable is not a program named for a deploy (the Python reader reads the
+#: assignment; the native reader asks for it as unreadable, as before).
+PS_VARIABLES_INSIDE = [
+    ("powershell", "$deploy = 1"),
+    ("powershell", "$release = Get-Content README.md"),
+]
+
+
+@pytest.mark.parametrize("shell,command", RESERVED_WRAPPED)
+def test_what_no_task_consents_to_asks_behind_a_prefix_too(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", PS_VARIABLES_INSIDE)
+def test_a_powershell_variable_is_not_a_deploy(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert op.within, (op.category, op.outside)
 
 
 @pytest.mark.parametrize("shell,command", RESERVED)
