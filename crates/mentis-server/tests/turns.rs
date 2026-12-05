@@ -1722,6 +1722,10 @@ empty:
     // that is not absolute; and the one the work itself declared, where it declared one.
     step(&handing, op, to(json!({"participant": s("reviewer"),
         "repository": " /srv/work//repo/./sub/../other/ "}), "dl_repo"));
+    // A Linux node's directory, named from a server on any platform (probe defect B3c): kept
+    // POSIX, as that node names it.
+    step(&handing, op, to(json!({"participant": s("reviewer"),
+        "repository": "/home/dev/mentis-node-test/workspace/x/../probe-e"}), "dl_repo_linux"));
     step(&handing, op, to(json!({"repository": "srv/relative"}), "dl_repo_rel"));
     step(&handing, op, to(json!({"repository": "   "}), "dl_repo_blank"));
     step(&handing, op, to(json!({"repository": true}), "dl_repo_none"));
@@ -2331,6 +2335,17 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert_eq!(opened_in(&base), 6, "the seed's sets");
     assert_eq!(opened_in(&b), 7, "the seed's sets and the one a wait opened");
     same_rows(&a, &b);
+    // The Linux node's directory a delegation named is recorded as that node names it
+    // (`dl_repo_linux`), never with this server's Windows separators.
+    let written: Vec<String> = rows(&b).into_values().flatten().collect();
+    assert!(
+        written.iter().any(|r| r.contains("/home/dev/mentis-node-test/workspace/probe-e\\\"")),
+        "the child's Linux directory, as the node names it"
+    );
+    assert!(
+        !written.iter().any(|r| r.contains("\\probe-e")),
+        "no Windows-normalised Linux path"
+    );
 
     // What Rust wrote, Python answers again from its key, and the other way round.
     let d2 = steps

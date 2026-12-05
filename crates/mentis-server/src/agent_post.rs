@@ -1380,7 +1380,7 @@ fn repository(raw: &Py) -> Result<Py, &'static str> {
                 "a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}",
             );
         }
-        Ok(dict([("path", Py::str(pypath::normpath(path)))]))
+        Ok(dict([("path", Py::str(pypath::declared_normpath(path)))]))
     } else if let Some(base) = said(base) {
         Ok(dict([("base", Py::str(base))]))
     } else {
