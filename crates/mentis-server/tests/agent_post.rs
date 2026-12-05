@@ -1523,3 +1523,58 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
         "tenfold unrelated-history guard: {small:?} -> {large:?}"
     );
 }
+
+/// A Work's Repository on a Linux node, named from a server on any platform (probe defect B3c):
+/// a POSIX-absolute directory is recorded as that node writes it -- `posixpath.normpath`, never
+/// this server's `ntpath`, which turns `/home/dev/...` into a rooted Windows path the node refuses
+/// ("is not an absolute POSIX path"). A Windows directory is still this platform's to normalise.
+/// Both doors record it alike.
+#[test]
+fn a_linux_node_s_repository_is_recorded_as_that_node_names_it() {
+    let (base, ids) = seeded("posix-repo");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let said = [
+        ("px1", json!({"repository": {"path": "/home/dev/mentis-node-test/workspace/probe-e"}})),
+        ("px2", json!({"repository": " /home/dev//node/./work/../repo-b/ "})),
+    ];
+    let steps = numbered(
+        said.into_iter()
+            .map(|(op, extra)| {
+                let dispatch = json!([who(&s("coach"), extra)]);
+                (post(&c1, &owner, &format!("work {op}"), dispatch, op), json!({}))
+            })
+            .collect(),
+    );
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    for (i, step) in steps.iter().enumerate() {
+        let (rust, _) = rust_answer(&writer, &b, step);
+        assert_eq!(rust["status"], 200, "step {i}: {rust}");
+        assert_eq!(python_says[i], rust, "step {i}: {step}");
+    }
+    drop(writer);
+    task.join();
+    same_rows(&a, &b);
+    let written: Vec<String> = rows(&b).into_values().flatten().collect();
+    // Whole paths, so a separator other than `/` anywhere in them fails.
+    for path in ["/home/dev/mentis-node-test/workspace/probe-e", "/home/dev/node/repo-b"] {
+        let quoted = format!("{path}\\\"");
+        assert!(
+            written.iter().any(|row| row.contains(&quoted)),
+            "{path} recorded as the node names it"
+        );
+    }
+    for windows in ["\\mentis-node-test", "\\repo-b"] {
+        assert!(
+            !written.iter().any(|row| row.contains(windows)),
+            "no Windows-normalised Linux path ({windows})"
+        );
+    }
+}
