@@ -865,16 +865,22 @@ REVIEW20_OUTSIDE = [
 ]
 OUTSIDE += REVIEW20_OUTSIDE
 
-# accept6 D3: a commit message from a here-doc is read only in Claude's exact form, as the
-# message of `git commit -m`; every other here-doc, and what follows one, is read as before
+# accept6 D3 (deferred): a here-doc commit message is not read, so each of these asks, as at ee09d832
 D3_OUTSIDE = [
+    # accept6 D3 DEFERRED (owner 12-04 19:30): Claude's heredoc commit command is not read;
+    # it asks, as at ee09d832 (workaround: Allow once)
+    ('bash', 'git add README.md && git commit -m "$(cat <<\'EOF\'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"'),
+    ('bash', 'cd src && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -a -m "$(cat <<\'EOF\'\nUse `code`, $(not run), \'quotes\', "dq", #hash and ../x\nEOF\n)" && git log -1'),
+    ('bash', 'git commit --amend --no-edit -m "$(cat <<\'EOF\'\nmsg (with parens)\nEOF\n)"'),
+    # rev2 run 35 F1b: Bash 3.2 skips a `(` after a word-initial `#` in its $( ) scan
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\n# (\n) $(touch ../pwned1) (\n)\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\na # ( comment\n) $(touch ../pwned4) (\n)\nEOF\n)"'),
     # Bash 3.2 (the stock macOS Bash) scans the command substitution without here-doc
     # awareness.  A message `)` can therefore close `$(` and expose the rest as shell.
     ('bash', 'git commit -m "$(cat <<\'EOF\'\n)"; touch ../pwned1; echo "(\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<\'EOF\'\nline one\n)\n"; touch ../pwned10; echo "\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<\'EOF\'\nx)"; touch ../pwned12 #\nEOF\n)"'),
-    # Balanced parentheses mixed with quoting/escaping are not modelled under Bash 3.2.
-    ('bash', 'git commit -a -m "$(cat <<\'EOF\'\nUse `code`, $(not run), \'quotes\', "dq", #hash and ../x\nEOF\n)" && git log -1'),
     ('bash', 'rm "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<EOF\n$(rm ../victim)\nEOF\n)"'),
     ('bash', 'git commit -m # x -m "$(cat <<\'EOF\'\nmsg\nrm ../victim\nEOF\n)"'),
@@ -1124,10 +1130,6 @@ INSIDE = [
     ("bash", "make install"),
     ("bash", "cargo clippy --fix"),
     ("bash", "pytest"),
-    # accept6 D3: Claude's usual commit command (a quoted here-doc as the `-m` message)
-    ('bash', 'git add README.md && git commit -m "$(cat <<\'EOF\'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"'),
-    ('bash', 'cd src && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
-    ('bash', 'git commit --amend --no-edit -m "$(cat <<\'EOF\'\nmsg (with parens)\nEOF\n)"'),
 ]
 
 

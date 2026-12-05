@@ -472,89 +472,11 @@ def repository_root(path: str) -> str | None:
 # shell
 
 
-#: CLAUDE'S USUAL COMMIT MESSAGE (accept6 D3): `git commit -m "$(cat <<'EOF'` NEWLINE, the
-#: message lines, a line `EOF`, then `)"`. A quoted delimiter makes the lines literal, and the
-#: message is data git stores: nothing in it runs or names a place. Only this exact form is
-#: read: no line of the message may start with the delimiter (an older Bash ends the here-doc
-#: at `EOF)`), the message must be safe under Bash 3.2's pre-here-doc parenthesis scan, no
-#: carriage return, nothing glued after the closing `)"`.
-_COMMIT_HEREDOC = re.compile(
-    r"\"\$\(cat <<'(?P<d>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*\n"
-    r"(?P<body>(?:(?![ \t]*(?P=d))[^\r\n]*\n)*)"
-    r"(?P=d)\n[ \t]*\)\"(?=$|[ \t\n;&|)])")
-#: The `git commit` options that may stand before that `-m`: none takes a value.
-_COMMIT_FLAGS = {"-a", "--all", "--amend", "-q", "--quiet", "-s", "--signoff", "--allow-empty",
-                 "--no-edit", "-v", "--verbose", "-n", "--no-verify"}
-#: What such a message reads as: one plain word.
-COMMIT_MESSAGE = "'(message)'"
-
-
-def _bash32_commit_body_safe(body: str) -> bool:
-    """Whether Bash 3.2 cannot end the surrounding ``$(...)`` inside *body*.
-
-    Bash 3.2 scans the command substitution's parentheses before it recognises the quoted
-    here-doc body.  A body without ``)`` cannot close it.  With parentheses, accept only a
-    plain balanced sequence: quotes, backticks and escapes change which parentheses Bash's
-    old scanner counts, so those combinations fail closed.
-    """
-    if ")" not in body:
-        return True
-    if any(c in body for c in "\"'`\\"):
-        return False
-    depth = 0
-    for c in body:
-        if c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-            if depth < 0:
-                return False
-    return depth == 0
-
-
-def commit_heredocs(command: str) -> str:
-    """Bash: each `git commit -m "$(cat <<'EOF' ... EOF\\n)"` as `git commit -m '(message)'`,
-    where this reader's own lexing of everything before it ends a statement `git commit
-    [flag ...] -m` with the next word starting fresh (not quoted, escaped or in a comment;
-    `_commit_message_place`). Anything else is left as it is, and not read, as before."""
-    if "<<'" not in command:
-        return command
-    at = 0
-    while (m := _COMMIT_HEREDOC.search(command, at)) is not None:
-        start = m.start()
-        if (_commit_message_place(command[:start])
-                and _bash32_commit_body_safe(m.group("body"))):
-            command = command[:start] + COMMIT_MESSAGE + command[m.end():]
-            at = start + len(COMMIT_MESSAGE)
-        else:
-            at = start + 1
-    return command
-
-
-def _commit_message_place(prefix: str) -> bool:
-    if not prefix.endswith((" ", "\t")):
-        return False
-    toks = tokens(prefix + "X")
-    if not toks or toks[-1] != "X":
-        return False
-    words = []
-    for t in reversed(toks[:-1]):
-        if t in _SEPARATORS:
-            break
-        words.append(shell_word(t))
-    words.reverse()
-    return (len(words) >= 3 and words[:2] == ["git", "commit"] and words[-1] == "-m"
-            and all(w in _COMMIT_FLAGS for w in words[2:-1]))
-
-
 def tokens(command: str, powershell: bool = False) -> list[str] | None:
     """Words and operators, quotes kept on words. None for what cannot be
     read safely: command substitution, process substitution, a here-doc.
     In PowerShell a backtick escapes the next character; in Bash it is
-    command substitution. Bash reads Claude's usual commit message
-    (`commit_heredocs`)."""
-    if not powershell:
-        command = commit_heredocs(command)
+    command substitution."""
     out, i, n = [], 0, len(command)
     word = ""
 
