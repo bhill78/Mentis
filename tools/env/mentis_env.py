@@ -400,7 +400,9 @@ class Config:
         #: a rehearsal's own state beside the real releases: same artifacts, separate records
         self._releases = pathlib.Path(doc["releases"]) if doc.get("releases") else None
         #: who has accepted which commits (tools/env/acceptance.py); None: no gate configured
-        self.acceptance_doc = doc.get("acceptance")
+        #: (Mentis's own review verdicts count from the Brain of the environment `mentis_reviews`
+        #: names: resolved here as the gate's hook resolves it)
+        self.acceptance_doc = _acceptance_module().resolve_section(doc)
         #: per-tree test qualification (opsmech item 4, owner section 8); None: no gate configured
         self.qualification_doc = doc.get("qualification")
         #: machine limits: disk floors, how many backups each environment keeps
@@ -2927,6 +2929,94 @@ def off_integration(cfg: Config, name: str, rid: str) -> str | None:
     return None
 
 
+# -- INTEGRATION BY MENTIS (demonstration E, 2026-12-05): a governed, gated fast-forward ----------
+# `integrate-test --commit C` moves the test environment's integration branch ON THE REMOTE forward
+# to C, and nothing else: C must contain the branch's head (a fast-forward; never a merge, rebase or
+# rewind made here), be covered by current reviewer ACCEPTs and pass local CI where configured
+# (tools/env/acceptance.py, the same check as every protected push), and the push goes through the
+# repository's INSTALLED pre-push hook, which checks once more at the moment of the push (no
+# --no-verify; a repository without the hook in force refuses). It never touches main or any
+# production branch: only the branch a TEST environment names. The run that asked is recorded
+# (`--initiated-by`, as for a governed deploy). The governed operation is `initiate_release`
+# with `action: "integrate"` (crates/mentis-server/src/front/release.rs), offered only to a Work
+# whose owner-granted authority names initiate_release.
+
+def _integrations_log(cfg: Config) -> pathlib.Path:
+    return cfg.root / "lifecycle" / "integrations.jsonl"
+
+
+def _log_integration(cfg: Config, doc: dict) -> None:
+    path = _integrations_log(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def cmd_integrate_test(cfg: Config, a) -> int:
+    name = a.environment or next((n for n, e in cfg.envs.items() if e.get("role") == "test"), None)
+    if not name or cfg.env(name).get("role") != "test":
+        raise Refused("integrate-test moves only a TEST environment's integration branch. Nothing was pushed")
+    env = cfg.env(name)
+    branch = integration_branch(env)
+    guarded = {f"refs/heads/{(src or {}).get('branch') or 'main'}" for src in cfg.sources.values()} | {"refs/heads/main"}
+    if f"refs/heads/{branch}" in guarded:
+        raise Refused(f"{branch} is a production source branch: it is never moved from here. Nothing was pushed")
+    who = initiator(getattr(a, "initiated_by", None))
+    if not re.fullmatch(r"[0-9a-f]{7,40}", str(a.commit or "")):
+        raise Refused("--commit is a commit id (7 to 40 hex digits). Nothing was pushed")
+    repo = str(cfg.repo)
+    acc_mod = _acceptance_module()
+    hook = acc_mod.hook_installed(repo)
+    if hook:
+        raise Refused(f"the acceptance gate's pre-push hook is not in force in {repo} ({hook}): an "
+                      f"integration is pushed only through it. Nothing was pushed")
+    head = remote_integration_head(cfg, env)
+    if not head:
+        raise Refused(f"origin/{branch} could not be read. Nothing was pushed")
+    full = acc_mod._resolve(repo, a.commit)
+    if not full:
+        _gitr(repo, "fetch", "--quiet", "origin", timeout=600)
+        full = acc_mod._resolve(repo, a.commit)
+    if not full:
+        raise Refused(f"{a.commit} is not a commit in {repo}, even after fetching origin: push the "
+                      f"branch that holds it first. Nothing was pushed")
+    record = {"at": now(), "environment": name, "branch": branch, "from": head, "to": full,
+              "initiated_by": who}
+    if full == head:
+        print(json.dumps({**record, "result": "already there", "pushed": False}, indent=1))
+        return 0
+    if _gitr(repo, "merge-base", "--is-ancestor", head, full).returncode != 0:
+        raise Refused(f"{full[:12]} does not contain origin/{branch} ({head[:12]}): an integration from "
+                      f"here is a fast-forward only. Merge {branch} into the work, have the result "
+                      f"reviewed, and integrate that. Nothing was pushed")
+    if getattr(cfg, "acceptance_doc", None) is None:
+        raise Refused(f"{cfg.path} configures no acceptance gate: nothing is integrated without one. "
+                      f"Nothing was pushed")
+    try:
+        s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
+    except acc_mod.NotCovered as exc:
+        raise Refused(f"acceptance: {exc}. Nothing was pushed") from exc
+    why = acc_mod.uncovered(s, repo, full, exclude=[head]) + acc_mod.ci_blockers(s, repo, full)
+    if why:
+        _log_integration(cfg, {**record, "result": "refused", "why": why})
+        raise Refused(f"{full[:12]} is not integrated into {branch}: " + "; ".join(why)
+                      + ". Nothing was pushed")
+    r = _gitr(repo, "push", "--porcelain", "origin", f"{full}:refs/heads/{branch}", timeout=600)
+    if r.returncode != 0:
+        _log_integration(cfg, {**record, "result": "push refused", "said": (r.stderr or r.stdout)[-2000:]})
+        raise Refused(f"the push of {full[:12]} to {branch} was refused (the installed hook checks at "
+                      f"the moment of the push; the remote takes fast-forwards only): "
+                      f"{' '.join((r.stderr or r.stdout).split())[:1500]}. Nothing was pushed")
+    now_head = remote_integration_head(cfg, env)
+    done = {**record, "result": "integrated" if now_head == full else "pushed, remote now at "
+            + str(now_head), "pushed": True, "remote_now": now_head}
+    _log_integration(cfg, done)
+    print(json.dumps(done, indent=1))
+    return 0 if now_head == full else 1
+
+
 def tool_differs(cfg: Config, env: dict) -> str | None:
     """Why this copy of the tool may not switch a test environment, or None: it must be the
     copy on the integration branch, so an old checkout's tool is never the one deciding
@@ -3560,6 +3650,11 @@ def main(argv=None) -> int:
     rec.add_argument("--result", required=True, choices=("pass", "fail"))
     rec.add_argument("--by", required=True)
     rec.add_argument("--evidence", required=True)
+    it = sub.add_parser("integrate-test", help="fast-forward a TEST environment's integration branch, "
+                        "on the remote, to an accepted commit (the gate and the installed hook decide)")
+    it.add_argument("--commit", required=True)
+    it.add_argument("--environment")
+    it.add_argument("--initiated-by", help="a JSON object naming the run that asked (initiate_release)")
     sn = sub.add_parser("snapshot")
     sn.add_argument("--owner-authorized", required=True)
     sn.add_argument("--source", default=None)
@@ -3573,7 +3668,8 @@ def main(argv=None) -> int:
                 "rollback": cmd_rollback, "start": cmd_start, "stop": cmd_stop,
                 "record": cmd_record, "snapshot": cmd_snapshot, "production": cmd_production,
                 "lifecycle": cmd_lifecycle, "build-binaries": cmd_build_binaries,
-                "attest-binary": cmd_attest_binary}[a.cmd](cfg, a)
+                "attest-binary": cmd_attest_binary,
+                "integrate-test": cmd_integrate_test}[a.cmd](cfg, a)
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

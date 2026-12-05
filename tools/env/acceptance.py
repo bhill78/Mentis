@@ -62,6 +62,21 @@ that repository, needs a current "passed" record, clean, with every named step e
 EXACT commit on every required platform. Readiness platforms are shown (`ci COMMIT`), not
 required; "not run: no machine" is never a pass. The same owner override applies, recorded.
 
+MENTIS'S OWN REVIEWS (demonstration E, E-7, 2026-12-05). With `"mentis_reviews": {"environment":
+"<name>"}` in the acceptance section, the review verdicts Mentis records (`record_review_verdict`:
+a `review-verdict` act with `verdict` pass|block|incomplete and the reviewed `commit`) in the Brain
+that environment serves (`environments[<name>].brain`, opened READ-ONLY) count beside the verdicts
+file, under the same rules (the last verdict for a head is current; a block is answered only by a
+later pass of a head containing it in the same Work). Only a verdict by the assigned Reviewer of
+that Work counts: it was recorded in a run carrying a review request that declares the Work it
+reviews (`repository.review_of`), by the participant that request was asked of, and neither that
+participant nor the verdict's runtime is the Work's author (the reviewed Work's and its enclosing
+Work's assignees, claimants and runs; the runtimes the reviewed Work ran on). pass = ACCEPT,
+block = CHANGES NEEDED, incomplete = no acceptance (withdraws an earlier pass of that head). The
+lane of such a verdict is `mentis:<the enclosing Work>`, its reviewer `mentis:<participant>`. A
+configured Brain that cannot be read refuses everything, as a damaged verdicts file does: a block
+recorded there could not be seen. The verdicts file keeps working beside it (transition).
+
 Standard library only.
 """
 
@@ -73,6 +88,7 @@ import json
 import os
 import pathlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 
@@ -106,16 +122,36 @@ class Settings:
         self.baseline = [b for b in ([doc["baseline"]] if isinstance(doc.get("baseline"), str)
                                      else doc.get("baseline") or []) if b]
         self.protected = list(doc.get("protected_refs") or ["refs/heads/test/integration", "refs/heads/main"])
+        mr = doc.get("mentis_reviews")
+        if mr is not None and not (isinstance(mr, dict) and mr.get("brain")):
+            raise NotCovered(f"{source}: mentis_reviews names no Brain (resolve_section fills it from the "
+                             f"environment it names)")
+        self.brain = pathlib.Path(mr["brain"]) if mr else None
         self.doc = doc
 
     def assigned(self, lane: str) -> list:
         return self.reviewers.get(lane) or self.reviewers.get("*") or []
 
 
+def resolve_section(doc: dict) -> "dict | None":
+    """The acceptance section of a whole environments document, with `mentis_reviews.brain` filled
+    in from the environment it names (`environments[<name>].brain`): what Settings, the installed
+    hook's settings.json and the release tool read. None when there is no section."""
+    sec = doc.get("acceptance")
+    if not isinstance(sec, dict):
+        return sec
+    mr = sec.get("mentis_reviews")
+    if isinstance(mr, dict) and mr.get("environment") and not mr.get("brain"):
+        env = (doc.get("environments") or {}).get(mr["environment"]) or {}
+        if env.get("brain"):
+            sec = {**sec, "mentis_reviews": {**mr, "brain": env["brain"]}}
+    return sec
+
+
 def settings_from_config(path) -> "Settings | None":
     """The acceptance section of an environments file, or None when it has none."""
     doc = json.loads(pathlib.Path(path).read_text("utf-8"))
-    sec = doc.get("acceptance")
+    sec = resolve_section(doc)
     return Settings(sec, str(path)) if sec is not None else None
 
 
@@ -164,9 +200,184 @@ def read_verdicts(s: Settings) -> list:
             raise NotCovered(f"{s.verdicts} line {n} is not JSON: the record cannot be read")
         if not isinstance(v, dict) or v.get("verdict") not in VERDICTS or len(str(v.get("head", ""))) != 40:
             raise NotCovered(f"{s.verdicts} line {n} is not a verdict (head, verdict): the record cannot be read")
+        v.pop(BRAIN_MARK, None)          # only read_brain_verdicts makes a Brain verdict
         v["_n"] = n
         out.append(v)
     return out
+
+
+#: Marks a verdict read from the Brain (never kept in, nor taken from, the verdicts file).
+BRAIN_MARK = "_mentis"
+#: A Brain review verdict's word -> the gate's. `incomplete` accepts nothing and rejects nothing.
+BRAIN_WORDS = {"pass": "ACCEPT", "block": "CHANGES NEEDED", "incomplete": "INCOMPLETE"}
+
+
+def _brain(path: pathlib.Path) -> sqlite3.Connection:
+    db = path / "corpus.db" if path.is_dir() else path
+    if not db.is_file():
+        raise NotCovered(f"the Brain whose reviews count ({path}) has no database: its verdicts cannot be read")
+    try:
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        con.execute("PRAGMA query_only = 1")
+    except sqlite3.Error as exc:
+        raise NotCovered(f"the Brain whose reviews count ({db}) cannot be opened read-only: {exc}")
+    return con
+
+
+def _jd(text) -> dict:
+    try:
+        d = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _jl(text) -> list:
+    try:
+        d = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return [x for x in d if isinstance(x, str)] if isinstance(d, list) else []
+
+
+def read_brain_verdicts(s: Settings) -> list:
+    """The review verdicts the configured Brain holds that the gate counts, each as a verdict
+    record (head = the commit as written, maybe short; resolved per repository by
+    `verdicts_for`). [] when no Brain is configured. Unreadable refuses (NotCovered)."""
+    if s.brain is None:
+        return []
+    con = _brain(s.brain)
+    try:
+        return _brain_verdicts(con)
+    except sqlite3.Error as exc:
+        raise NotCovered(f"the Brain whose reviews count ({s.brain}) could not be read: {exc}")
+    finally:
+        con.close()
+
+
+def _brain_verdicts(con: sqlite3.Connection) -> list:
+    act = {}
+
+    def one(i):
+        if i not in act:
+            act[i] = con.execute("SELECT id, act, actor, execution, runtime, caused_by, about, detail "
+                                 "FROM operational WHERE id = ?", (i,)).fetchone() if i else None
+        return act[i]
+
+    def expectation(i):
+        r = one(i)
+        return r if r and r[1] == "expectation-recorded" else None
+
+    def enclosing(r):
+        seen, cur = set(), r[5]
+        while cur and cur not in seen and len(seen) < 64:
+            seen.add(cur)
+            up = one(cur)
+            if up is None:
+                return None
+            if up[1] == "expectation-recorded":
+                return up
+            cur = up[5]
+        return None
+
+    def authors(work):
+        """(participants, executions, runtimes) of a Work's authorship: its assignees, the runs
+        that carried it (and their runtimes), and whoever claimed or met it."""
+        people, runs, runtimes = set(_jl(work[6])), set(), set()
+        named = (_jd(work[7]).get("constraints") or {}).get("runtime")
+        if isinstance(named, str) and named:
+            runtimes.add(named)
+        for a, actor, execution, runtime in con.execute(
+                "SELECT act, actor, execution, runtime FROM operational WHERE caused_by = ?", (work[0],)):
+            if a in ("execution-started", "outcome-claimed", "expectation-met"):
+                people.add(actor)
+                if execution:
+                    runs.add(execution)
+                if runtime and a == "execution-started":
+                    runtimes.add(runtime)
+        return people, runs, runtimes
+
+    out = []
+    for seq, vid, at, actor, execution, runtime, caused_by, about, detail in con.execute(
+            "SELECT seq, id, at, actor, execution, runtime, caused_by, about, detail FROM operational "
+            "WHERE act = 'review-verdict' ORDER BY seq"):
+        d = _jd(detail)
+        word = BRAIN_WORDS.get(str(d.get("verdict") or "").lower())
+        commit = str(d.get("commit") or "").strip().lower()
+        if not word or not (7 <= len(commit) <= 40) or any(c not in "0123456789abcdef" for c in commit):
+            continue                     # says nothing about a commit
+        request = expectation((_jl(about) or [None])[0]) or expectation(caused_by)
+        if request is None or request[0] != caused_by:
+            continue                     # not recorded in a run carrying its review request
+        reviewed = str(((_jd(request[7]).get("repository") or {}).get("review_of")) or "")
+        work = expectation(reviewed)
+        if work is None:
+            continue                     # not a declared review of a Work
+        if actor not in _jl(request[6]):
+            continue                     # not the participant the review was asked of
+        outer = enclosing(request) or work
+        people, runs, runtimes = authors(work)
+        if outer[0] != work[0]:
+            p2, r2, _ = authors(outer)
+            people |= p2
+            runs |= r2
+        rt = runtime or d.get("runtime")
+        if actor in people or (execution and execution in runs) or (rt and rt in runtimes):
+            continue                     # the author reviewing itself (participant, run or runtime)
+        out.append({"time": datetime.datetime.fromtimestamp(float(at)).astimezone().isoformat(timespec="seconds"),
+                    "at": float(at), "head": commit, "lane": f"mentis:{outer[0]}",
+                    "reviewer": f"mentis:{actor}", "verdict": word, "supersedes": None,
+                    "evidence": f"review-verdict {vid} (Work {work[0]}, review request {request[0]}, run "
+                                f"{execution}, runtime {rt})", "note": str(d.get("summary") or "")[:200],
+                    BRAIN_MARK: vid,
+                    "_checkout": str(((_jd(request[7]).get("repository") or {}).get("path")) or "")})
+    return out
+
+
+def _same_repository(s: Settings, path: str, repo, seen: dict) -> bool:
+    """Whether `path` (a review request's declared checkout) is a checkout of the same repository
+    as `repo`: it holds the configured baseline commit `repo` holds. A Brain holds reviews of many
+    repositories; a SHORT commit is taken as this repository's only when its review says so."""
+    if not path:
+        return False
+    if path not in seen:
+        bases = [b for b in s.baseline if _resolve(repo, b)]
+        seen[path] = bool(bases) and pathlib.Path(path).is_dir() and all(_resolve(path, b) for b in bases)
+    return seen[path]
+
+
+def _when(v: dict) -> float:
+    if isinstance(v.get("at"), (int, float)):
+        return float(v["at"])
+    try:
+        return datetime.datetime.fromisoformat(str(v.get("time"))).timestamp()
+    except ValueError:
+        raise NotCovered(f"verdict line {v.get('_n')} has no readable time, so it cannot be ordered "
+                         f"against Mentis's own reviews: the record cannot be read")
+
+
+def verdicts_for(s: Settings, repo) -> list:
+    """Every verdict that may count for `repo`, oldest first: the verdicts file's and (configured)
+    the Brain's whose commit is a commit of `repo`, resolved to its full id. `_n` is the order."""
+    out = read_verdicts(s)
+    brain = read_brain_verdicts(s)
+    if not brain:
+        return out
+    seen: dict = {}
+    for v in brain:
+        # a full commit id names one commit anywhere; a short one (agents write them) only within
+        # the repository the review declares, or another repository's prefix could land here
+        if len(v["head"]) < 40 and not _same_repository(s, v.pop("_checkout"), repo, seen):
+            continue
+        v.pop("_checkout", None)
+        full = _resolve(repo, v["head"])
+        if full:
+            out.append({**v, "head": full})
+    keyed = sorted(((_when(v), i, v) for i, v in enumerate(out)), key=lambda t: (t[0], t[1]))
+    merged = []
+    for n, (_t, _i, v) in enumerate(keyed, 1):
+        merged.append({**v, "_n": n})
+    return merged
 
 
 def current(s: Settings, verdicts: list) -> dict:
@@ -175,7 +386,7 @@ def current(s: Settings, verdicts: list) -> dict:
     cur = {}
     for v in verdicts:
         rev, lane = str(v.get("reviewer", "")), str(v.get("lane", ""))
-        if rev and rev != lane and rev in s.assigned(lane):
+        if v.get(BRAIN_MARK) or (rev and rev != lane and rev in s.assigned(lane)):
             cur[v["head"]] = v
     return cur
 
@@ -234,7 +445,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     if not tip:
         return [f"{commit} is not a commit in {repo}"]
     try:
-        verdicts = read_verdicts(s)
+        verdicts = verdicts_for(s, repo)
     except NotCovered as exc:
         return [str(exc)]
     cur = current(s, verdicts)
@@ -322,7 +533,7 @@ def accepted_scripts(s: Settings, repo, path: str) -> dict:
     (rev2 r33 F2): a commit that edits the script to skip a step gets no passing record from it."""
     import hashlib
     out = {}
-    for head, v in current(s, read_verdicts(s)).items():
+    for head, v in current(s, verdicts_for(s, repo)).items():
         if v["verdict"] != "ACCEPT" or not _resolve(repo, head):
             continue
         r = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{path}"], capture_output=True)
@@ -532,7 +743,7 @@ def main(argv=None) -> int:
                   + ("" if ci_rules(s, repo) else " (no local CI configured for this repository)"))
             return 2 if why else 0
         if a.cmd == "verdicts":
-            for head, v in current(s, read_verdicts(s)).items():
+            for head, v in current(s, verdicts_for(s, repo)).items():
                 if not a.head or head.startswith(a.head):
                     print(f"{head[:12]} {v['verdict']:<15} {v.get('lane')} by {v.get('reviewer')} {v.get('time')}")
             return 0

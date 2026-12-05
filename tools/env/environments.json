@@ -18,6 +18,7 @@
     "verdicts": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\verdicts.jsonl",
     "overrides": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\acceptance-overrides.jsonl",
     "reviewers": {"*": ["rev2"]},
+    "mentis_reviews": {"environment": "test"},
     "baseline": ["551f5be82c7dae6c4b73972456ed2afcc7272e5d", "fd722f5912afd2b5e5df218ba42140f9366bafe9"],
     "protected_refs": ["refs/heads/test/integration", "refs/heads/main", "refs/heads/integrate/systemic-2026-11-28", "refs/heads/mars-integration"],
     "ci": {
