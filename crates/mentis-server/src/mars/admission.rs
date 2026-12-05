@@ -55,6 +55,99 @@ pub struct Restarted {
     pub because: String,
 }
 
+/// Where the Work a request continues is (distaccept E-15), read from the requests it continues
+/// (`caused_by`, nearest first): placement only, never what the work may do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkPlace {
+    /// The repository the nearest request it continues declared, as recorded there: placed on any
+    /// node that holds it, as a repository the request declared itself is.
+    Declared { repository: Py, from: String },
+    /// Where this participant's latest run of the nearest request it continues ran (the start's
+    /// `workspace`, on its `node`): the continuation runs in that workspace on that node.
+    Ran {
+        workspace: String,
+        node: String,
+        run: String,
+    },
+}
+
+/// Whether a request's `repository` names a directory to place the work by (a path, or a mapping
+/// with a `path`), rather than only describing the work (`{review_of: ...}`).
+pub fn names_a_place(repository: &Py) -> bool {
+    match repository {
+        Py::Str(_) => true,
+        Py::Dict(_) => repository.get("path").and_then(Py::as_str).is_some(),
+        _ => false,
+    }
+}
+
+/// The most requests walked back for [`WorkPlace`].
+const LINEAGE_MOST: usize = 16;
+
+/// [`WorkPlace`] of `request`, walking back through the requests it continues; `None` where none
+/// declares a repository and none was run by `participant` with a recorded workspace.
+fn inherited_place(
+    rec: &mut Rec<'_, '_>,
+    request: &Act,
+    participant: &str,
+) -> Result<Option<WorkPlace>, WriteError> {
+    let mut next = request.caused_by.clone();
+    let mut seen = vec![request.id.clone()];
+    while let Some(id) = next.take() {
+        if seen.len() > LINEAGE_MOST || seen.contains(&id) {
+            break;
+        }
+        seen.push(id.clone());
+        let Some(earlier) = rec.expectation(Some(&id)).map_err(policy_read)? else {
+            break;
+        };
+        // Only a repository that names a directory places the work; metadata such as a review's
+        // `{review_of: ...}` names no place, so the walk goes on to where the Work ran (rev3).
+        if let Some(repository) = earlier
+            .detail_get("repository")
+            .map_err(policy_read)?
+            .filter(|value| names_a_place(value))
+        {
+            return Ok(Some(WorkPlace::Declared {
+                repository: repository.clone(),
+                from: earlier.id.clone(),
+            }));
+        }
+        let ran = rec
+            .children(&earlier.id)
+            .map_err(policy_read)?
+            .into_iter()
+            .filter(|act| act.is("execution-started") && act.actor.as_deref() == Some(participant))
+            .max_by_key(|act| act.seq);
+        if let Some(run) = ran
+            && let Some(workspace) = run
+                .detail_get("workspace")
+                .map_err(policy_read)?
+                .and_then(Py::as_str)
+                .filter(|workspace| !workspace.is_empty())
+        {
+            let node = run
+                .detail_get("node")
+                .map_err(policy_read)?
+                .and_then(Py::as_str)
+                .filter(|node| !node.is_empty())
+                .unwrap_or(super::LOCAL)
+                .to_owned();
+            // A workspace of this machine that is gone (a removed worktree) keeps nothing here.
+            if node == super::LOCAL && !std::path::Path::new(workspace).is_dir() {
+                return Ok(None);
+            }
+            return Ok(Some(WorkPlace::Ran {
+                workspace: workspace.to_owned(),
+                node,
+                run: run.id.clone(),
+            }));
+        }
+        next = earlier.caused_by.clone();
+    }
+    Ok(None)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
     pub expectation: String,
@@ -106,6 +199,9 @@ pub struct Authored {
     /// chosen node's MARS must have: selection offers only a node holding all (distaccept F9).
     /// Unreadable here, none: the start's own consent read still decides, as before.
     pub consent_workspaces: Vec<String>,
+    /// Where the Work this request continues is, when the request names neither a repository nor
+    /// a node (distaccept E-15): placement keeps the continuation there. Never authority.
+    pub inherited: Option<WorkPlace>,
     pub execution_mode: Option<mode::Selection>,
     /// Whether the consent this work stands under asks or refuses anything (every mode but
     /// `all`; a consent that cannot be read counts as asking): such work goes only to a runtime
@@ -319,6 +415,12 @@ fn read_in(
     let model = optional_field(constraints.as_ref(), "model")?;
     let effort = optional_field(constraints.as_ref(), "effort")?;
     let node = optional_field(constraints.as_ref(), "node")?;
+    // Placement only: a request that names its own repository or node is placed by what it names.
+    let inherited = if !repository.as_ref().is_some_and(names_a_place) && node.is_none() {
+        inherited_place(&mut rec, &exp, &participant)?
+    } else {
+        None
+    };
     let need = model_need(routing.as_ref())?;
     let exploratory = exploratory(routing.as_ref(), &need);
     let mut requires = string_list(exp.detail_get("requires").map_err(policy_read)?, "requires")?;
@@ -569,6 +671,7 @@ fn read_in(
         constraints,
         repository,
         consent_workspaces,
+        inherited,
         execution_mode,
         consent_asks,
         managed,

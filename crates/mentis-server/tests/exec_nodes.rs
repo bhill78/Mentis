@@ -366,6 +366,7 @@ async fn a_job_on_a_paired_node_is_placed_by_the_node_and_said_back() {
         memory_mb: 8192,
         disk_floor_gb: 0,
         repos: [("mentis".to_owned(), "https://example.invalid/mentis.git".to_owned())].into(),
+        env: Default::default(),
     };
     let (stop, side) = node_side_with(&front, &token, Duration::from_millis(50), Some(jobs));
     let mars = front.mars().clone();
@@ -395,8 +396,8 @@ async fn a_job_on_a_paired_node_is_placed_by_the_node_and_said_back() {
         .unwrap();
     assert_eq!(done["outcome"], "succeeded", "{done}");
     let names: Vec<&str> = done["steps"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["workspace: clone", "workspace: fetch", "workspace: checkout", "workspace: clean", "test"]);
-    let handed: Value = serde_json::from_str(done["steps"][4]["stdout"]["tail"].as_str().unwrap()).unwrap();
+    assert_eq!(names, ["workspace: clone", "workspace: fetch", "workspace: commit reachable", "workspace: checkout", "workspace: clean", "test"]);
+    let handed: Value = serde_json::from_str(done["steps"][5]["stdout"]["tail"].as_str().unwrap()).unwrap();
     let ws = root.join("slot-0").join("ws").join("mentis");
     assert_eq!(handed["cwd"], json!(ws.join("crates").display().to_string()));
     let env: Vec<&str> = handed["env"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();

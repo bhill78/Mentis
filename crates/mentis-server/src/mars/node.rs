@@ -53,7 +53,7 @@ const MARS_ENDS_S: u64 = 10;
 const MOST_ANSWER: usize = 16 * 1024;
 
 const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]... [--capability <name>]...\n\
-     \x20   [--job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] [--job-disk-floor-gb N] [--job-repo <name>=<source>]...]\n\
+     \x20   [--job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] [--job-disk-floor-gb N] [--job-repo <name>=<source>]... [--job-env <NAME>=<value>]...]\n\
      mentis-server node join <code> --token-file <file>\n\
      mentis-server node pair (--brain <brain> | --credential <file>) --origin <http://host:port> [--label <words>]\n\
      mentis-server node revoke (--brain <brain> | --credential <file>) <node-id>";
@@ -886,7 +886,8 @@ pub fn main(args: &[String]) -> ExitCode {
             | "--job-cpus"
             | "--job-memory-mb"
             | "--job-disk-floor-gb"
-            | "--job-repo") => match given.next() {
+            | "--job-repo"
+            | "--job-env") => match given.next() {
                 Some(value) => named.entry(flag).or_default().push(value.clone()),
                 None => return refused(&format!("{flag} needs a value.\n{USAGE}")),
             },

@@ -193,6 +193,50 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
     assert_eq!(failure.2["requested"]["node"], "laptop");
     assert_eq!(failure.2["requested"]["runtime"], "native-stand-in");
 
+    // THE WORK STAYS WHERE IT RAN (distaccept E-15): a continuation naming no node and no
+    // repository is not started elsewhere when the node its earlier run ran on is gone...
+    // A review's repository metadata (`{review_of: ...}`, on the earlier request or on the
+    // continuation itself) names no place, so it does not hide the Work's node either (rev3).
+    for mode in [
+        "continues-ran-elsewhere",
+        "continues-reviewed-elsewhere",
+        "continues-as-review-elsewhere",
+    ] {
+        let kept = dispatched(mode).await;
+        assert!(
+            kept.iter().all(|(act, _, _)| act != "execution-started"),
+            "{mode}: a continuation must not be started away from its Work: {kept:?}"
+        );
+        let failure = kept
+            .iter()
+            .find(|(act, _, _)| act == "delivery-failed")
+            .unwrap_or_else(|| panic!("{mode}: the refusal is recorded: {kept:?}"));
+        assert!(
+            failure.1.starts_with(
+                "the Work this continues last ran in \"/srv/work/checkout\" on execution node \
+                 node-gone (run "
+            ) && failure.1.ends_with(
+                "): its continuation runs there; execution node node-gone is not linked to \
+                 this server now, so it is not started elsewhere (name a node or a repository \
+                 to place it there)"
+            ),
+            "{mode}: {failure:?}"
+        );
+        assert_eq!(failure.2["before_execution_started"], true, "{mode}");
+    }
+    // ...and runs in its earlier workspace when that is on this machine.
+    let here = dispatched("continues-ran-here").await;
+    let start = here
+        .iter()
+        .find(|(act, _, _)| act == "execution-started")
+        .unwrap_or_else(|| panic!("the continuation started: {here:?}"));
+    assert!(
+        start.2["workspace"]
+            .as_str()
+            .is_some_and(|workspace| workspace.ends_with("earlier-checkout")),
+        "{start:?}"
+    );
+
     // A runtime that cannot be started on the named node: the failure keeps the node that was
     // asked for and what MARS said went wrong.
     unsafe { std::env::set_var("MENTIS_STAND_IN_REFUSE_SESSION", "1") };

@@ -41,6 +41,7 @@ fn config(root: &Root, slots: u32) -> JobsConfig {
             "https://example.invalid/mentis.git".to_string(),
         )]
         .into(),
+        env: Default::default(),
     }
 }
 
@@ -167,6 +168,7 @@ async fn a_job_is_placed_in_a_slot_workspace_with_its_checkout_first() {
         [
             "workspace: clone",
             "workspace: fetch",
+            REACH_STEP,
             "workspace: checkout",
             "workspace: clean",
             "test"
@@ -174,11 +176,11 @@ async fn a_job_is_placed_in_a_slot_workspace_with_its_checkout_first() {
     );
     let ws = root.0.join("slot-0").join("ws").join("mentis");
     assert_eq!(
-        p["steps"][4]["cwd"],
+        p["steps"][5]["cwd"],
         json!(ws.join("crates").join("mentis-ops").display().to_string())
     );
     assert_eq!(
-        p["steps"][2]["argv"].as_array().unwrap().last().unwrap(),
+        p["steps"][3]["argv"].as_array().unwrap().last().unwrap(),
         "551f5be8"
     );
     assert_eq!(
@@ -476,7 +478,7 @@ async fn a_slot_keeps_a_cache_folder_and_steps_may_name_the_nodes_places() {
         p["env"]["MENTIS_JOB_CACHE"],
         json!(cache.display().to_string())
     );
-    let argv = p["steps"][4]["argv"].as_array().unwrap();
+    let argv = p["steps"][5]["argv"].as_array().unwrap();
     assert_eq!(argv[4], json!(format!("{}/local-ci", cache.display())));
     assert_eq!(
         argv[5],
@@ -622,4 +624,86 @@ async fn below_the_floor_finished_jobs_logs_go_and_never_a_running_jobs() {
     );
     assert!(logs.join("busy.log").exists(), "a running job's log was removed");
     assert!(!logs.join("older.log").exists() && !logs.join("old.log").exists());
+}
+
+/// distaccept E-11: a node gives its jobs its own places (an oracle interpreter, fixtures) by
+/// `--job-env`; the hello names them only, and the node's value is the one a job gets, also as
+/// `${NAME}` in an argument.
+#[tokio::test]
+async fn a_node_gives_its_jobs_its_own_environment() {
+    let mut named: HashMap<&str, Vec<String>> = HashMap::new();
+    named.insert("--job-root", vec![std::env::temp_dir().display().to_string()]);
+    named.insert(
+        "--job-env",
+        vec!["MENTIS_PARITY_PYTHON=/opt/oracle/bin/python".into()],
+    );
+    let declared = JobsConfig::from_flags(&named).unwrap().unwrap();
+    assert_eq!(declared.facts()["env"], json!(["MENTIS_PARITY_PYTHON"]));
+    assert!(
+        !declared.facts().to_string().contains("/opt/oracle"),
+        "the hello names the variable, never its value"
+    );
+    for bad in [
+        "lower=x",
+        "MENTIS_JOB_CACHE=/x",
+        "CARGO_TARGET_DIR=/x",
+        "EMPTY=",
+        "NOVALUE",
+    ] {
+        named.insert("--job-env", vec![bad.into()]);
+        assert!(JobsConfig::from_flags(&named).is_err(), "{bad}");
+    }
+
+    let root = Root::new("nodeenv");
+    let mut config = config(&root, 1);
+    config.env = [(
+        "MENTIS_PARITY_PYTHON".to_owned(),
+        "/opt/oracle/bin/python".to_owned(),
+    )]
+    .into();
+    let placer = Placer::new(config).with_free(plenty);
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "551f5be8"}});
+    let steps = json!([{"name": "oracle", "argv": ["${MENTIS_PARITY_PYTHON}", "-V"]}]);
+    let mut line: Value = serde_json::from_slice(&asked(1, "job-oracle", wants, steps)).unwrap();
+    line["params"]["env"]["MENTIS_PARITY_PYTHON"] = json!(r"C:\server\venv\python.exe");
+    let mut bytes = line.to_string().into_bytes();
+    bytes.push(b'\n');
+    let sent = forwarded(placer.apply(bytes).await);
+    let p = &sent["params"];
+    assert_eq!(
+        p["env"]["MENTIS_PARITY_PYTHON"], "/opt/oracle/bin/python",
+        "the node's own value, over the server's path"
+    );
+    assert_eq!(p["env"]["RUSTFLAGS"], "-Dwarnings", "the job's other variables stay");
+    let last = p["steps"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["argv"][0], "/opt/oracle/bin/python");
+}
+
+/// distaccept E-9: a job's checkout first says whether this node's source has its commit, by a
+/// step of its own the server reads.
+#[tokio::test]
+async fn a_checkout_first_says_whether_the_commit_is_here() {
+    let root = Root::new("reach");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "551f5be8"}});
+    let sent = forwarded(
+        placer
+            .apply(asked(1, "j", wants, json!([{"argv": ["x"]}])))
+            .await,
+    );
+    let steps = sent["params"]["steps"].as_array().unwrap();
+    let reach = steps.iter().position(|s| s["name"] == REACH_STEP).unwrap();
+    let fetch = steps
+        .iter()
+        .position(|s| s["name"] == "workspace: fetch")
+        .unwrap();
+    let checkout = steps
+        .iter()
+        .position(|s| s["name"] == "workspace: checkout")
+        .unwrap();
+    assert!(fetch < reach && reach < checkout);
+    assert_eq!(
+        steps[reach]["argv"],
+        json!(["git", "cat-file", "-e", "551f5be8^{commit}"])
+    );
 }
