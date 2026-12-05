@@ -15,7 +15,7 @@
  *     cannot say where), spaced, and only while somebody reads. */
 import assert from 'node:assert/strict'
 import { afterDrawn, IDLE_MOST, type DrawnWorld } from '../src/quiet2/idle'
-import { movesWork, workHolder, WORK_SPACING, type WorkWorld } from '../src/quiet2/workHere'
+import { BUSY_SPACING, BUSY_TRIES, movesWork, workHolder, WorkBusy, WORK_SPACING, type WorkWorld } from '../src/quiet2/workHere'
 import type { Where } from '../src/fluid/identity/activity'
 import type { WorkOverview } from '../src/work/contract'
 
@@ -68,12 +68,13 @@ function workWorld() {
   let now = 1_000_000
   const reads: string[] = []
   const answers: ((b: WorkOverview) => void)[] = []
+  const refusals: ((e: unknown) => void)[] = []
   const later: (() => void)[] = []
   const timers = new Map<number, { fn: () => void; at: number }>()
   let nextTimer = 1
   const heard: ((w: Where | null) => void)[] = []
   const world: WorkWorld = {
-    read: (c) => { reads.push(c); return new Promise<WorkOverview>((r) => answers.push(r)) },
+    read: (c) => { reads.push(c); return new Promise<WorkOverview>((r, no) => { answers.push(r); refusals.push(no) }) },
     later: (fn) => { let on = true; later.push(() => { if (on) fn() }); return () => { on = false } },
     setTimer: (fn, ms) => { const t = nextTimer++; timers.set(t, { fn, at: now + ms }); return t },
     clearTimer: (t) => { timers.delete(t) },
@@ -83,7 +84,8 @@ function workWorld() {
   return {
     world, reads, timers, heard,
     drawn: async () => { for (const fn of later.splice(0)) fn(); await tick() },
-    answer: async (items: unknown[] = []) => { answers.shift()!({ items } as unknown as WorkOverview); await tick() },
+    answer: async (items: unknown[] = []) => { refusals.shift(); answers.shift()!({ items } as unknown as WorkOverview); await tick() },
+    refuse: async (e: unknown) => { answers.shift(); refusals.shift()!(e); await tick() },
     pulse: async (w: Where | null) => { for (const fn of [...heard]) fn(w); await tick() },
     advance: async (ms: number) => {
       now += ms
@@ -157,6 +159,52 @@ await ok('a move while the read is out is one more read after it, spaced', async
   assert.equal(t.reads.length, 1, 'never a second read in flight')
   await t.answer()
   await t.advance(WORK_SPACING)
+  assert.equal(t.reads.length, 2)
+})
+
+await ok('a busy answer is asked again with no move in the record, after what the server said', async () => {
+  const t = workWorld()
+  const h = workHolder(t.world)
+  h.want('c1')
+  await t.drawn()
+  await t.refuse(new WorkBusy('busy', 5))
+  assert.equal(h.body('c1'), null)
+  await t.advance(4999)
+  assert.equal(t.reads.length, 1)
+  await t.advance(1)
+  assert.equal(t.reads.length, 2)
+  await t.answer([{ expectation: 'e1' }])
+  assert.equal(h.body('c1')?.items.length, 1)
+  await t.advance(60000)
+  assert.equal(t.reads.length, 2, 'answered: nothing more is asked without a move')
+})
+
+await ok('busy retries are bounded, and any other failure waits for a move as before', async () => {
+  const t = workWorld()
+  const h = workHolder(t.world)
+  h.want('c1')
+  await t.drawn()
+  for (let n = 0; n <= BUSY_TRIES; n++) { await t.refuse(new WorkBusy('busy', 0)); await t.advance(BUSY_SPACING) }
+  assert.equal(t.reads.length, BUSY_TRIES + 1)
+  const u = workWorld()
+  workHolder(u.world).want('c1')
+  await u.drawn()
+  await u.refuse(new Error('no'))
+  await u.advance(60000)
+  assert.equal(u.reads.length, 1)
+})
+
+await ok('a busy conversation nobody reads is not asked; a reader returning asks', async () => {
+  const t = workWorld()
+  const h = workHolder(t.world)
+  const leave = h.want('c1')
+  await t.drawn()
+  await t.refuse(new WorkBusy('busy', 0))
+  leave()
+  await t.advance(60000)
+  assert.equal(t.reads.length, 1)
+  h.want('c1')
+  await t.advance(BUSY_SPACING)
   assert.equal(t.reads.length, 2)
 })
 

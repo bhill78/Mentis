@@ -221,6 +221,32 @@ async fn every_artifact_answer_is_python_s_byte_for_byte() {
             states.insert(line.to_owned());
         }
     }
+    // A returned SVG is the picture it is, and a hostile one is still sandboxed: opened by its URL
+    // it runs no script and loads nothing, in an opaque origin.
+    for (key, content_type, view) in [
+        ("svg", "image/svg+xml", "image"),
+        ("svg_unclaimed", "image/svg+xml", "image"),
+        ("svg_as_text", "text/plain; charset=utf-8", "text"),
+    ] {
+        let target = format!("/api/artifacts/{}", ids[key].as_str().unwrap());
+        let (status, head, body) = split(&raw(address, "GET", &target, "", b"").await);
+        assert_eq!(status, 200, "{key}: {head}");
+        for line in [
+            format!("Content-Type: {content_type}"),
+            format!("X-Mentis-Artifact-View: {view}"),
+            "X-Content-Type-Options: nosniff".to_owned(),
+            "Content-Security-Policy: sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+                .to_owned(),
+            "Cross-Origin-Resource-Policy: same-origin".to_owned(),
+        ] {
+            assert!(head.lines().any(|l| l == line), "{key}: no {line:?} in {head}");
+        }
+        assert!(body.windows(4).any(|w| w == b"<svg"), "{key}: the bytes, unchanged");
+        let (_, _, described) = split(&raw(address, "GET", &format!("{target}?describe=1"), "", b"").await);
+        let described: Value = serde_json::from_slice(&described).unwrap();
+        assert_eq!(described["treatment"]["view"], view, "{key}: {described}");
+    }
+
     // Every answer the route has was asked for.
     for state in [
         "held",

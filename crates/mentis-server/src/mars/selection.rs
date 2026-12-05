@@ -396,6 +396,19 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
             });
             continue;
         }
+        // ONLY A NODE OF THIS SERVER'S RELEASE: one still running older binaries would run fixed
+        // behaviour silently old (its bridge, its node side), so it is offered nothing, and a
+        // request naming it is refused with this reason.
+        if let Some(why) = super::build_differs(&offer.node, offer.facts.as_ref()) {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why,
+                capacity: "unknown",
+            });
+            continue;
+        }
         // THE OWNER'S NODE CAP: a node already running its share takes nothing more now, so the
         // work goes to another node that can take it (or waits as the policy's other holds do).
         if let Some(why) = request
@@ -1494,7 +1507,7 @@ mod tests {
     }
 
     fn labelled(mut offer: NodeOffer, label: &str) -> NodeOffer {
-        offer.facts = Some(json!({"label": label, "flavour": "posix"}));
+        offer.facts = Some(json!({"label": label, "flavour": "posix", "commit": super::super::build_commit()}));
         offer
     }
 
@@ -1545,6 +1558,78 @@ mod tests {
         assert!(select(&offers[..1], &asked).is_err(), "local alone, at its cap: nothing placed");
     }
 
+    /// accept6 D8: a linked node still on an older release (its hello names another commit, or is
+    /// from before hellos carried one) is offered no work, and a request naming it is refused with
+    /// the reason; a node of this server's release is placed as before.
+    #[test]
+    fn a_node_of_another_release_is_offered_nothing_and_says_why() {
+        let ours = super::super::build_commit().expect("the test build knows its commit");
+        let hello = |commit: Option<&str>| {
+            let mut facts = json!({"label": "legion", "flavour": "windows", "build": "0.1.0"});
+            if let Some(commit) = commit {
+                facts["commit"] = json!(commit);
+            }
+            facts
+        };
+        let node = |facts: Value| {
+            let mut node = offer(
+                "node-legion",
+                2,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            );
+            node.facts = Some(facts);
+            node
+        };
+        let local = offer(
+            "local",
+            1,
+            json!([{"id": "claude", "available": true}]),
+            json!({"claude": {"state": "available"}}),
+        );
+        let other = "0".repeat(40);
+        for (facts, words) in [
+            (hello(Some(&other)), "runs build 000000000000 but this server is build"),
+            (hello(None), "runs an older build that does not report its commit"),
+        ] {
+            let offers = vec![local.clone(), node(facts)];
+            // Not chosen automatically: the local runtime takes it, the account saying why not there.
+            let got = select(&offers, &Request::default()).unwrap();
+            assert_eq!(got.placement.node, "local");
+            assert!(got.considered.iter().any(|c| c.node == "node-legion"
+                && c.outcome == "excluded"
+                && c.why.contains(words)
+                && c.why.contains("update the node's binaries")));
+            // With nothing else to take it, the work is refused with the reason, not run there.
+            let why = select(&offers[1..], &Request::default()).unwrap_err();
+            assert!(why.contains(words) && why.contains("update the node's binaries"), "{why}");
+            // Named (by id or label): refused with the reason, never run there.
+            for named in ["node-legion", "legion"] {
+                let why = select(
+                    &offers,
+                    &Request {
+                        node: Some(named.into()),
+                        ..Request::default()
+                    },
+                )
+                .unwrap_err();
+                assert!(why.contains(words) && why.contains("update the node's binaries"), "{why}");
+            }
+            // Asked directly for the node's runtime, as `Mars::place` does: refused too.
+            assert!(offers[1].place("claude").unwrap_err().contains(words));
+            // And `execution_usable` says it cannot take the work there.
+            assert!(declines(&offers[1..], "claude", &Request::default(), epoch()).is_some());
+        }
+        // The same release (case aside) is placed there as before.
+        let same = vec![local.clone(), node(hello(Some(&ours.to_ascii_uppercase())))];
+        let named = Request {
+            node: Some("legion".into()),
+            ..Request::default()
+        };
+        assert_eq!(select(&same, &named).unwrap().placement.node, "node-legion");
+        assert_eq!(same[1].place("claude").unwrap().node, "node-legion");
+    }
+
     /// A requirement a node declares (`--capability build:rust`) places the work only there.
     #[test]
     fn a_requirement_a_node_declares_is_placed_only_on_that_node() {
@@ -1554,7 +1639,8 @@ mod tests {
             json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
             json!({"claude": {"state": "available"}}),
         );
-        devbox.facts = Some(json!({"flavour": "posix", "capabilities": ["build:rust", "repo:mentis"]}));
+        devbox.facts = Some(json!({"flavour": "posix", "capabilities": ["build:rust", "repo:mentis"],
+            "commit": super::super::build_commit()}));
         let offers = vec![
             offer(
                 "local",
@@ -1614,7 +1700,7 @@ mod tests {
                 json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
                 json!({"claude": {"state": "available"}}),
             );
-            node.facts = Some(json!({"capabilities": [name, "build:rust"]}));
+            node.facts = Some(json!({"capabilities": [name, "build:rust"], "commit": super::super::build_commit()}));
             assert_eq!(node_capabilities(&node), vec!["build:rust".to_owned()]);
             let got = select(
                 &[node],

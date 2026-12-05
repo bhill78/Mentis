@@ -36,6 +36,16 @@ from mentis.api import open_corpus  # noqa: E402
 from mentis.spine import held  # noqa: E402
 
 
+#: Everything a hostile SVG would try if its bytes ran in the Mentis origin.
+HOSTILE_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+    b'width="10" height="10" onload="fetch(\'/api/working\')">'
+    b'<script>fetch("/api/working")</script>'
+    b'<image href="http://203.0.113.1/beacon.png" width="1" height="1"/>'
+    b'<style>@import url(http://203.0.113.1/x.css);</style>'
+    b'<a xlink:href="javascript:alert(1)"><rect width="10" height="10"/></a></svg>')
+
+
 def seed(root):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -62,6 +72,18 @@ def seed(root):
     cv.grant_authority(organised, ["coordinate", "respond"], by=owner, source="granted",
                        because="the owner said it may organise")
     answered = cv.say(c1, coach, [text("on it: the plan follows")], replies_to=asked)
+    # SVG an execution returned, as `return_artifact` records it: claimed as SVG (a hostile one),
+    # claimed as nothing under a `.svg` name, and claimed as plain text, which is believed.
+    from mentis import artifacts
+    for key, data, name, media in (
+            ("svg", HOSTILE_SVG, "route.svg", "image/svg+xml"),
+            ("svg_unclaimed", b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>',
+             "Map.SVG", None),
+            ("svg_as_text", b"<svg/>", "source.svg", "text/plain")):
+        ids[key] = artifacts.hold(
+            corpus, cv, data, act=artifacts.RETURNED, actor=coach, source=f"return:{coach}",
+            door="worker-return", claimed_name=name, claimed_media_type=media,
+            conversation=c1)["admission"]
     corpus.close()
     ids.update({"corrupt": ids["elsewhere"], "organised": organised, "organised_turn": asked,
                 "coach_reply": answered, "the_owner": owner})

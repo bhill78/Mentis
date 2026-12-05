@@ -119,6 +119,44 @@ pub fn local_facts() -> Option<Value> {
         }
     }
 }
+/// The commit this server was built from (`build.rs`), `None` when the build had no checkout.
+/// A linked node's hello carries its own (`commit`), so the two releases can be compared.
+pub fn build_commit() -> Option<&'static str> {
+    option_env!("MENTIS_BUILD_COMMIT")
+}
+
+/// Why a linked node's binaries cannot take this server's work: they were built from another
+/// commit than the server's, or are older than the hello's `commit` and say none. A release moves
+/// the server and the bridge it hands every run together, so a node still on the previous release
+/// would run fixed behaviour silently old (accept6 D8: `return_artifact` refused on such a node).
+/// `None` when the node is this server's own, has said no hello yet, or the server's own build is
+/// unknown (nothing to compare against).
+pub fn build_differs(node: &str, facts: Option<&Value>) -> Option<String> {
+    build_differs_from(build_commit(), node, facts)
+}
+
+fn build_differs_from(server: Option<&str>, node: &str, facts: Option<&Value>) -> Option<String> {
+    if node == LOCAL {
+        return None;
+    }
+    let (server, facts) = (server?, facts?);
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    match facts.get("commit").and_then(Value::as_str) {
+        Some(theirs) if theirs.eq_ignore_ascii_case(server) => None,
+        Some(theirs) => Some(format!(
+            "execution node {node} runs build {} but this server is build {}: update the node's \
+             binaries with this release (or unlink it)",
+            short(theirs),
+            short(server)
+        )),
+        None => Some(format!(
+            "execution node {node} runs an older build that does not report its commit (this \
+             server is build {}): update the node's binaries with this release (or unlink it)",
+            short(server)
+        )),
+    }
+}
+
 /// Where `session/new`'s `_meta`, or a sessionless request's `params`, names the node it goes to.
 pub const NODE_META: &str = "mentis/node";
 /// A node's hello (node to server), and the server's word of a node to relay clients.
@@ -163,6 +201,9 @@ impl NodeOffer {
     /// started to die at delivery. Capacity is selection evidence, not authority to reject an
     /// explicit node/runtime placement; MARS owns the definitive admission decision.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
+        if let Some(why) = build_differs(&self.node, self.facts.as_ref()) {
+            return Err(why);
+        }
         let backend = self
             .backends
             .iter()
@@ -1752,6 +1793,21 @@ async fn native_wait(
     .await
 }
 
+/// Runs `wait`, which may block for as long as the owner takes to answer (the permission
+/// callback waits on the record), without stranding the runtime worker's other work: on a
+/// multi-thread runtime the worker's queued tasks, its LIFO slot included, are handed to another
+/// thread for the wait (`block_in_place`). Otherwise (a current-thread runtime, no runtime) it is
+/// called as it stands. A blocking wait called in place left the task its worker had just woken
+/// unrun: on Linux the owner's own answer to the question never returned (mcpfix, 2026-12-04).
+fn waiting_off_the_runtime<T>(wait: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 async fn native_wait_optional(
@@ -1849,7 +1905,7 @@ async fn native_wait_optional(
                     Some(message),
                 ));
             };
-            let decision = permission(&message);
+            let decision = waiting_off_the_runtime(|| permission(&message));
             let Value::Object(answer) = json!({
                 "jsonrpc": "2.0", "id": id,
                 "result": decision.result
@@ -2779,6 +2835,27 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    /// accept6 D8: what is compared, and what is not judged.
+    #[test]
+    fn a_node_build_is_judged_against_the_server_build_only_when_both_are_known() {
+        let ours = "a".repeat(40);
+        let hello = |commit: Value| json!({"build": "0.1.0", "commit": commit});
+        let judge = |server: Option<&str>, node: &str, facts: Option<Value>| {
+            build_differs_from(server, node, facts.as_ref())
+        };
+        assert_eq!(judge(Some(&ours), "node-x", Some(hello(json!(ours.to_ascii_uppercase())))), None);
+        let other = judge(Some(&ours), "node-x", Some(hello(json!("b".repeat(40))))).unwrap();
+        assert!(other.contains("node-x runs build bbbbbbbbbbbb but this server is build aaaaaaaaaaaa"), "{other}");
+        for older in [json!(null), json!(7)] {
+            let why = judge(Some(&ours), "node-x", Some(hello(older))).unwrap();
+            assert!(why.contains("older build that does not report its commit"), "{why}");
+        }
+        // The server's own node, a node that has said no hello, an unknown server build: no judgement.
+        assert_eq!(judge(Some(&ours), LOCAL, Some(hello(json!(null)))), None);
+        assert_eq!(judge(Some(&ours), "node-x", None), None);
+        assert_eq!(judge(None, "node-x", Some(hello(json!("b".repeat(40))))), None);
+    }
+
     use super::*;
 
     #[test]
@@ -3505,6 +3582,96 @@ mod tests {
         }
         let terminal: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
         assert_eq!(terminal["id"], 99);
+    }
+
+    /// A RUN WAITING FOR THE OWNER'S ANSWER DOES NOT STRAND THE SERVER'S OTHER WORK.
+    ///
+    /// The permission callback waits (synchronously) until the owner answers in the record. It
+    /// was called on the run's runtime worker as it stood, so work that worker had just woken sat
+    /// in its LIFO slot, which no other worker takes: on Linux the owner's own Deny
+    /// (`POST /api/conversations/{c}/turns`) never answered while the run waited for it (mcpfix,
+    /// 2026-12-04, gdb on devbox: one worker in `LivePolicy::wait_deciding`, seven parked). Here
+    /// the callback wakes a task and then waits for it, as the answer's commit waited on the POST.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_permission_wait_does_not_strand_work_its_worker_woke() {
+        let (link, _sent) = Link::wire(LOCAL, None, Arc::new(Runs::new()));
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
+        assert!(link.add_native_client(94, sender, queued_updates, Arc::new(AtomicU64::new(0))));
+        Link::send_client(
+            &link.lock(),
+            94,
+            json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+                   "params": {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "x"},
+                              "options": []}})
+            .to_string(),
+        );
+        Link::send_client(
+            &link.lock(),
+            94,
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "end_turn"}}).to_string(),
+        );
+        // The other work: a task waiting to be woken, as the owner's POST waited for its commit.
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let (wake_tx, wake_rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let other = tokio::spawn(async move {
+            let _ = ready_tx.send(());
+            let _ = wake_rx.await;
+            let _ = done_tx.send(());
+        });
+        ready_rx.await.unwrap();
+        let ran = Arc::new(AtomicU64::new(0));
+        let saw = ran.clone();
+        let mut wake = Some(wake_tx);
+        let mut permission: Box<dyn FnMut(&Value) -> PermissionDecision + Send> =
+            Box::new(move |_| {
+                let _ = wake.take().expect("one request").send(());
+                if done_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                    saw.store(1, Ordering::SeqCst);
+                }
+                PermissionDecision {
+                    result: json!({"outcome": {"outcome": "cancelled"}}),
+                    reason: "test".into(),
+                }
+            });
+        let mut on_update: Box<dyn FnMut(&TimedUpdate) + Send> = Box::new(|_| {});
+        // On a runtime worker, as a run is (`front::dispatch::spawn`).
+        let link_in_run = link.clone();
+        tokio::spawn(async move {
+            let mut retained = Vec::new();
+            let mut truncated = 0;
+            let mut folded = evidence::Folded::default();
+            let mut acknowledged = false;
+            native_wait_optional(
+                &link_in_run,
+                &mut receiver,
+                94,
+                &json!(2),
+                &mut retained,
+                &mut truncated,
+                &mut folded,
+                &mut acknowledged,
+                None,
+                "prompt",
+                None,
+                Some((&mut permission, &mut on_update)),
+            )
+            .await
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        other.await.unwrap();
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            1,
+            "the task the waiting run woke ran while the run waited"
+        );
     }
 
     /// A LONG, TOOL-HEAVY TURN KEEPS ALL OF ITS ANSWER.
