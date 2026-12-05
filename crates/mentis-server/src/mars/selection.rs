@@ -35,6 +35,10 @@ pub struct Request {
     /// ([`super::workspace::holds`]): the work is placed where the repository is, or refused
     /// with each node's reason, never started on a node that then refuses the directory.
     pub repository: Option<String>,
+    /// The workspaces the request's consent approves. Each one is sent to the chosen node's MARS,
+    /// which refuses a session whose consent names a directory it does not have; so only a node
+    /// that holds every one is offered (distaccept F9), by the same check as `repository`.
+    pub consent_workspaces: Vec<String>,
     /// Runtime that authored reviewed work.  Avoided only when another eligible runtime exists.
     pub avoid_runtime: Option<String>,
     /// A Participant's standing default. It binds only when an eligible, non-exhausted placement
@@ -418,11 +422,21 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
         }
         // THE REPOSITORY IS WHERE THE WORK RUNS: a node without the declared directory takes
         // none of it, so a named runtime goes to a node that has the repository.
-        if let Some(why) = request
+        // So are the workspaces its consent approves: each is sent to the node's MARS, which
+        // refuses a session naming a directory the node does not have (distaccept F9).
+        let missing = request
             .repository
             .as_deref()
-            .and_then(|repository| super::workspace::holds(offer, repository).err())
-        {
+            .map(|repository| (repository, super::workspace::REPOSITORY))
+            .into_iter()
+            .chain(
+                request
+                    .consent_workspaces
+                    .iter()
+                    .map(|workspace| (workspace.as_str(), super::workspace::CONSENT_WORKSPACE)),
+            )
+            .find_map(|(directory, what)| super::workspace::holds(offer, directory, what).err());
+        if let Some(why) = missing {
             considered.push(Considered {
                 node: offer.node.clone(),
                 runtime: "(node)".into(),
@@ -1718,6 +1732,95 @@ mod tests {
             &offers[1..],
             &Request {
                 runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion");
+    }
+
+    /// distaccept F9: a request whose task consent approves a workspace on this machine was placed
+    /// on a linked node (preferred by continuity or capacity) that does not have that directory;
+    /// the node's MARS refused the session ("a consent workspace must be an existing absolute
+    /// directory"), so every such run failed before start while a node was linked. Only a node
+    /// holding every consent workspace is offered; a named node without one is refused with that
+    /// reason, before anything starts.
+    #[test]
+    fn consent_workspaces_place_the_work_only_where_they_are() {
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut legion = offer(
+            "node-legion",
+            2,
+            json!([{"id": "claude", "available": true, "capabilities": ["write_unattended"]}]),
+            json!({"claude": {"state": "available"}}),
+        );
+        legion.facts = Some(json!({
+            "flavour": "windows",
+            "workspaces": [r"Q:\MentisTest\node-test\workspace"],
+        }));
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["write_unattended"]}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            legion.clone(),
+        ];
+        for prefer in [
+            None,
+            Some(Placement {
+                node: "node-legion".into(),
+                generation: 2,
+                runtime: "claude".into(),
+            }),
+        ] {
+            for runtime in [None, Some("claude".to_owned())] {
+                let got = select(
+                    &offers,
+                    &Request {
+                        runtime: runtime.clone(),
+                        consent_workspaces: vec![here.clone()],
+                        prefer: prefer.clone(),
+                        ..Request::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(got.placement.node, "local", "{:?}", got.because);
+            }
+        }
+        // A consent workspace within the node's declared workspace goes to that node.
+        let on_node = r"Q:\MentisTest\node-test\workspace\repo".to_owned();
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("claude".into()),
+                consent_workspaces: vec![on_node],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion", "{:?}", got.because);
+        // A named node without it is refused with the node's reason naming the directory.
+        let refused = select(
+            &offers,
+            &Request {
+                node: Some("node-legion".into()),
+                runtime: Some("claude".into()),
+                consent_workspaces: vec![here.clone()],
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("node node-legion: ") && refused.contains(&format!("{here:?}")),
+            "{refused}"
+        );
+        // No consent workspace: placement unchanged (the node may be chosen).
+        let got = select(
+            &offers[1..],
+            &Request {
+                runtime: Some("claude".into()),
                 ..Request::default()
             },
         )

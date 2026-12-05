@@ -281,6 +281,7 @@ pub fn compose_with_objects(
             preference_existing_binding: preference.and_then(|(_, _, binding)| binding),
             requires: authored.requires.clone(),
             repository: declared_workspace.clone(),
+            consent_workspaces: authored.consent_workspaces.clone(),
             model: authored.model.clone(),
             effort: authored.effort.clone(),
             need: Some(need),

@@ -102,6 +102,10 @@ pub struct Authored {
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
+    /// The workspaces the request's consent approves (`consent.of_request`), each of which the
+    /// chosen node's MARS must have: selection offers only a node holding all (distaccept F9).
+    /// Unreadable here, none: the start's own consent read still decides, as before.
+    pub consent_workspaces: Vec<String>,
     pub execution_mode: Option<mode::Selection>,
     pub managed: Option<Py>,
     /// What the owner opened for this one managed exchange, each as the run is told it
@@ -402,6 +406,24 @@ fn read_in(
     } else {
         None
     };
+    let consent_workspaces = {
+        let mut scope = crate::artifacts::InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        mentis_ops::asked::request_consent(&mut scope, expectation)
+            .ok()
+            .and_then(|consent| {
+                consent.get("workspaces").and_then(Py::as_list).map(|workspaces| {
+                    workspaces
+                        .iter()
+                        .filter_map(Py::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    };
     let mut capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
     // MEASURED WEIGHTS where the owner's policy is in force and states none for a model (evidsel
     // (C)): what recent reported runs drew (`evidence::draws`, bounded), the work being placed first.
@@ -538,6 +560,7 @@ fn read_in(
         routing,
         constraints,
         repository,
+        consent_workspaces,
         execution_mode,
         managed,
         managed_opens,
