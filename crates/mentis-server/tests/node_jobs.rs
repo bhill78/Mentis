@@ -779,7 +779,12 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
         "respond",
         json!({"expectation": ids["runs"]["r1"]["exp"], "text": "I will report", "op_key": "u0"}),
     );
-    assert_eq!(promise["status"], 403, "{promise}");
+    assert!(
+        promise["forwarded"]
+            .as_str()
+            .is_some_and(|why| why.contains("not admitted by the authority in force")),
+        "{promise}"
+    );
 
     // No arming_post: armed on the carried request, under its own post.
     let answer = brain.op(&grant, "submit_job", unnamed("u1"));
