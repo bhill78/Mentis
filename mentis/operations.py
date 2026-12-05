@@ -2821,8 +2821,8 @@ def _push_reserved(args: list[str]) -> str | None:
         if colon and not src:
             return f"it force-pushes, deletes or replaces remote branches (`{spec}`)"
         target = dst if colon else src
-        if not target or "*" in spec or target.upper().startswith("HEAD") \
-                or target.startswith("@"):
+        if not target or "*" in spec \
+                or re.match(r"^(?:HEAD(?:$|[~^@])|@)", target, re.IGNORECASE):
             return f"it pushes a branch it does not name (`{spec}`)"
         if _reserved_branch(target):
             return f"it pushes to a shared branch (`{target}`)"
@@ -2864,7 +2864,7 @@ def _reserved(prog: str, rest: list[str]) -> str | None:
                     or any(_short_flag(a, "fF") for a in rest):
                 return "it changes something on the remote through its API (`gh api`)"
         return None
-    if _deploy_word(prog):
+    if not prog.startswith(("$", "(")) and _deploy_word(prog):
         return f"it deploys, releases or publishes (`{prog}`)"
     if prog in PYTHONS:
         kind, script, after = _python_invocation(rest)

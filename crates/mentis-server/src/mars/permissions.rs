@@ -3152,15 +3152,18 @@ fn push_reserved(args: &[&str]) -> Option<String> {
         if spec.starts_with('+') {
             return Some(forcing(spec));
         }
-        let (target, named) = match spec.split_once(':') {
+        let target = match spec.split_once(':') {
             Some(("", _)) => return Some(forcing(spec)),
-            Some((_, dst)) => (dst, true),
-            None => (*spec, false),
+            Some((_, dst)) => dst,
+            None => *spec,
         };
-        let _ = named;
+        let upper = target.to_ascii_uppercase();
         if target.is_empty()
             || spec.contains('*')
-            || target.to_ascii_uppercase().starts_with("HEAD")
+            || upper == "HEAD"
+            || upper.starts_with("HEAD~")
+            || upper.starts_with("HEAD^")
+            || upper.starts_with("HEAD@")
             || target.starts_with('@')
         {
             return Some(format!("it pushes a branch it does not name (`{spec}`)"));
@@ -3251,7 +3254,7 @@ fn reserved(program: &str, args: &[&str]) -> Option<String> {
         }
         return None;
     }
-    if deploy_word(program) {
+    if !program.starts_with(['$', '(']) && deploy_word(program) {
         return Some(format!("it deploys, releases or publishes (`{program}`)"));
     }
     let named: Vec<&str> = match program {
