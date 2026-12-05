@@ -17,7 +17,17 @@
   "acceptance": {
     "verdicts": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\verdicts.jsonl",
     "overrides": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\acceptance-overrides.jsonl",
-    "reviewers": {"*": ["rev2", "mentis"]},
+    "reviewers": {
+      "*": ["rev2", "mentis"],
+      "quietfix": ["rev3", "rev2"],
+      "quietfix-needsyou": ["rev3", "rev2"],
+      "distaccept": ["rev3", "rev2"],
+      "distaccept-mars": ["rev3", "rev2"],
+      "longrun": ["rev3", "rev2"],
+      "nodejobs": ["rev3", "rev2"],
+      "nodejobs-mars": ["rev3", "rev2"],
+      "accept6": ["rev3", "rev2"]
+    },
     "mentis_reviews": {"environment": "test"},
     "baseline": ["551f5be82c7dae6c4b73972456ed2afcc7272e5d", "fd722f5912afd2b5e5df218ba42140f9366bafe9"],
     "protected_refs": ["refs/heads/test/integration", "refs/heads/main", "refs/heads/integrate/systemic-2026-11-28", "refs/heads/mars-integration"],

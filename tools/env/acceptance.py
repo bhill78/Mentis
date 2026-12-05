@@ -79,6 +79,11 @@ later pass of a head containing it in the same Work), and ONLY WHERE `reviewers`
   - the commit is bound to the reviewed Work: a pass counts only when the checkout the review request
     declares (`repository.path`, a checkout of this repository) holds the commit in its history
     (full id or short). A block or incomplete with a full id counts without that (it only refuses).
+"mentis" (or "mentis:<anything>") is never a verdicts-file reviewer: `record` refuses it and a
+hand-written line does not count; Mentis's reviews count only as Brain acts (rev2 run 62 H2).
+A re-install of the hook never drops, narrows or widens an installed lane's assignment, nor
+removes a reviewer from "*", without the owner's recorded words (`install-hook --owner-words`;
+rev2 run 62 H1): the owner's per-lane lines live in the tracked environments.json.
 Only a verdict by the assigned Reviewer of
 that Work counts: it was recorded in a run carrying a review request that declares the Work it
 reviews (`repository.review_of`), by the participant that request was asked of, and neither that
@@ -435,6 +440,13 @@ def verdicts_for(s: Settings, repo) -> list:
 MENTIS_REVIEWER = "mentis"
 
 
+def is_mentis_name(reviewer) -> bool:
+    """"mentis" or "mentis:<anything>" (any case/spacing): Mentis's reviews, which count only as the
+    Brain's review-verdict acts, never as a verdicts-file line (rev2 run 62 H2)."""
+    r = str(reviewer or "").strip().lower()
+    return r == MENTIS_REVIEWER or r.startswith(MENTIS_REVIEWER + ":")
+
+
 def current(s: Settings, verdicts: list) -> dict:
     """{head: its current verdict}: the last one written by a reviewer assigned to that lane.
     Verdicts by anyone else (or by the lane itself) do not count either way. A Brain verdict counts
@@ -456,7 +468,7 @@ def counting(s: Settings, verdicts: list) -> tuple:
     for v in verdicts:
         rev, lane, head = str(v.get("reviewer", "")), str(v.get("lane", "")), v["head"]
         if not v.get(BRAIN_MARK):
-            if rev and rev != lane and rev in s.assigned(lane):
+            if rev and rev != lane and not is_mentis_name(rev) and rev in s.assigned(lane):
                 cur[head] = v
                 counted.append(v)
             continue
@@ -482,6 +494,9 @@ def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str,
         raise NotCovered("a verdict names the lane reviewed and the reviewer")
     if reviewer == lane:
         raise NotCovered("a lane does not review itself")
+    if is_mentis_name(reviewer):
+        raise NotCovered(f"{reviewer!r} is not a file reviewer: Mentis's reviews count only as the Brain's "
+                         f"review-verdict acts of the reviewed Work's assigned Reviewer")
     if reviewer not in s.assigned(lane):
         raise NotCovered(f"{reviewer} is not a reviewer assigned to {lane} ({s.assigned(lane)}) in {s.source}")
     if not evidence.strip():
@@ -688,7 +703,35 @@ exec "{python}" "{script}" --settings "{settings}" pre-push "$@"
 """
 
 
-def install_hook(s: Settings, repo, python: str) -> pathlib.Path:
+def _assignments(doc) -> dict:
+    rv = (doc or {}).get("reviewers") or {}
+    return {"*": list(rv)} if isinstance(rv, list) else {k: list(v or []) for k, v in rv.items()}
+
+
+def reviewer_assignment_changes(installed: dict, new: dict) -> list:
+    """How `new` would change the reviewer assignments of the `installed` settings, as reasons; [] when
+    it keeps them. Every installed lane keeps exactly its reviewers (the owner's per-lane assignment
+    is neither dropped, narrowed nor widened); "*" keeps every installed reviewer and may gain one
+    (a reviewed config line). New lanes may be added (rev2 run 62 H1)."""
+    old, cur = _assignments(installed), _assignments(new)
+    out = []
+    for lane, names in sorted(old.items()):
+        if lane not in cur:
+            out.append(f"lane {lane!r} ({names}) is not in the new settings: its reviewers would become "
+                       f"{cur.get('*', [])}")
+        elif lane == "*":
+            lost = [n for n in names if n not in cur[lane]]
+            if lost:
+                out.append(f"the default reviewers lose {lost} ({names} -> {cur[lane]})")
+        elif sorted(cur[lane]) != sorted(names):
+            out.append(f"lane {lane!r} changes {names} -> {cur[lane]}")
+    return out
+
+
+def install_hook(s: Settings, repo, python: str, owner_words: "str | None" = None) -> pathlib.Path:
+    """Install (or re-install) the gate's pre-push hook with `s` as its settings. A re-install never
+    changes an installed reviewer assignment (`reviewer_assignment_changes`) unless `owner_words`
+    carry the owner's own words, which are recorded first."""
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     if not common:
         raise NotCovered(f"{repo} is not a git repository")
@@ -697,6 +740,20 @@ def install_hook(s: Settings, repo, python: str) -> pathlib.Path:
         raise NotCovered(f"{repo} sets core.hooksPath={hooks_path}: the hook would not run from the common hooks folder")
     hooks = pathlib.Path(common) / "hooks"
     home = hooks / HOOK_MARK
+    if (home / "settings.json").exists():
+        try:
+            installed = json.loads((home / "settings.json").read_text("utf-8"))
+        except ValueError:
+            installed = None
+        if installed is None or not isinstance(installed, dict):
+            changes = [f"{home / 'settings.json'} cannot be read, so its reviewer assignment cannot be kept"]
+        else:
+            changes = reviewer_assignment_changes(installed, s.doc)
+        if changes and not (owner_words or "").strip():
+            raise NotCovered("re-installing would change the installed reviewer assignment (the owner's): "
+                             + "; ".join(changes) + f". Carry it in {s.source}, or pass the owner's words")
+        if changes:
+            record_override(s, "install-hook reviewers", str(repo), owner_words, "; ".join(changes))
     home.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(__file__, home / "acceptance.py")
     (home / "settings.json").write_text(json.dumps(s.doc, indent=1), "utf-8")
@@ -793,6 +850,7 @@ def main(argv=None) -> int:
     v.add_argument("--head")
     i = sub.add_parser("install-hook")
     i.add_argument("--python", default=sys.executable)
+    i.add_argument("--owner-words", help="the owner's own words, recorded, for a change to the installed reviewer assignment")
     sub.add_parser("hook-status")
     p = sub.add_parser("pre-push")
     p.add_argument("remote", nargs="?")
@@ -834,7 +892,7 @@ def main(argv=None) -> int:
                     print(f"{head[:12]} {v['verdict']:<15} {v.get('lane')} by {v.get('reviewer')} {v.get('time')}")
             return 0
         if a.cmd == "install-hook":
-            print(f"installed {install_hook(s, repo, a.python)}")
+            print(f"installed {install_hook(s, repo, a.python, a.owner_words)}")
             return 0
         if a.cmd == "hook-status":
             why = hook_installed(repo)
