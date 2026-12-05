@@ -24,8 +24,7 @@
       "id": "posts",
       "method": "GET",
       "path": "/fluid/api/posts",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "record-only-post-compat",
@@ -55,8 +54,7 @@
       "id": "fluid-conversation-open-compat",
       "method": "POST",
       "path": "/fluid/api/conversations",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "fluid-conversation-name-compat",
@@ -200,8 +198,7 @@
       "id": "artifact-stage-compat",
       "method": "POST",
       "path": "/api/artifacts",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "operation-void",
@@ -219,8 +216,7 @@
       "id": "artifact-serve",
       "method": "GET",
       "path": "/api/artifacts/*",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "result-ref",
@@ -238,8 +234,7 @@
       "id": "execution",
       "method": "GET",
       "path": "/api/execution",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "conversation-collection",
@@ -281,8 +276,7 @@
       "id": "magnet-collection",
       "method": "GET",
       "path": "/fluid/api/magnets/{}/collection",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "magnet-collection-history",
@@ -301,29 +295,25 @@
       "id": "magnet-perspectives",
       "method": "GET",
       "path": "/fluid/api/magnets/{}/perspectives",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "magnet-perspective",
       "method": "GET",
       "path": "/fluid/api/magnets/{}/perspectives/{}",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "magnet-perspective-history",
       "method": "GET",
       "path": "/fluid/api/magnets/{}/perspectives/{}/history",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "magnet-perspective-intent",
       "method": "GET",
       "path": "/fluid/api/magnets/{}/perspectives/{}/intents/{}",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "magnet-perspective-create",
@@ -347,8 +337,7 @@
       "id": "references",
       "method": "GET",
       "path": "/api/references",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "post-search",
@@ -405,8 +394,7 @@
       "id": "api-conversations",
       "method": "GET",
       "path": "/api/conversations",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "conversation-deletion",
@@ -467,8 +455,7 @@
       "id": "needs-you-brain",
       "method": "GET",
       "path": "/fluid/api/needs-you/brain",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "needs-you-items",
@@ -493,8 +480,7 @@
       "id": "needs-you-about",
       "method": "GET",
       "path": "/fluid/api/needs-you/about",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "needs-you-progress",
@@ -614,8 +600,7 @@
       "id": "conversation-participants-compat",
       "method": "POST",
       "path": "/api/conversations/{}/participants",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "conversation-instructions-compat",
@@ -685,8 +670,7 @@
       "id": "fluid-runs",
       "method": "GET",
       "path": "/fluid/api/runs",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "capacity",
@@ -711,8 +695,7 @@
       "id": "work",
       "method": "GET",
       "path": "/api/work",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "work-detail",
@@ -1140,8 +1123,7 @@
       "id": "record-who",
       "method": "GET",
       "path": "/api/who/{}",
-      "owner": "rust",
-      "python_handler": false
+      "owner": "rust"
     },
     {
       "id": "record-operational",
