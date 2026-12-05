@@ -37,7 +37,7 @@ const PROPOSED: &str = "SELECT id, link_to FROM entry WHERE link_from = ?1 \
 const OPEN_ASKS: &str = "SELECT e.id, e.actor, e.conversation, e.turn, \
     json_extract(e.about, '$[0]') FROM operational e \
     WHERE e.act = 'expectation-recorded' AND EXISTS (SELECT 1 FROM json_each(e.detail, '$.material') \
-      WHERE value = ?1) AND NOT EXISTS (SELECT 1 FROM operational m \
+      WHERE value = ?1) AND NOT EXISTS (SELECT 1 FROM operational m INDEXED BY idx_operational_caused_by \
       WHERE m.caused_by = e.id AND m.act = 'expectation-met') ORDER BY e.seq";
 const LINK_ROW: &str = "SELECT link_from, link_to, link_relation, body FROM entry WHERE id = ?1";
 const RESOLUTIONS: &str = "SELECT id, link_relation, body, attributed_to, recorded_at \
