@@ -757,7 +757,7 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
 /// Every act of kind `act` in the Brain, oldest first, read through a read-only connection.
 /// B4a (demoE probe P3): a Work whose authority names only `submit_job` holds no `respond`, so
 /// its run can author no promise post to arm from. Without an `arming_post` the job is armed on
-/// the request the run carries, under that request's own post, and its report resumes it. What
+/// the request the run carries, under that request's own post, where its report lands. What
 /// is named is still checked (never another request's post), and the grant and per-step consent
 /// stay as they were.
 #[test]
@@ -799,7 +799,10 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     // A null arming_post is no name either.
     let mut null = unnamed("u2");
     null["arming_post"] = Value::Null;
-    assert_eq!(brain.op(&grant, "submit_job", null)["status"], 200);
+    let second = brain.op(&grant, "submit_job", null);
+    assert_eq!(second["status"], 200, "{second}");
+    let second = second["body"]["operation"].as_str().unwrap().to_owned();
+    assert_eq!(brain.turn_of(&second), brain.turn_of(&operation));
 
     // What is named is checked as before: another request's post, or the agent's pick of a
     // post it did not write, is refused and nothing is armed.
@@ -824,18 +827,22 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     );
     assert_eq!(helper["status"], 403, "{helper}");
 
-    // The report lands on the request and resumes it.
-    let (reported, resumed) = brain.report(
-        &operation,
-        JobEnd {
-            result: "succeeded",
-            summary: "The job succeeded on node legion after 3 s.".into(),
-            node: Some("legion".into()),
-            said: json!({"outcome": "succeeded", "durationMs": 3000, "steps": []}),
-        },
-    );
-    assert_eq!(reported["status"], 200, "{reported}");
-    assert!(resumed, "the report resumes the request: {reported}");
+    // The reports land on the carried request (its resumption is the detached report's own,
+    // unchanged: this fixture's run is still live, so none is due here).
+    let end = || JobEnd {
+        result: "succeeded",
+        summary: "The job succeeded on node legion after 3 s.".into(),
+        node: Some("legion".into()),
+        said: json!({"outcome": "succeeded", "durationMs": 3000, "steps": []}),
+    };
+    let (first, _) = brain.report(&second, end());
+    assert_eq!(first["status"], 200, "{first}");
+    assert_eq!(first["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let (last, _) = brain.report(&operation, end());
+    assert_eq!(last["status"], 200, "{last}");
+    assert_eq!(last["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let (again, _) = brain.report(&operation, end());
+    assert_eq!(again["status"], 403, "reported once: {again}");
 }
 
 fn acts(root: &Path, act: &str) -> Vec<Value> {
