@@ -4,15 +4,51 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use mentis_server::front::{self, Config};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 const TOKEN: &str = "governance-front-owner-token";
+
+/// A compatibility server whose answer makes any accidental forward unmistakable.
+async fn compatibility_server(entry_posts: Arc<AtomicUsize>) -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let entry_posts = entry_posts.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut chunk = [0; 8192];
+                while !got.windows(4).any(|part| part == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => got.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                if got.starts_with(b"POST /api/entries/") {
+                    entry_posts.fetch_add(1, Ordering::SeqCst);
+                }
+                let body = b"{\"compat\":\"python\"}";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let mut answer = head.into_bytes();
+                answer.extend_from_slice(body);
+                let _ = stream.write_all(&answer).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    address
+}
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -147,7 +183,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
             host: "127.0.0.1".into(),
             port: 0,
             upstream: "127.0.0.1:9".parse().unwrap(),
-            dist,
+            dist: dist.clone(),
             route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
             secret: "governance-front".into(),
             drain_limit: Duration::from_secs(2),
@@ -542,9 +578,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     // the owner's six generic entry decisions stay entirely inside this Python-free front.
     // Session creation follows Python's separate door rule: it names no Brain in the header (the
     // optional Brain belongs in the body). The record reads above do name the served Brain.
-    let session_headers = format!(
-        "X-Mentis-Client: 1\r\nAuthorization: Bearer {TOKEN}\r\n"
-    );
+    let session_headers = format!("X-Mentis-Client: 1\r\nAuthorization: Bearer {TOKEN}\r\n");
     let (status, session) = send(
         address,
         "POST",
@@ -705,6 +739,69 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (path, body) = owner_act(&proposed[0], "adopt", json!({}));
     let (status, refused) = send(address, "POST", &path, Some(&body), &worker_headers).await;
     assert_eq!(status, 403, "{refused}");
+
+    // The Python-attached route must still exercise the native adopt/decline implementation even
+    // when the broad governance family is not opted in. This is the production configuration
+    // whose Python whole-history path took 46 seconds on TEST. Keep a genuinely unsupported
+    // edited-wording adoption on the compatibility server.
+    let mut compat_entries = Vec::new();
+    for (key, text) in [
+        ("npgov-compat-native", "native on the compatibility route"),
+        ("npgov-compat-edited", "edited wording stays compatible"),
+    ] {
+        let (status, answer) = propose(key, text).await;
+        assert_eq!(status, 200, "{answer}");
+        compat_entries.push(answer["entry"].as_str().unwrap().to_owned());
+    }
+    serving.abort();
+    let _ = serving.await;
+    unsafe { std::env::remove_var("MENTIS_RUST_WRITES") };
+
+    let entry_posts = Arc::new(AtomicUsize::new(0));
+    let upstream = compatibility_server(entry_posts.clone()).await;
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir,
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream,
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.default.json")),
+            secret: "governance-front-compat".into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec!["mars-not-started".into()],
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+
+    let (path, body) = owner_act(&compat_entries[0], "adopt", json!({}));
+    let (status, adopted) = tokio::time::timeout(
+        Duration::from_secs(2),
+        send(address, "POST", &path, Some(&body), &signed),
+    )
+    .await
+    .expect("a TEST-sized adoption has a two-second ceiling");
+    assert_eq!(status, 200, "{adopted}");
+    assert_eq!(adopted["standing"]["stands"], true, "{adopted}");
+    assert_eq!(entry_posts.load(Ordering::SeqCst), 0, "{adopted}");
+
+    let (path, body) = owner_act(
+        &compat_entries[1],
+        "adopt",
+        json!({"body": {"text": "edited by the classic route"}}),
+    );
+    let (status, compatible) = send(address, "POST", &path, Some(&body), &signed).await;
+    assert_eq!(status, 200, "{compatible}");
+    assert_eq!(compatible["compat"], "python", "{compatible}");
+    assert_eq!(entry_posts.load(Ordering::SeqCst), 1, "{compatible}");
 
     serving.abort();
 }
