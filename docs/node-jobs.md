@@ -44,7 +44,11 @@ submitting run may do. Two checks, both required:
    longrun's `initiate_release`): it is offered only when the owner's authority on the carried
    Work names it, and the door re-reads the authority in force before acting (never the minted
    grant). Ordinary dispatched runs and hand-started sessions do not hold it. The owner grants it
-   on the Work; that grant is the consent to submit at all.
+   on the Work; that grant is the consent to submit at all. An explicit authority list is the
+   whole of what the Work may organise (it replaces the ordinary organising operations, it does
+   not add to them), and the run makes its promise post (`arming_post`) with `respond`: so the
+   grant names both, `["respond", "submit_job"]` (live on TEST 12-04: a Work granted only
+   `submit_job` could not make the post and never submitted).
 2. **Each step judged as the run's own shell command.** `jobs/judged.rs` spells each step's argv
    (with the job's `env` as `NAME=value` assignments before it) as one command and reads it with
    the run's own permission reader (`permissions::judge_shell`: the same classifier and verdict a
@@ -180,7 +184,7 @@ submit_job {what: "MARS local CI <commit>", workspace: {repo: "mars", commit: "<
 ```
 
 Both steps are judged inside the job's workspace (a local `git` write and a build/test script), so
-under task consent the job runs without asking. The judge's checkout is per job (its id), in the
+under task consent the job runs without asking; under ask consent (a run whose owner set no mode) the owner is asked once for the job. The judge's checkout is per job (its id), in the
 slot's cache folder, which the disk floor removes only while the slot is idle.
 
 (`python` is a bare interpreter name the node finds on its own PATH -- `python`, `python3`,
