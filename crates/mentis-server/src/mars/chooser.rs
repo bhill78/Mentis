@@ -3334,8 +3334,14 @@ fn usable_on(judge: &Judge<'_>, place: &Place, now: f64) -> Result<Option<String
         .map(|(name, _, _)| name.as_str())
         .collect();
     if !unmet.is_empty() {
+        // R1.1's requirement says why (the tools the runtime runs unasked); the others' words
+        // stay as Python says them.
+        let why = judged
+            .iter()
+            .find(|(name, verdict, _)| name == ENFORCE_CONSENT && blocks(name, verdict))
+            .map_or_else(String::new, |(_, _, evidence)| format!(": {evidence}"));
         return Ok(Some(format!(
-            "{runtime} cannot be given work requiring {}",
+            "{runtime} cannot be given work requiring {}{why}",
             list_repr(&unmet)
         )));
     }

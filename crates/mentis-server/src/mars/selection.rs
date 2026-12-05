@@ -345,6 +345,24 @@ pub fn declines(offers: &[NodeOffer], runtime: &str, request: &Request, now: f64
         .flatten()
 }
 
+/// Why a place is refused for what the work requires, with what showed each requirement unmet
+/// (R1.1: a refusal says its reason, e.g. the tools a runtime runs unasked).
+fn unmet(place: &Place, requires: &[String]) -> String {
+    let why: Vec<String> = chooser::eligibility(&place.backend, &place.runtime, requires)
+        .into_iter()
+        .filter(|(name, verdict, _)| chooser::blocks(name, verdict))
+        .map(|(_, _, evidence)| evidence)
+        .collect();
+    if why.is_empty() {
+        "the runtime does not meet every required capability".into()
+    } else {
+        format!(
+            "the runtime does not meet every required capability: {}",
+            why.join("; ")
+        )
+    }
+}
+
 /// What the nodes offer this request, before anything is judged.
 struct Offered {
     fixed_node: Option<String>,
@@ -550,7 +568,7 @@ fn select_with(
                     node: place.node.clone(),
                     runtime: place.runtime.clone(),
                     outcome: "excluded",
-                    why: "the runtime does not meet every required capability".into(),
+                    why: unmet(place, &request.requires),
                     capacity: view_of(place, None, &request.holds, now).state.word(),
                 });
             }
