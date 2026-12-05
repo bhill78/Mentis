@@ -108,7 +108,7 @@ pub fn compose_with(
     let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
     let closing = closing_block(work, done_when);
     let mut sections = vec![task.clone()];
-    if authored.resumed_from.is_some() {
+    if authored.resumed_from.is_some() || authored.restarted.is_some() {
         sections.push(restoration(original, authored.previous_reply.as_ref()));
     }
     if !notes.is_empty() {

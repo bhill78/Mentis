@@ -368,7 +368,7 @@ fn read_in(
         },
         None => None,
     };
-    let previous_reply = if resumed_from.is_some() {
+    let previous_reply = if resumed_from.is_some() || restarted.is_some() {
         previous_reply(&mut rec, &children, &participant)?
     } else {
         None
@@ -1181,8 +1181,8 @@ fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, Wri
 /// (`compiled_runs.restart_if_asked`): the same context the stopped run was given, in a fresh
 /// session. A stopped resumption is told its resume facts again. A continuation by the liveness
 /// pass (`work-supervised` `action: relaunch`, newer than any restart and with no run or refusal
-/// since) is told as one too: an earlier run did not finish, so the run checks the record before
-/// it repeats a step.
+/// since) is told as one too. So is a bounded `work-continued` that has not started: both are
+/// fresh sessions continuing recorded work, and must check the record before repeating a step.
 fn restarted(
     rec: &mut Rec<'_, '_>,
     children: &[Act],
@@ -1196,16 +1196,45 @@ fn restarted(
                 && act.detail_get("action").ok().flatten().and_then(Py::as_str) == Some("relaunch")
         })
         .max_by_key(|act| act.seq);
+    let continued = children
+        .iter()
+        .filter(|act| act.is(crate::dependency::CONTINUED))
+        .max_by_key(|act| act.seq);
+    let continuation = match (relaunch, continued) {
+        (Some(left), Some(right)) => Some(if left.seq > right.seq { left } else { right }),
+        (Some(act), None) | (None, Some(act)) => Some(act),
+        (None, None) => None,
+    };
     let act = children
         .iter()
         .filter(|act| act.is(super::stale::RESTARTED))
         .max_by_key(|act| act.seq);
-    if let Some(relaunch) = relaunch.filter(|r| act.is_none_or(|a| r.seq > a.seq)) {
+    if let Some(relaunch) = continuation.filter(|r| act.is_none_or(|a| r.seq > a.seq)) {
         if children.iter().any(|later| {
             later.seq > relaunch.seq
                 && (later.is("execution-started") || later.is("delivery-failed"))
         }) {
             return Ok(None);
+        }
+        if relaunch.is(crate::dependency::CONTINUED) {
+            let contract = relaunch
+                .detail_get("contract")
+                .ok()
+                .flatten()
+                .and_then(Py::as_str)
+                .map(|id| format!(", contract {id}"))
+                .unwrap_or_default();
+            return Ok(Some(Restarted {
+                notice: format!(
+                    "This work was continued under its bounded contract ({}{contract}). An earlier run ended and this continuation starts in a fresh session: check in the record what earlier runs of this work already did (their acts, replies and changes) before you repeat any step, and do not repeat a step whose effect is already there. End your run with a written report.",
+                    relaunch.id
+                ),
+                shown: Vec::new(),
+                because: relaunch
+                    .because
+                    .clone()
+                    .unwrap_or_else(|| format!("bounded continuation ({})", relaunch.id)),
+            }));
         }
         let basis_id = relaunch
             .detail_get("basis")

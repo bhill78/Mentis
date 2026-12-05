@@ -570,6 +570,119 @@ fn native_continuation_names_the_one_unconsumed_resume_and_fences_it_at_start() 
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// B8b: `coordinate_work bound` records the next run as `work-continued`, not
+/// `work-resumed`.  Its hand-off therefore has no `resumed_from`, but it is
+/// still continuation of the same Work: the fresh session gets the earlier
+/// reply and the explicit do-not-repeat notice through native admission.
+#[test]
+fn bounded_continuation_restores_the_previous_reply_before_repeating_work() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer
+        .append_act(start(
+            &writer,
+            &root,
+            &seeded,
+            "opr-bounded-prior-run",
+            "exe-bounded-prior-run",
+        ))
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-bounded-prior-result".into(),
+            at: 1_796_100_150.0,
+            actor: text(&seeded, "agent"),
+            act: "result-returned".into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            execution: Some("exe-bounded-prior-run".into()),
+            runtime: Some("codex".into()),
+            caused_by: Some("opr-bounded-prior-run".into()),
+            detail: Some(Py::Dict(Vec::new())),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-bounded-continued".into(),
+            at: 1_796_100_200.0,
+            actor: "mentis".into(),
+            act: mentis_server::dependency::CONTINUED.into(),
+            conversation: Some(text(&seeded, "conversation")),
+            turn: Some(text(&seeded, "turn")),
+            caused_by: Some(text(&seeded, "request")),
+            about: Some(Py::List(vec![Py::str("opr-bounded-contract")])),
+            because: Some("continued under its contract: 2 of at most 20".into()),
+            detail: Some(py(&json!({
+                "contract": "opr-bounded-contract",
+                "n": 2,
+                "runs_most": 20,
+                "deadline_at": 1_796_101_000.0,
+                "pause_s": 60.0
+            }))),
+            ..ActRecord::default()
+        })
+        .unwrap();
+
+    let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert!(
+        authored.resumed_from.is_none(),
+        "bounded continuation is not a resumption"
+    );
+    let restarted = authored
+        .restarted
+        .as_ref()
+        .expect("continued Work is identified");
+    assert!(
+        restarted.notice.contains("bounded contract"),
+        "{}",
+        restarted.notice
+    );
+    assert!(
+        restarted.notice.contains("do not repeat a step"),
+        "{}",
+        restarted.notice
+    );
+    assert_eq!(
+        authored
+            .previous_reply
+            .as_ref()
+            .map(|reply| reply.text.as_str()),
+        Some("Use this exact managed request.")
+    );
+    let prompt = mentis_server::mars::prompt::compose(&authored)
+        .unwrap()
+        .full;
+    assert!(
+        prompt.contains("where your previous run left it"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Use this exact managed request."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("do not repeat a step whose effect is already there"),
+        "{prompt}"
+    );
+
+    writer
+        .append_act(start(
+            &writer,
+            &root,
+            &seeded,
+            "opr-bounded-next-run",
+            "exe-bounded-next-run",
+        ))
+        .unwrap();
+    let spent = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
+    assert!(spent.restarted.is_none(), "a started continuation is spent");
+
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn native_handoff_derives_the_owner_selected_execution_mode() {
     let (root, seeded) = seed_brain(Some("execution-mode"));
@@ -1641,7 +1754,13 @@ fn later_independent_review_pass_reconciles_a_pending_native_claim() {
 fn resumed_work_is_not_met_by_its_older_pending_claim() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
-    let first = start(&writer, &root, &seeded, "opr-resumed-first", "exe-resumed-first");
+    let first = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-resumed-first",
+        "exe-resumed-first",
+    );
     writer.append_act(first.clone()).unwrap();
     let request = first.caused_by.clone().unwrap();
     writer
@@ -1744,7 +1863,13 @@ fn resumed_work_is_not_met_by_its_older_pending_claim() {
     assert_eq!(count(&writer, "expectation-met", None), 0);
 
     // The second run starts; the owner narrows consent on it, it is halted and ends cancelled.
-    let second = start(&writer, &root, &seeded, "opr-resumed-second", "exe-resumed-second");
+    let second = start(
+        &writer,
+        &root,
+        &seeded,
+        "opr-resumed-second",
+        "exe-resumed-second",
+    );
     writer.append_act(second.clone()).unwrap();
     writer
         .append_act(ActRecord {
@@ -1779,7 +1904,10 @@ fn resumed_work_is_not_met_by_its_older_pending_claim() {
             request: request.clone()
         }
     );
-    assert_eq!(count(&writer, mentis_server::mars::stale::RESTARTED, None), 1);
+    assert_eq!(
+        count(&writer, mentis_server::mars::stale::RESTARTED, None),
+        1
+    );
     assert_eq!(count(&writer, "expectation-met", None), 0);
     drop(writer);
     task.join();
@@ -1825,7 +1953,11 @@ fn pending_claim_matches_python_over_seeded_shapes() {
         ),
         (
             "newer-partial",
-            &[("claim", "met"), ("pending", "claim"), ("claim2", "partial")],
+            &[
+                ("claim", "met"),
+                ("pending", "claim"),
+                ("claim2", "partial"),
+            ],
         ),
         (
             "newer-met-unheld",

@@ -3021,6 +3021,49 @@ def resume_dispatch(cv, parent, resumed_act) -> dict:
                            or "nothing it was waiting on is outstanding"))
 
 
+def _bounded_continuation_without_run(cv, expectation):
+    """Newest bounded continuation still owed for this request, or ``None``.
+
+    The native continuation scheduler records ``work-continued`` before it
+    starts the next run.  The retained Python dispatcher is the parity door:
+    when handed that same request without ``resumed_from``, it must not make
+    the continuation look like unrelated first work.  A start or a refusal
+    before start spends the continuation, exactly as native admission does.
+    """
+    if not expectation:
+        return None
+    try:
+        children = list(cv._c.operational(caused_by=expectation))
+    except Exception:                                     # noqa: BLE001
+        traceback.print_exc()
+        return None
+    continued = [a for a in children if a.get("act") == "work-continued"]
+    if not continued:
+        return None
+    newest = max(continued, key=lambda a: a.get("seq") or 0)
+    seq = newest.get("seq") or 0
+    spent = any(
+        (a.get("seq") or 0) > seq
+        and (a.get("act") == STARTED
+             or (a.get("act") == "delivery-failed"
+                 and (a.get("detail") or {}).get("before_execution_started")))
+        for a in children)
+    return None if spent else newest
+
+
+def _bounded_continuation_notice(act) -> str:
+    detail = act.get("detail") or {}
+    contract = (f", contract {detail['contract']}"
+                if detail.get("contract") else "")
+    return (
+        f"# Continuing recorded work\n\nThis work was continued under its "
+        f"bounded contract ({act.get('id')}{contract}). An earlier run ended "
+        "and this continuation starts in a fresh session: check in the record "
+        "what earlier runs of this work already did (their acts, replies and "
+        "changes) before you repeat any step, and do not repeat a step whose "
+        "effect is already there. End your run with a written report.")
+
+
 def _dispatch(st, *, conversation: str, turn: str, participant: str,
              work: str, runtime: str | None = None, model: str | None = None,
              effort: str | None = None, persona: str | None = None,
@@ -3055,6 +3098,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
     session (`mentis.web.continuity`).
     """
     svc, cv = st.agents, st.cv
+    bounded_continuation = _bounded_continuation_without_run(cv, expectation)
     from mentis.fluid import message_context as MC
     from mentis.conversation.versions import Refused as ContextRefused
     try:
@@ -3866,7 +3910,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # record. Only in the full payload: a resumed session holds both.
         restored = (_continuity.restoration_block(cv, expectation, exclude=started,
                                                   participant=participant)
-                    if resumed_from else "")
+                    if resumed_from or bounded_continuation else "")
         # THE POST THE REQUEST REPLIES TO, read from the record on every run of
         # it -- first, resumed, retried, restarted -- so an approval stays on
         # the exact post and work it answered (`threads`). Context, not a
@@ -3878,8 +3922,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         except Exception:                                 # noqa: BLE001
             traceback.print_exc()
             replying = ""
+        continued_notice = (_bounded_continuation_notice(bounded_continuation)
+                            if bounded_continuation else "")
         payload = SPLIT.join([_task_block(work, done_when, replying)]
                              + ([restored] if restored else [])
+                             + ([continued_notice] if continued_notice else [])
                              + ([notes] if notes else [])
                              + [reply, _closing_block(work, done_when)])
         clock.step("payload_built")
