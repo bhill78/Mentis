@@ -1672,6 +1672,20 @@ def review_signal_of(cv, persona, repository) -> tuple[bool, str | None, str]:
     return True, ran, f"review work ({label}) of {author}, which ran on {ran}{by}"
 
 
+def review_author_of(cv, repository) -> dict | None:
+    """The latest run that authored a declared review's work.
+
+    Runtime and Participant separation must be read from the same lineage row;
+    callers must not infer either from aliases, defaults, or the carrier that
+    coordinated delegated work.
+    """
+    author = (repository["review_of"] if isinstance(repository, dict)
+              and isinstance(repository.get("review_of"), str)
+              and repository["review_of"] else None)
+    runs = _authoring_runs(cv, author) if author else []
+    return max(runs, key=lambda a: a["at"]) if runs else None
+
+
 def _authoring_runs(cv, author) -> list[dict]:
     """The runs that AUTHORED the reviewed work: not only the reviewed
     request's own runs but those of the work it delegated, since a carrier
@@ -3183,6 +3197,12 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # default that is the reviewed work's runtime yields, so no
         # `runtime-bound` act ever says this run was bound to it.
         review, author, review_said = review_signal(cv, expectation, persona)
+        authored = review_author_of(cv, declared(cv, expectation))
+        if (review and authored
+                and authored.get("actor") == participant):
+            raise RuntimeConflict(
+                "independent review requires a Participant other than the "
+                "Participant whose run authored the reviewed work")
         # WHAT THE WORK NEEDS, from its record, so a default that cannot do it
         # does not bind and selection fills only what nobody named.
         routed = routing_now(cv, expectation, persona=persona,
@@ -3195,6 +3215,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                                       holds=lambda: quota_holds(cv),
                                                       tier=tier))
         binding = yield_to_review(binding, yields_to(cv, persona, author))
+        if (review and author
+                and binding.get("runtime") == author):
+            raise RuntimeConflict(
+                f"independent review requires a runtime other than {author!r}, "
+                "the runtime whose run authored the reviewed work")
         # NOTHING STRUCTURED SAID ANYTHING, so the default tier, only now: a
         # Participant's default binds as before, and the request's own record
         # stays as it is, so a later change of default applies to later runs.

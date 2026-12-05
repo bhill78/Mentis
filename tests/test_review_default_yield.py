@@ -3,9 +3,8 @@ a default by everything the child's run will require.
 
 OWNER APPROVAL 2026-10-29 (runtime capacity audit, items 3 and 4):
 
-  * explicitly named runtimes stay fixed; a conflict with review separation is
-    disclosed -- on the run's record (`selection_inputs.disclosed`) and to the
-    delegating carrier (`warnings` in `delegate`'s result);
+  * a review never runs as its authoring Participant or on its author's runtime;
+    an explicit conflict is refused before the child is recorded;
   * a Participant's default runtime gives way when that is needed for
     independent-runtime review: unbound, so selection avoids the author's
     runtime, with the reason said and no `runtime-bound` act to the default;
@@ -74,11 +73,20 @@ def authored(world, runs):
     assert "error" not in asked, asked
     top = asked["expectations"][0]
     assert _started(cv, top)["runtime"] == "codex"
-    return {"cid": cid, "top": top, "grant": runs[-1],
+    return {"cid": cid, "top": top, "grant": runs[-1], "ada": ada,
             "reviewer": cv.define_persona("Reviewer", "Review the work."),
             "builder": cv.define_persona("Builder", "Build the part."),
             "rev": cv.create_participant("@Rev"),
             "owner": world["who"]["@brian"]}
+
+
+def test_a_review_cannot_be_delegated_back_to_its_author(world, authored):
+    """The real delegate door refuses self-review before recording a child."""
+    from mentis.worker import NotPermitted
+    a = authored
+    with pytest.raises(NotPermitted, match="Participant.*authored"):
+        _delegate(world, a["grant"], participant=a["ada"],
+                  work="review the build", persona=a["reviewer"])
 
 
 def test_a_reviewers_default_equal_to_the_authors_runtime_gives_way(
@@ -86,8 +94,9 @@ def test_a_reviewers_default_equal_to_the_authors_runtime_gives_way(
     cv, a = world["cv"], authored
     cv.declare_runtime_default(a["rev"], "codex", by=a["owner"])
     out = _delegate(world, a["grant"], participant=a["rev"],
-                    work="review the build", persona=a["reviewer"],
-                    review_of=a["top"])
+                    work="review the build", persona=a["reviewer"])
+    from mentis.web.dispatch import declared
+    assert declared(cv, out["expectation"])["review_of"] == a["top"]
     # Not recorded on the child as its runtime, and nothing to warn about.
     assert not _constraints(cv, out["expectation"]).get("runtime")
     assert out["dispatch"]["runtime"] is None
@@ -166,24 +175,14 @@ def test_a_default_that_differs_from_the_authors_runtime_is_kept(
     assert not started["detail"]["selection_inputs"].get("disclosed")
 
 
-def test_a_named_runtime_equal_to_the_authors_is_kept_and_disclosed(
+def test_a_named_runtime_equal_to_the_authors_is_refused(
         world, authored):
-    cv, a = world["cv"], authored
-    cv.declare_runtime_default(a["rev"], "claude", by=a["owner"])
-    out = _delegate(world, a["grant"], participant=a["rev"],
-                    work="review the build", persona=a["reviewer"],
-                    review_of=a["top"], runtime="codex")
-    got = _constraints(cv, out["expectation"])
-    assert got["runtime"] == "codex" and got["source"] == "named"
-    [warning] = out["warnings"]
-    assert "codex" in warning and "not independent by runtime" in warning
-
-    _run(world, out)
-    started = _started(cv, out["expectation"])
-    assert started["runtime"] == "codex", "a named runtime was substituted"
-    [disclosed] = started["detail"]["selection_inputs"]["disclosed"]
-    assert "the runtime the reviewed work ran on" in disclosed
-    assert disclosed in started["detail"]["selection_because"]
+    from mentis.worker import NotPermitted
+    a = authored
+    world["cv"].declare_runtime_default(a["rev"], "claude", by=a["owner"])
+    with pytest.raises(NotPermitted, match="author.*runtime|runtime.*author"):
+        _delegate(world, a["grant"], participant=a["rev"],
+                  work="review the build", persona=a["reviewer"], runtime="codex")
 
 
 def test_non_review_work_keeps_its_default(world, authored):
@@ -191,8 +190,7 @@ def test_non_review_work_keeps_its_default(world, authored):
     cv.declare_runtime_default(a["rev"], "codex", by=a["owner"])
     # The same lineage, worn as a Builder: not review, so nothing yields.
     out = _delegate(world, a["grant"], participant=a["rev"],
-                    work="extend the build", persona=a["builder"],
-                    review_of=a["top"])
+                    work="extend the build", persona=a["builder"])
     got = _constraints(cv, out["expectation"])
     assert got["runtime"] == "codex" and got["source"] == "participant-default"
     _run(world, out)

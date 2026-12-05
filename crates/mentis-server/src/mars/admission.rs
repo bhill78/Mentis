@@ -356,8 +356,22 @@ fn read_in(
         review,
         said: review_said,
         avoid_runtime,
+        avoid_participant,
         default_yields: review_default_yields,
     } = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
+    if review && avoid_participant.as_deref() == Some(participant.as_str()) {
+        return Err(refused(
+            "independent review requires a Participant other than the Participant whose run \
+             authored the reviewed work",
+        ));
+    }
+    if review && runtime.as_deref() == avoid_runtime.as_deref() && runtime.is_some() {
+        return Err(refused(format!(
+            "independent review requires a runtime other than {:?}, the runtime whose run \
+             authored the reviewed work",
+            avoid_runtime.as_deref().unwrap_or_default()
+        )));
+    }
     let runtime_default = if runtime.is_none() {
         runtime_default(&mut rec, &participant)?
     } else {
@@ -422,13 +436,16 @@ fn read_in(
         mentis_ops::asked::request_consent(&mut scope, expectation)
             .ok()
             .and_then(|consent| {
-                consent.get("workspaces").and_then(Py::as_list).map(|workspaces| {
-                    workspaces
-                        .iter()
-                        .filter_map(Py::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
+                consent
+                    .get("workspaces")
+                    .and_then(Py::as_list)
+                    .map(|workspaces| {
+                        workspaces
+                            .iter()
+                            .filter_map(Py::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
             })
             .unwrap_or_default()
     };
@@ -687,6 +704,7 @@ pub(crate) struct ReviewSignal {
     review: bool,
     said: String,
     pub(crate) avoid_runtime: Option<String>,
+    pub(crate) avoid_participant: Option<String>,
     default_yields: bool,
 }
 
@@ -720,6 +738,7 @@ pub(crate) fn review_signal(
              so no runtime was avoided"
         ),
         avoid_runtime: None,
+        avoid_participant: None,
         default_yields: persona.is_none() || worn,
     };
     let Some(author) = author else {
@@ -771,6 +790,7 @@ pub(crate) fn review_signal(
         review: true,
         said: format!("review work ({label}) of {author}, which ran on {ran}{by}"),
         avoid_runtime: last.runtime,
+        avoid_participant: last.actor,
         default_yields: persona.is_none() || worn,
     })
 }
@@ -796,7 +816,10 @@ fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, Writ
     Ok(runs)
 }
 
-pub(crate) fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, WriteError> {
+pub(crate) fn persona_name(
+    rec: &mut Rec<'_, '_>,
+    persona: Option<&str>,
+) -> Result<String, WriteError> {
     let Some(persona) = persona else {
         return Ok(String::new());
     };
@@ -1070,12 +1093,7 @@ fn restarted(
         .iter()
         .filter(|act| {
             act.is(crate::supervision::SUPERVISED)
-                && act
-                    .detail_get("action")
-                    .ok()
-                    .flatten()
-                    .and_then(Py::as_str)
-                    == Some("relaunch")
+                && act.detail_get("action").ok().flatten().and_then(Py::as_str) == Some("relaunch")
         })
         .max_by_key(|act| act.seq);
     let act = children
