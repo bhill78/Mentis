@@ -52,6 +52,7 @@ pub mod mode;
 pub mod model;
 pub mod node;
 pub mod node_jobs;
+pub mod node_update;
 pub mod outcome;
 pub mod owed;
 pub mod permissions;
@@ -2621,6 +2622,18 @@ impl Link {
             if method == NODE_METHOD && self.remote() {
                 // The node's hello: what it is, from its own side.
                 state.facts = message.get("params").cloned();
+                // A node of another build that takes updates is offered this release's binaries
+                // for its platform (`node_update.rs`); until it comes back on this build, no work
+                // is placed on it (`build_differs`).
+                let offered = node_update::offer(&self.node, state.facts.as_ref());
+                drop(state);
+                if let Some(offered) = offered {
+                    say(&format!(
+                        "node {}: offered this release's binaries ({})",
+                        self.node, offered["params"]["platform"]
+                    ));
+                    self.send_mars(offered.to_string());
+                }
                 return;
             }
             let owner = session

@@ -707,3 +707,26 @@ async fn a_checkout_first_says_whether_the_commit_is_here() {
         json!(["git", "cat-file", "-e", "551f5be8^{commit}"])
     );
 }
+
+/// A node installing its server's release takes no new job; the ones it holds run to their end
+/// and are counted until they report (`node_update.rs` waits for none).
+#[tokio::test]
+async fn a_draining_node_takes_no_new_job_and_counts_the_held_ones_to_their_end() {
+    let root = Root::new("drain");
+    let placer = Placer::new(config(&root, 2)).with_free(plenty);
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "551f5be8"}});
+    let steps = json!([{"name": "test", "argv": ["cargo", "test"]}]);
+    forwarded(placer.apply(asked(7, "job-a", wants.clone(), steps.clone())).await);
+    assert_eq!(placer.active(), 1);
+    placer.drain();
+    let refusal = refused(placer.apply(asked(8, "job-b", wants, steps)).await);
+    assert_eq!(refusal["error"]["data"]["mentis/job"], "unplaceable", "{refusal}");
+    assert!(
+        refusal["error"]["message"].as_str().unwrap().contains("installing"),
+        "{refusal}"
+    );
+    assert_eq!(placer.active(), 1);
+    let done = json!({"jsonrpc": "2.0", "id": 7, "result": {"state": "succeeded", "steps": []}});
+    placer.answer(format!("{done}\n").into_bytes()).await;
+    assert_eq!(placer.active(), 0);
+}

@@ -54,6 +54,7 @@ const MOST_ANSWER: usize = 16 * 1024;
 
 const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]... [--capability <name>]...\n\
      \x20   [--job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] [--job-disk-floor-gb N] [--job-repo <name>=<source>]... [--job-env <NAME>=<value>]...]\n\
+     \x20   [--binaries-root <dir>]   (take the server's release binaries when they differ; run under `mentis-server node-supervise`)\n\
      mentis-server node join <code> --token-file <file>\n\
      mentis-server node pair (--brain <brain> | --credential <file>) --origin <http://host:port> [--label <words>]\n\
      mentis-server node revoke (--brain <brain> | --credential <file>) <node-id>";
@@ -227,6 +228,9 @@ pub struct NodeConfig {
     /// Bounded build/test jobs this node takes (`--job-root` and the other `--job-` flags;
     /// `node_jobs.rs`); `None`: none.
     pub jobs: Option<super::node_jobs::JobsConfig>,
+    /// Where this node installs its server's release binaries when they differ from its own
+    /// (`--binaries-root`, `node_update.rs`); `None`: it takes no update.
+    pub binaries_root: Option<PathBuf>,
     pub first_redial: Duration,
     pub most_redial: Duration,
     /// Dials made so far (each is also logged).
@@ -244,6 +248,9 @@ pub enum Stopped {
     Asked,
     /// The server refused the token: dialling again would not help.
     Refused(u16, String),
+    /// The node installed the server's release binaries (this commit): its supervisor starts it
+    /// again from them.
+    Updated(String),
 }
 
 enum Dialled {
@@ -374,6 +381,9 @@ fn hello(config: &NodeConfig) -> String {
         // The commit this node was built from: the server places work only on a node of its own
         // release (`build_differs`).
         "commit": super::build_commit(),
+        // Whether it takes the server's release binaries for its platform (`node_update.rs`).
+        "platform": super::node_jobs::platform(),
+        "updates": config.binaries_root.is_some(),
         super::tooling::NODE_DENY_FACT: true,
     }})
     .to_string()
@@ -381,14 +391,14 @@ fn hello(config: &NodeConfig) -> String {
 
 /// One link: `mars stdio` for it, the hello, and bytes both ways until either end goes. Says how it
 /// ended.
-async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> String {
+async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carried {
     let Some((program, args)) = config.mars.split_first() else {
         return "no MARS command".into();
     };
     // An installation without a runtime carries mentis-install's unavailable stand-in: spawning
     // it only logs a misleading "MARS exited, code 127" on every redial. Say the true state.
     if super::unavailable_stand_in(&config.mars) {
-        return super::NO_LOCAL_MARS.to_owned();
+        return super::NO_LOCAL_MARS.into();
     }
     let mut start = tokio::process::Command::new(program);
     start
@@ -404,7 +414,7 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
     }
     let mut child = match start.spawn() {
         Ok(child) => child,
-        Err(e) => return format!("could not start MARS ({program}): {e}"),
+        Err(e) => return format!("could not start MARS ({program}): {e}").into(),
     };
     say(&format!(
         "node: MARS started for the link, pid {:?}",
@@ -426,10 +436,14 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
     // The jobs this link placed here, by request id (`node_jobs.rs`).
     let placer = config.jobs.clone().map(super::node_jobs::Placer::new);
     let placing = placer.clone();
+    let drained = placer.clone();
     // Everything for the server goes through one writer: MARS's lines, and the node's own
     // answers to a job it refused.
     let (to_server, mut for_server) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let refusals = to_server.clone();
+    // The server's offer of its release binaries (`node_update.rs`), never handed to MARS.
+    let (offers, mut offered) = tokio::sync::mpsc::unbounded_channel::<super::node_update::Update>();
+    let taking_updates = config.binaries_root.is_some();
     let up = async move {
         let from_server = std::io::Cursor::new(already).chain(reader);
         let mut lines = tokio::io::BufReader::new(from_server);
@@ -443,6 +457,20 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
             let mut sent = std::mem::take(&mut line);
             if let Some(bridge) = &bridge {
                 sent = bridge.apply(sent);
+            }
+            if let Some(offer) = super::node_update::parse_offer(&sent) {
+                match offer {
+                    Ok(update) if taking_updates => {
+                        let _ = offers.send(update);
+                    }
+                    Ok(update) => say(&format!(
+                        "node: the server offered its release binaries (build {}); not taken: this \
+                         node has no --binaries-root",
+                        &update.commit[..12]
+                    )),
+                    Err(why) => say(&format!("node: the server's update offer is not taken: {why}")),
+                }
+                continue;
             }
             let mut sent = asked.apply(sent).await;
             // A job the server asks for is placed here, or refused here; no other node's MARS
@@ -497,12 +525,60 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
         }
         let _ = writer.shutdown().await;
     };
+    // An offer taken: no new job, the held ones run to their end, then the binaries are
+    // downloaded, checked and made current; a failure leaves this build running (and refused
+    // work) until the next link's offer.
+    let updating = async {
+        while let Some(update) = offered.recv().await {
+            let Some(root) = &config.binaries_root else {
+                continue;
+            };
+            say(&format!(
+                "node: taking the server's release binaries (build {}); no new job from now",
+                &update.commit[..12]
+            ));
+            if let Some(placer) = &drained {
+                placer.drain();
+                while placer.active() > 0 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+            let (server, token) = (config.server.clone(), config.token.clone());
+            let platform = update.platform.clone();
+            let installed = super::node_update::install(root, &update, |name, to| {
+                let (server, token, platform) = (server.clone(), token.clone(), platform.clone());
+                async move {
+                    super::node_update::fetch(&server, &token, &platform, &name, &to).await
+                }
+            })
+            .await;
+            match installed {
+                Ok(folder) => {
+                    say(&format!(
+                        "node: build {} installed in {}; ending so it starts from there",
+                        &update.commit[..12],
+                        folder.display()
+                    ));
+                    return update.commit;
+                }
+                Err(why) => say(&format!(
+                    "node: the server's release binaries were not installed: {why}"
+                )),
+            }
+        }
+        std::future::pending::<String>().await
+    };
     tokio::pin!(writing);
-    tokio::pin!(up, down);
+    tokio::pin!(up, down, updating);
+    let mut updated = None;
     let how = tokio::select! {
         () = &mut up => "the server ended the link",
         () = &mut down => "MARS ended",
         () = &mut writing => "the link could not be written",
+        commit = &mut updating => {
+            updated = Some(commit);
+            "the node installed its server's release"
+        }
     };
     match tokio::time::timeout(Duration::from_secs(MARS_ENDS_S), child.wait()).await {
         Ok(status) => say(&format!("node: MARS exited ({status:?})")),
@@ -513,7 +589,31 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
             let _ = child.kill().await;
         }
     }
-    how.into()
+    Carried {
+        how: how.into(),
+        updated,
+    }
+}
+
+/// How one link ended, and the build it installed if it did.
+struct Carried {
+    how: String,
+    updated: Option<String>,
+}
+
+impl From<&str> for Carried {
+    fn from(how: &str) -> Self {
+        Carried {
+            how: how.into(),
+            updated: None,
+        }
+    }
+}
+
+impl From<String> for Carried {
+    fn from(how: String) -> Self {
+        Carried { how, updated: None }
+    }
 }
 
 /// A job asked of a node that takes none: refused here, never handed to MARS.
@@ -744,11 +844,14 @@ pub async fn serve(config: NodeConfig, mut stop: watch::Receiver<bool>) -> Stopp
                     config.server
                 ));
                 backoff.reset();
-                let how = tokio::select! {
-                    how = carry(stream, already, &config) => how,
+                let ended = tokio::select! {
+                    ended = carry(stream, already, &config) => ended,
                     _ = stop.wait_for(|stop| *stop) => "the node was told to stop".into(),
                 };
-                say(&format!("node: the link ended: {how}"));
+                say(&format!("node: the link ended: {}", ended.how));
+                if let Some(commit) = ended.updated {
+                    return Stopped::Updated(commit);
+                }
             }
             Ok(Dialled::Refused(status @ (401 | 403), why)) => {
                 say(&format!(
@@ -887,7 +990,8 @@ pub fn main(args: &[String]) -> ExitCode {
             | "--job-memory-mb"
             | "--job-disk-floor-gb"
             | "--job-repo"
-            | "--job-env") => match given.next() {
+            | "--job-env"
+            | "--binaries-root") => match given.next() {
                 Some(value) => named.entry(flag).or_default().push(value.clone()),
                 None => return refused(&format!("{flag} needs a value.\n{USAGE}")),
             },
@@ -988,6 +1092,7 @@ pub fn main(args: &[String]) -> ExitCode {
                     Ok(jobs) => jobs,
                     Err(why) => return refused(&why),
                 },
+                binaries_root: one("--binaries-root").map(PathBuf::from),
                 first_redial: FIRST_REDIAL,
                 most_redial: MOST_REDIAL,
                 attempts: Default::default(),
@@ -1000,6 +1105,7 @@ pub fn main(args: &[String]) -> ExitCode {
             match runtime.block_on(serve(config, stopped)) {
                 Stopped::Asked => ExitCode::SUCCESS,
                 Stopped::Refused(..) => ExitCode::from(crate::launch::EXIT_REFUSED as u8),
+                Stopped::Updated(_) => ExitCode::from(super::node_update::EXIT_UPDATED),
             }
         }
         Some(other) => refused(&format!("{other} is not a node command.\n{USAGE}")),
@@ -1132,14 +1238,16 @@ mod tests {
             workspaces: Vec::new(),
             capabilities: Vec::new(),
             jobs: None,
+            binaries_root: None,
             first_redial: FIRST_REDIAL,
             most_redial: MOST_REDIAL,
             attempts: Default::default(),
             dial_timeout: Duration::from_secs(DIAL_S),
             dialled_at: Default::default(),
         };
-        let how = carry(stream, Vec::new(), &config).await;
-        assert_eq!(how, super::super::NO_LOCAL_MARS);
+        let ended = carry(stream, Vec::new(), &config).await;
+        assert_eq!(ended.how, super::super::NO_LOCAL_MARS);
+        assert!(ended.updated.is_none());
     }
 
     #[test]

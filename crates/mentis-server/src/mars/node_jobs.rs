@@ -222,6 +222,8 @@ pub struct Placer {
     taken: Arc<Mutex<HashMap<String, Taken>>>,
     /// Free space on the root's volume (a test may say otherwise).
     free: Arc<FreeSpace>,
+    /// Set while the node installs an update: no new job is taken (`node_update.rs`).
+    draining: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// An error answer to request `id`, with the kind the server reads.
@@ -291,7 +293,22 @@ impl Placer {
             slots: Arc::new(Mutex::new(vec![None; slots])),
             taken: Arc::new(Mutex::new(HashMap::new())),
             free: Arc::new(crate::source_service::free_space),
+            draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// Take no new job from now on (the node is updating); the jobs held run to their end.
+    pub fn drain(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many jobs this link holds now.
+    pub fn active(&self) -> usize {
+        self.taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     #[cfg(test)]
@@ -400,6 +417,11 @@ impl Placer {
             return Placed::Pass(line);
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
+        if self.draining.load(std::sync::atomic::Ordering::SeqCst) {
+            let why = "this node is installing its server's release and takes no new job";
+            crate::front::say(&format!("node: a job was refused here (unplaceable): {why}"));
+            return Placed::Answer(refusal(&id, "unplaceable", why));
+        }
         let this = self.clone();
         let placed = tokio::task::spawn_blocking(move || this.place(message)).await;
         match placed {

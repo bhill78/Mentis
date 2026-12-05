@@ -44,6 +44,22 @@ fn main() -> ExitCode {
         // An execution node's side: pairing, joining, and the node link (`mars/node.rs`).
         return mentis_server::mars::node::main(&args[1..]);
     }
+    if args.first().is_some_and(|first| first == "node-supervise") {
+        // Runs the node from its binaries root's `current`, again after each update it installs.
+        return mentis_server::mars::node_update::supervise(&args[1..]);
+    }
+    if let [flag] = &args[..]
+        && flag == "--build-commit"
+    {
+        // What a node checks a downloaded server binary by (`mars/node_update.rs`).
+        return match mentis_server::mars::build_commit() {
+            Some(commit) => {
+                println!("{commit}");
+                ExitCode::SUCCESS
+            }
+            None => refused("this build does not know its commit"),
+        };
+    }
     if let [flag, brain] = &args[..]
         && flag == "--verify-chains"
     {
