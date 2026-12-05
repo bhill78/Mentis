@@ -131,6 +131,12 @@ const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// while a backend is still starting, and waiting exactly that long lost the whole listing, so the
 /// first dispatch found no runtime at all.
 const OWN_ASK_S: u64 = 15;
+/// A remote offer must allow MARS's legitimate cold first probe to use its own ask bound. Offers
+/// run concurrently, so a silent node spends this once for the set, not once before every peer.
+const REMOTE_OFFER_S: u64 = OWN_ASK_S;
+/// Starting the local MARS may legitimately consume each of initialize, catalogue and capacity's
+/// own bound. It is still bounded independently of every linked node.
+const LOCAL_OFFER_S: u64 = OWN_ASK_S * 3 + 5;
 const NATIVE_EVENT_CHANNEL: usize = 256;
 const NATIVE_EVENT_RETAINED: usize = 128;
 static NEXT_LINK_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1098,6 +1104,16 @@ impl Mars {
         ));
         self.tell_clients(&json!({"jsonrpc": "2.0", "method": NODE_METHOD,
             "params": {"node": node, "state": "linked", "recover": owed}}));
+        // The node-side MARS probes lazily on its first catalogue request. Warm that cache once on
+        // every new link generation so the first real dispatch normally reads the held catalogue.
+        // `ask_link` bounds initialization and this single request; there is no retry or polling.
+        let warming = Arc::clone(self);
+        let warm_link = link.clone();
+        tokio::spawn(async move {
+            let _ = warming
+                .ask_link(&warm_link, "_mars/backends", json!({}))
+                .await;
+        });
         link
     }
 
@@ -1301,6 +1317,25 @@ impl Mars {
         }
     }
 
+    async fn bounded_offer(&self, node: &str) -> NodeOffer {
+        let bound_s = if node == LOCAL { LOCAL_OFFER_S } else { REMOTE_OFFER_S };
+        match tokio::time::timeout(std::time::Duration::from_secs(bound_s), self.offer(node)).await {
+            Ok(offer) => offer,
+            Err(_) => {
+                let error = format!("execution node {node} offer did not answer within {bound_s} s");
+                NodeOffer {
+                    node: node.to_owned(),
+                    generation: self.remote(node).map_or(0, |link| link.generation()),
+                    facts: self.remote(node).and_then(|link| link.facts()),
+                    backends: Vec::new(),
+                    capacity: json!({}),
+                    backends_error: Some(error.clone()),
+                    capacity_error: Some(error),
+                }
+            }
+        }
+    }
+
     /// What the server's own MARS offers: the local node alone.
     pub async fn local_offer(&self) -> NodeOffer {
         self.offer(LOCAL).await
@@ -1341,11 +1376,27 @@ impl Mars {
     pub async fn offers(&self) -> Vec<NodeOffer> {
         let mut nodes = vec![LOCAL.to_owned()];
         nodes.extend(self.linked());
-        let mut offers = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            offers.push(self.offer(&node).await);
-        }
-        offers
+        // Poll every node together. A silent linked node becomes an unavailable offer at its own
+        // bound; it cannot spend that bound once per node before an answering node is considered.
+        let mut pending: Vec<_> = nodes.iter()
+            .map(|node| Some(Box::pin(self.bounded_offer(node))))
+            .collect();
+        let mut answered: Vec<Option<NodeOffer>> = vec![None; pending.len()];
+        std::future::poll_fn(|cx| {
+            let mut waiting = false;
+            for (index, slot) in pending.iter_mut().enumerate() {
+                let Some(future) = slot.as_mut() else { continue };
+                match std::future::Future::poll(future.as_mut(), cx) {
+                    std::task::Poll::Ready(offer) => {
+                        answered[index] = Some(offer);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => waiting = true,
+                }
+            }
+            if waiting { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+        }).await;
+        answered.into_iter().flatten().collect()
     }
 
     /// Validate a runtime after its node has been chosen.
@@ -3037,6 +3088,196 @@ mod tests {
         let offers = asking.await.unwrap();
         assert_eq!(offers[0].backends_error, None);
         assert_eq!(offers[0].place("ready").unwrap().runtime, "ready");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_remote_nodes_do_not_delay_an_answering_local_offer() {
+        async fn answer(
+            link: &Link,
+            sent: &mut mpsc::UnboundedReceiver<String>,
+            method: &str,
+            result: Value,
+        ) {
+            let line = sent.recv().await.unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], method);
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (local, mut local_sent) = Link::wire(LOCAL, None, mars.runs().clone());
+        *mars.link.lock().await = Some(local.clone());
+        let (silent_a, _silent_a_sent) = Link::wire("node-a", None, mars.runs().clone());
+        let (silent_b, _silent_b_sent) = Link::wire("node-b", None, mars.runs().clone());
+        {
+            let mut nodes = mars.nodes.lock().unwrap();
+            nodes.insert("node-a".into(), silent_a);
+            nodes.insert("node-b".into(), silent_b);
+        }
+
+        let began = tokio::time::Instant::now();
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.offers().await })
+        };
+        answer(
+            &local,
+            &mut local_sent,
+            "initialize",
+            json!({"protocolVersion": 1}),
+        )
+        .await;
+        answer(
+            &local,
+            &mut local_sent,
+            "_mars/backends",
+            json!({"backends": [{"id": "local-ready", "available": true}]}),
+        )
+        .await;
+        answer(
+            &local,
+            &mut local_sent,
+            "_mars/capacity",
+            json!({"capacity": {}}),
+        )
+        .await;
+
+        let offers = asking.await.unwrap();
+        assert!(
+            began.elapsed() <= std::time::Duration::from_secs(16),
+            "silent nodes held the usable local offer for {:?}",
+            began.elapsed()
+        );
+        assert_eq!(offers.len(), 3);
+        assert_eq!(offers[0].place("local-ready").unwrap().node, LOCAL);
+        assert!(offers[1].backends_error.is_some());
+        assert!(offers[2].backends_error.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_healthy_remote_first_probe_within_mars_s_ask_bound_is_offered() {
+        async fn answer(
+            link: &Link,
+            sent: &mut mpsc::UnboundedReceiver<String>,
+            method: &str,
+            after: std::time::Duration,
+            result: Value,
+        ) {
+            let line = sent.recv().await.unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], method);
+            tokio::time::sleep(after).await;
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (remote, mut sent) = Link::wire("node-cold", None, mars.runs().clone());
+        mars.nodes
+            .lock()
+            .unwrap()
+            .insert("node-cold".into(), remote.clone());
+
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.bounded_offer("node-cold").await })
+        };
+        answer(
+            &remote,
+            &mut sent,
+            "initialize",
+            std::time::Duration::ZERO,
+            json!({"protocolVersion": 1}),
+        )
+        .await;
+        answer(
+            &remote,
+            &mut sent,
+            "_mars/backends",
+            std::time::Duration::from_secs(7),
+            json!({"backends": [{"id": "cold-ready", "available": true}]}),
+        )
+        .await;
+        if let Ok(Some(line)) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            sent.recv(),
+        )
+        .await
+        {
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], "_mars/capacity");
+            remote.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"capacity": {}}})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let offer = asking.await.unwrap();
+        assert_eq!(offer.backends_error, None);
+        assert_eq!(offer.place("cold-ready").unwrap().node, "node-cold");
+    }
+
+    #[tokio::test]
+    async fn attaching_and_relinking_each_warm_the_remote_catalogue_once() {
+        async fn serve_one_link(
+            mut stream: tokio::io::DuplexStream,
+            warmed: mpsc::UnboundedSender<()>,
+        ) {
+            let (reader, mut writer) = tokio::io::split(&mut stream);
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            for expected in ["initialize", "_mars/backends"] {
+                line.clear();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    reader.read_line(&mut line),
+                )
+                .await
+                .expect("the link warm is bounded")
+                .unwrap();
+                let asked: Value = serde_json::from_str(line.trim()).unwrap();
+                assert_eq!(asked["method"], expected);
+                let result = if expected == "initialize" {
+                    json!({"protocolVersion": 1})
+                } else {
+                    warmed.send(()).unwrap();
+                    json!({"backends": []})
+                };
+                writer
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (warmed, mut warms) = mpsc::unbounded_channel();
+        for _ in 0..2 {
+            let (front, node) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(front);
+            let link = mars.attach("node-warm", None, reader, writer);
+            serve_one_link(node, warmed.clone()).await;
+            tokio::time::timeout(std::time::Duration::from_secs(2), warms.recv())
+                .await
+                .expect("one warm request")
+                .expect("warm sender remains live");
+            link.cut();
+        }
+        assert!(warms.try_recv().is_err(), "one warm per link generation");
     }
 
     #[tokio::test]

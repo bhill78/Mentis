@@ -1267,8 +1267,12 @@ async fn perform(
         triggered_at,
     )
     .await;
-    if let (Err(error), Some(act)) = (&ended, resumed_from) {
-        record_unstarted(&writer, &launch.root, &expectation, act, error).await;
+    if let Err(error) = &ended {
+        if let Some(act) = resumed_from {
+            record_unstarted(&writer, &launch.root, &expectation, act, error).await;
+        } else {
+            record_unstarted_dispatch(&writer, &launch.root, &expectation, error).await;
+        }
     }
     match &ended {
         // Halted for a narrowed consent: its work has not ended, so nothing waiting on it
@@ -1295,6 +1299,32 @@ async fn perform(
         }
     }
     ended.map(|_| ())
+}
+
+/// An accepted fresh hand-off never disappears between its request and `execution-started`.
+/// The writer transaction does nothing when the production path already recorded a start or its
+/// own before-start failure.
+async fn record_unstarted_dispatch(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+    expectation: &str,
+    error: &str,
+) {
+    let (writer, root) = (writer.clone(), root.to_path_buf());
+    let (expectation, error) = (expectation.to_owned(), error.to_owned());
+    let recorded = tokio::task::spawn_blocking(move || {
+        crate::mars::failure::unstarted_dispatch(
+            &writer, &root, &expectation, "dispatch-pre-start", &error,
+            fresh("opr"), epoch(),
+        )
+    }).await;
+    match recorded {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => say(&error),
+        Err(error) => say(&format!(
+            "recording an accepted dispatch's before-start failure panicked: {error}"
+        )),
+    }
 }
 
 /// WHAT A RUN'S END ASKS OF COORDINATION (`dependency::after_end`): a dependency it newly waits
@@ -1564,7 +1594,11 @@ async fn run_once(
         record,
     } = launch;
     let resumed = resumed_from.is_some();
-    let offers = mars.offers().await;
+    // Offer discovery is pre-start work. Mars bounds and asks each node concurrently, so a silent
+    // linked node is unavailable without delaying an answering node or losing the whole catalogue.
+    // The larger whole-catalogue bound is only a backstop beyond the longest per-node bound.
+    const CATALOGUE_BACKSTOP_S: u64 = 55;
+    let offers = bounded_catalogue(mars.offers(), CATALOGUE_BACKSTOP_S).await?;
     let asked = handoff::Asked {
         triggered_at: Some(triggered_at),
         dispatch_began: Some(dispatch_began),
@@ -1736,6 +1770,26 @@ async fn run_once(
         .await?;
     }
     Ok(ran)
+}
+
+async fn bounded_catalogue<F, T>(catalogue: F, bound_s: u64) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::time::timeout(std::time::Duration::from_secs(bound_s), catalogue)
+        .await
+        .map_err(|_| format!("runtime catalogue did not answer within {bound_s} s"))
+}
+
+#[cfg(test)]
+mod dispatch_bound_tests {
+    use super::bounded_catalogue;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_scan_has_a_backstop_beyond_each_node_s_bound() {
+        let result = bounded_catalogue(std::future::pending::<()>(), 55).await;
+        assert_eq!(result.unwrap_err(), "runtime catalogue did not answer within 55 s");
+    }
 }
 
 fn fresh(prefix: &str) -> String {
