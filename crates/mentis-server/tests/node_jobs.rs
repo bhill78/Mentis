@@ -757,7 +757,7 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
 /// Every act of kind `act` in the Brain, oldest first, read through a read-only connection.
 /// B4a (demoE probe P3): a Work whose authority names only `submit_job` holds no `respond`, so
 /// its run can author no promise post to arm from. Without an `arming_post` the job is armed on
-/// the request the run carries, under that request's own post, and its report resumes it. What
+/// the request the run carries, under that request's own post, where its report lands. What
 /// is named is still checked (never another request's post), and the grant and per-step consent
 /// stay as they were.
 #[test]
@@ -827,7 +827,8 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     );
     assert_eq!(helper["status"], 403, "{helper}");
 
-    // The reports land on the request; the last one outstanding resumes it.
+    // The reports land on the carried request (its resumption is the detached report's own,
+    // unchanged: this fixture's run is still live, so none is due here).
     let end = || JobEnd {
         result: "succeeded",
         summary: "The job succeeded on node legion after 3 s.".into(),
@@ -837,9 +838,11 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     let (first, _) = brain.report(&second, end());
     assert_eq!(first["status"], 200, "{first}");
     assert_eq!(first["body"]["expectation"], ids["runs"]["r1"]["exp"]);
-    let (last, resumed) = brain.report(&operation, end());
+    let (last, _) = brain.report(&operation, end());
     assert_eq!(last["status"], 200, "{last}");
-    assert!(resumed, "the last report resumes the request: {last}");
+    assert_eq!(last["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let (again, _) = brain.report(&operation, end());
+    assert_eq!(again["status"], 403, "reported once: {again}");
 }
 
 fn acts(root: &Path, act: &str) -> Vec<Value> {
