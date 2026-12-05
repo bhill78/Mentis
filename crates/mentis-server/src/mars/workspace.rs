@@ -173,7 +173,8 @@ mod tests {
             NodeOffer {
                 node: node.clone(),
                 generation: 7,
-                facts: Some(json!({"flavour": flavour, "workspaces": workspaces})),
+                facts: Some(json!({"flavour": flavour, "workspaces": workspaces,
+                    "commit": super::super::build_commit()})),
                 backends: vec![],
                 capacity: json!({}),
                 backends_error: None,

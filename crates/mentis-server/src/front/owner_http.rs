@@ -660,6 +660,10 @@ pub async fn answer(
                                 },
                             );
                             row["status"] = status.into();
+                            // A node on another release is offered no work: say so beside it.
+                            let facts = shared.mars.remote(node).and_then(|link| link.facts());
+                            row["build_differs"] =
+                                crate::mars::build_differs(node, facts.as_ref()).into();
                         }
                         let bindings = credential.bindings().unwrap_or_default();
                         let mut providers = super::oidc::settings(&shared.owner_providers);

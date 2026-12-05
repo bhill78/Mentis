@@ -364,6 +364,9 @@ fn hello(config: &NodeConfig) -> String {
         "capabilities": config.capabilities,
         "mars": config.mars.first(),
         "build": env!("CARGO_PKG_VERSION"),
+        // The commit this node was built from: the server places work only on a node of its own
+        // release (`build_differs`).
+        "commit": super::build_commit(),
         super::tooling::NODE_DENY_FACT: true,
     }})
     .to_string()
