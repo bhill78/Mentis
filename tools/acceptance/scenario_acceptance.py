@@ -14,13 +14,16 @@ Scenarios (each prints PASS/FAIL with the step that failed; evidence in --out):
   R3  long-running: owner stops a real run mid-work, the Conversation continues on a different runtime
   R5  knowledge: a new Conversation's agent finds a decision recorded in an earlier Conversation
   R6  CLI/UI continuity: the owner asks in Quiet, a hand-started CLI session carries the Work, Quiet shows the result
-(R2 build+review and R4 distributed are separate: see accept6-STATUS.)
+  R2  development: claude fixes a fixture repository and commits, delegates a review to codex, the verdict reaches the owner
+  R7  a returned SVG drawing is served as a sandboxed image and drawn in Quiet
+R4  distributed: claude writes a file on a linked Windows node, codex reads it back there
 
 Exit 0: every scenario that ran passed. 1: a scenario failed. 2: the run itself broke.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -36,7 +39,8 @@ from pathlib import Path
 OWNER = "ent-5936369158a8"   # TEST's owner participant (@brian)
 HUEY = "ent-989d9fd9758e"    # claude by default
 DEWEY = "ent-cc41ec56c16b"   # claude by default; the scenarios name a runtime in the dispatch
-DB = "file:C:/Work/Mentis-env/test/brain/corpus.db?mode=ro"
+ENV = Path(r"C:\Work\Mentis-env\test")  # the environment behind --base: its Brain (read only) and run workspace
+BRIDGE = Path(__file__).resolve().parents[1] / "mcp_bridge.py"
 STAMP = time.strftime("%Y%m%d-%H%M%S")
 
 
@@ -45,10 +49,12 @@ class Fail(Exception):
 
 
 class Test:
-    def __init__(self, base: str, out: Path) -> None:
+    def __init__(self, base: str, out: Path, env: Path = ENV) -> None:
         if ":8760" in base:
             raise SystemExit("refusing DAY-TO-DAY")
-        self.base, self.out = base.rstrip("/"), out
+        self.base, self.out, self.env = base.rstrip("/"), out, env
+        self.made: list[str] = []  # Conversations this run opened: intake may start runs in them too
+        self.asked: list[str] = []  # requests this run dispatched: none is left waiting behind it
         out.mkdir(parents=True, exist_ok=True)
         self.log: list[str] = []
 
@@ -89,7 +95,7 @@ class Test:
 
     # -- the record, read-only ----------------------------------------------
     def acts(self, request: str) -> list[dict]:
-        db = sqlite3.connect(DB, uri=True)
+        db = sqlite3.connect(f"file:{(self.env / 'brain' / 'corpus.db').as_posix()}?mode=ro", uri=True)
         try:
             rows = db.execute(
                 """SELECT seq, id, act, actor, at, detail, because FROM operational
@@ -101,12 +107,22 @@ class Test:
         return [dict(seq=r[0], id=r[1], act=r[2], actor=r[3], at=r[4], detail=json.loads(r[5] or "{}"), because=r[6])
                 for r in rows]
 
+    def no_permission_question(self, request: str, seen: list[dict] | None = None) -> None:
+        """A run that stops to ask the owner's permission fails its scenario at once (and is stopped after it)."""
+        seen = self.acts(request) if seen is None else seen
+        asked = [a for a in seen if a["act"] == "decision-form" and a["detail"].get("permission")]
+        if asked:
+            op = asked[-1]["detail"].get("operation") or {}
+            raise Fail(f"{request}: the run stopped to ask the owner's permission, which no scenario here should "
+                       f"need: {op.get('summary')} ({str(op.get('command'))[:160]})")
+
     def wait_acts(self, request: str, until: set[str], seconds: int) -> list[dict]:
         deadline = time.monotonic() + seconds
         while True:
             seen = self.acts(request)
             if {a["act"] for a in seen} & until:
                 return seen
+            self.no_permission_question(request, seen)
             if time.monotonic() > deadline:
                 raise Fail(f"{request}: none of {sorted(until)} within {seconds}s; saw "
                            f"{[a['act'] for a in seen]}")
@@ -115,6 +131,7 @@ class Test:
     # -- Conversations --------------------------------------------------------
     def conversation(self, scenario: str) -> str:
         made = self.need("POST", "/api/conversations", {"name": f"accept6-{scenario}-{STAMP}", "author": OWNER})
+        self.made.append(made["conversation"])
         return made["conversation"]
 
     def ask(self, conversation: str, participant: str, text: str, runtime: str | None, **spec):
@@ -123,10 +140,69 @@ class Test:
                 "dispatch": [{"participant": participant, "runtime": runtime, "node": None, "model": None,
                               "effort": None, "persona": None, "new_instance": False, "coordinate": False, **spec}]}
         got = self.need("POST", f"/api/conversations/{conversation}/turns", body)
+        self.save(f"ask-{conversation}-{len(self.asked)}.json", got)
         exps = got.get("expectations") or []
         if not exps:
             raise Fail(f"asking {participant} made no expectation: {str(got)[:300]}")
-        return exps[0] if isinstance(exps[0], str) else exps[0]["id"], got
+        request = exps[0] if isinstance(exps[0], str) else exps[0]["id"]
+        self.asked.append(request)
+        return request, got
+
+    def open_decisions(self) -> list[str]:
+        """Decisions asked in this run's Conversations that nobody has answered (a stop does not close one whose run
+        has already ended): they stand in the owner's Needs You until answered."""
+        db = sqlite3.connect(f"file:{(self.env / 'brain' / 'corpus.db').as_posix()}?mode=ro", uri=True)
+        try:
+            out = []
+            for conversation in self.made:
+                for (ref, detail) in db.execute(
+                        "SELECT id, detail FROM operational WHERE act = 'expectation-recorded' AND conversation = ?",
+                        (conversation,)).fetchall():
+                    if json.loads(detail or "{}").get("expects") == "decision" and not db.execute(
+                            "SELECT 1 FROM operational WHERE caused_by = ? AND act IN ('decision-answered', 'expectation-met')",
+                            (ref,)).fetchone():
+                        out.append(f"{ref} in {conversation}")
+            return out
+        finally:
+            db.close()
+
+    def withdraw(self, expectation: str, conversation: str) -> int:
+        """Withdraw a question this run's work left unanswered: the reply answers the Turn that asked it, which the
+        server names when a withdrawal replies to none."""
+        words = "accept6: the scenario ended; withdrawing this question."
+        body = {"author": OWNER, "text": words, "parts": [{"type": "text", "text": words}], "addressed_to": [],
+                "action": "record-only", "dispatch": [], "replies_to": None,
+                "chose": {"expectation": expectation, "withdraw": True},
+                "because": f"withdrawing expectation {expectation}"}
+        path = f"/api/conversations/{conversation}/turns"
+        status, got = self.call("POST", path, {**body, "op": "accept6:" + uuid.uuid4().hex})
+        if status == 422 and isinstance(got, dict) and got.get("asked_in"):
+            status, got = self.call("POST", path, {**body, "replies_to": got["asked_in"],
+                                                  "op": "accept6:" + uuid.uuid4().hex})
+        return status
+
+    def leave_nothing_waiting(self) -> list[str]:
+        """Withdraw what this run's work asked and stop what it asked for and did not see end: an unanswered question
+        blocks deploys and stands in the owner's Needs You."""
+        stopped = []
+        for conversation in self.made:
+            self.conversation_runs(conversation)  # adds what intake or a delegation started there
+        withdrawn = False
+        for decision in self.open_decisions():
+            expectation, conversation = decision.split(" in ")
+            stopped.append(f"withdrew {decision} -> {self.withdraw(expectation, conversation)}")
+            withdrawn = True
+        for request in self.asked:
+            seen = [a["act"] for a in self.acts(request)]
+            ended = {"result-returned", "expectation-met", "execution-failed", "delivery-failed", "execution-stop-asked"}
+            if withdrawn or not ended & set(seen):  # a withdrawal resumes the work that asked
+                status, _ = self.call("POST", f"/api/work/{request}/stop",
+                                      {"why": "accept6: the scenario ended", "because": "accept6 cleanup"})
+                stopped.append(f"{request} -> {status}")
+        stopped += [f"UNANSWERED DECISION, answer it in Quiet: {d}" for d in self.open_decisions()]
+        self.asked.clear()
+        self.made.clear()
+        return stopped
 
     def turns(self, conversation: str) -> list[dict]:
         return self.need("GET", f"/api/conversations/{conversation}")["turns"]
@@ -152,6 +228,27 @@ class Test:
                 if reply["number"] > after:
                     out.extend(p for p in reply["parts"] if p.get("type") != "text")
         return out
+
+    def conversation_runs(self, conversation: str) -> list[dict]:
+        """Every run started for work of this Conversation, delegated ones included, from the record."""
+        db = sqlite3.connect(f"file:{(self.env / 'brain' / 'corpus.db').as_posix()}?mode=ro", uri=True)
+        try:
+            starts = db.execute(
+                """SELECT id, caused_by, at, detail FROM operational WHERE act = 'execution-started'
+                   AND conversation = ? ORDER BY seq""", (conversation,)).fetchall()
+            out = []
+            for start, request, at, detail in starts:
+                ended = db.execute(
+                    """SELECT 1 FROM operational WHERE caused_by IN (?, ?) AND act IN
+                       ('result-returned', 'expectation-met', 'execution-failed', 'delivery-failed')
+                       AND at >= ?""", (start, request, at)).fetchone()
+                out.append(dict(start=start, request=request, started=at,
+                                runtime=json.loads(detail or "{}").get("selected_runtime"), ended=bool(ended)))
+                if request not in self.asked:
+                    self.asked.append(request)
+            return out
+        finally:
+            db.close()
 
     def finish(self, request: str, seconds: int) -> list[dict]:
         """Wait for a run's end; a run that failed to deliver is the scenario's failure, with the record's own cause."""
@@ -347,22 +444,16 @@ def _r1(t: Test, holder: dict) -> str:
     return f"picture read, uncertainty stated, SVG artifact shown in Quiet (run on node {where})"
 
 
-# ---------------------------------------------------------------------------- R6: CLI + UI continuity
-def r6(t: Test) -> str:
-    bridge = Path(r"C:\Work\Mentis-workspace\day-to-day\cliconv\tools\mcp_bridge.py")
-    c = t.conversation("R6")
-    text = ("accept6 R6: owner request from Quiet. Whoever carries this: find the one-line fact below by reading this "
-            "Conversation, and report it: the survey boat is called MARGIN-OTTER-" + STAMP[-4:])
-    t.need("POST", "/fluid/api/posts", {"conversation": c, "author": OWNER, "text": text,
-                                         "parts": [{"type": "text", "text": text}], "action": "record-only",
-                                         "op": "accept6:" + uuid.uuid4().hex})
-    outbox = t.out / "R6-outbox"
-    cmd = [sys.executable, "-I", str(bridge), "--session", "claude", "--server", t.base,
-           "--brain", r"C:\Work\Mentis-env\test\brain", "--outbox", str(outbox), "--participant", "@accept6-cli"]
-    err = open(t.out / "R6-bridge.err", "w")
+# ---------------------------------------------------------------------------- a hand-started CLI session
+@contextlib.contextmanager
+def cli_session(t: Test, label: str):
+    """A hand-started CLI session over the MCP bridge; yields `tool(name, arguments) -> answer`."""
+    cmd = [sys.executable, "-I", str(BRIDGE), "--session", "claude", "--server", t.base,
+           "--brain", str(t.env / "brain"), "--outbox", str(t.out / f"{label}-outbox"), "--participant", "@accept6-cli"]
+    err = open(t.out / f"{label}-bridge.err", "w")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True, encoding="utf-8")
     n = 0
-    log = open(t.out / "R6-transcript.jsonl", "w", encoding="utf-8")
+    log = open(t.out / f"{label}-transcript.jsonl", "w", encoding="utf-8")
 
     def rpc(method, params=None, notify=False):
         nonlocal n
@@ -398,6 +489,26 @@ def r6(t: Test) -> str:
     try:
         rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "accept6", "version": "1"}})
         rpc("notifications/initialized", notify=True)
+        yield tool
+    finally:
+        try:
+            p.stdin.close()
+            p.wait(timeout=30)
+        except Exception:  # noqa: BLE001
+            p.kill()
+        err.close()
+        log.close()
+
+
+# ---------------------------------------------------------------------------- R6: CLI + UI continuity
+def r6(t: Test) -> str:
+    c = t.conversation("R6")
+    text = ("accept6 R6: owner request from Quiet. Whoever carries this: find the one-line fact below by reading this "
+            "Conversation, and report it: the survey boat is called MARGIN-OTTER-" + STAMP[-4:])
+    t.need("POST", "/fluid/api/posts", {"conversation": c, "author": OWNER, "text": text,
+                                         "parts": [{"type": "text", "text": text}], "action": "record-only",
+                                         "op": "accept6:" + uuid.uuid4().hex})
+    with cli_session(t, "R6") as tool:
         req = tool("record_request", {"conversation": c, "text": "Carry the owner's request in this Conversation: report the survey boat's name."})
         expectation = req.get("expectation")
         if not expectation:
@@ -406,14 +517,8 @@ def r6(t: Test) -> str:
         saw_boat = "MARGIN-OTTER-" + STAMP[-4:] in json.dumps(brief) or "MARGIN-OTTER" in json.dumps(
             tool("history", {"conversation": c}))
         outcome = tool("record_outcome", {"expectation": expectation, "result": "done",
-                                         "outcome": "The survey boat is called MARGIN-OTTER-" + STAMP[-4:] + "."})
+                                          "outcome": "The survey boat is called MARGIN-OTTER-" + STAMP[-4:] + "."})
         t.save("R6-calls.json", {"request": req, "outcome": outcome, "saw_boat": saw_boat})
-    finally:
-        try:
-            p.stdin.close()
-            p.wait(timeout=30)
-        except Exception:  # noqa: BLE001
-            p.kill()
     shown = t.said_since(c, 0)
     if "The survey boat is called MARGIN-OTTER-" + STAMP[-4:] not in shown:
         raise Fail(f"the CLI session's outcome is not in the Conversation the owner reads: {shown[:300]!r}; outcome call: {str(outcome)[:200]}")
@@ -433,7 +538,204 @@ def r6(t: Test) -> str:
     return f"CLI session carried the Work in {c}; Quiet shows its answer"
 
 
-SCENARIOS = {"R1": r1, "R3": r3, "R5": r5, "R6": r6}
+# ---------------------------------------------------------------------------- R2: build + review across runtimes
+CALC = """def median(values):
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2]
+"""
+CHECK = """import pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from calc import median
+assert median([3, 1, 2]) == 2
+assert median([4, 1, 3, 2]) == 2.5
+print("OK")
+"""
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=accept6", "-c", "user.email=accept6@invalid", *args],
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise Fail(f"git {' '.join(args)}: {done.stderr[:200]}")
+    return done.stdout.strip()
+
+
+def r2(t: Test) -> str:
+    repo = t.env / "workspace" / f"accept6-R2-{STAMP}"
+    repo.mkdir(parents=True)
+    (repo / "calc.py").write_text(CALC, encoding="utf-8")
+    (repo / "check.py").write_text(CHECK, encoding="utf-8")
+    git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fixture: median is wrong for an even count")
+    base = git(repo, "rev-parse", "HEAD")
+    c = t.conversation("R2")
+    task = (f"There is a small git repository at {repo}. `python check.py` fails there. (1) Fix the bug in calc.py "
+            "(do not edit check.py), run the check, and commit the fix in that repository with a plain one-line "
+            "message (`git commit -am \"fix median\"`; no heredoc or command substitution). (2) Then ask @Dewey to review "
+            "your commit: use your Mentis tool `delegate` to @Dewey with runtime codex, naming the repository path and "
+            "the commit hash, asking for a read-only review that ends with a line `VERDICT: ACCEPT <hash>` or "
+            "`VERDICT: CHANGES <hash>`. (3) When the review is back, tell me the commit hash and @Dewey's verdict line. "
+            "Do not write outside that repository.")
+    before = last_turn_number(t, c)
+    request, _ = t.ask(c, HUEY, task, "claude",
+                       consent={"mode": "task", "workspaces": [str(repo)]})
+    deadline = time.monotonic() + 900
+    while True:
+        said = t.said_since(c, before)
+        runs = t.conversation_runs(c)
+        for run in runs:  # fails at once on a permission question
+            t.no_permission_question(run["request"])
+        reviewed = [r for r in runs if r["runtime"] == "codex"]
+        verdict = re.search(r"VERDICT: (ACCEPT|CHANGES)[^\n]*?([0-9a-f]{7,40})", said)
+        head = git(repo, "rev-parse", "HEAD")
+        reported = verdict and head != base and any(
+            r["runtime"] == "claude" and r["ended"] and r["started"] >= max(x["started"] for x in reviewed or runs) for r in runs)
+        if verdict and head != base and reviewed and (reported or all(r["ended"] for r in runs)):
+            break
+        if runs and all(r["ended"] for r in runs):
+            time.sleep(45)  # a delegated result releases its asker; give that continuation time to start
+            if all(r["ended"] for r in t.conversation_runs(c)) and len(t.conversation_runs(c)) == len(runs):
+                break
+        if time.monotonic() > deadline:
+            break
+        time.sleep(10)
+    said = t.said_since(c, before)
+    runs = t.conversation_runs(c)
+    t.save("R2-reply.txt", said)
+    t.save("R2-runs.json", runs)
+    t.save("R2-acts.json", t.acts(request))
+    head = git(repo, "rev-parse", "HEAD")
+    t.save("R2-git.txt", git(repo, "log", "--stat", "--format=%h %an %s") + "\n" + git(repo, "status", "--short"))
+    if head == base:
+        raise Fail(f"the builder committed no fix (runs {runs}): {said[-400:]!r}")
+    checked = subprocess.run([sys.executable, "check.py"], cwd=repo, capture_output=True, text=True, timeout=60)
+    if checked.returncode or git(repo, "diff", base, "HEAD", "--", "check.py"):
+        raise Fail(f"the committed fix does not pass the unchanged check: {checked.stderr[-300:]}")
+    if not any(r["runtime"] == "codex" for r in runs):
+        raise Fail(f"no review ran on a different runtime (codex); runs: {runs}; said: {said[-400:]!r}")
+    verdict = re.search(r"VERDICT: (ACCEPT|CHANGES)[^\n]*", said)
+    if not verdict:
+        raise Fail(f"no reviewer verdict reached the Conversation the owner reads: {said[-500:]!r}")
+    if head[:7] not in said:
+        raise Fail(f"the verdict does not name the commit {head[:7]}: {said[-400:]!r}")
+    final = [r for r in runs if r["runtime"] == "claude"]
+    if len(runs) < 2 or not all(r["ended"] for r in runs):
+        raise Fail(f"runs are still open after the scenario's bound: {runs}")
+    return (f"claude committed {head[:7]} (check passes), codex reviewed, '{verdict.group(0)[:60]}' is in the "
+            f"Conversation; runs: {len(final)} claude, {len(runs) - len(final)} other")
+
+
+# ---------------------------------------------------------------------------- R7: a returned SVG drawing in Quiet
+DRAWING = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 160" width="320" height="160">'
+           '<rect width="320" height="160" fill="#1d4ed8"/><circle cx="80" cy="80" r="50" fill="#facc15"/>'
+           '<text x="150" y="85" fill="#fff" font-size="18">accept6 route</text></svg>')
+
+
+def r7(t: Test) -> str:
+    from playwright.sync_api import sync_playwright, expect
+    c = t.conversation("R7")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1500, "height": 950})
+        page.set_default_timeout(30000)
+        page.goto(f"{t.base}/?c={c}")
+        expect(page.get_by_role("toolbar", name="Mentis")).to_be_visible()
+        page.wait_for_timeout(2000)
+        page.get_by_role("textbox", name="write a post").click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="attach").click()
+        with page.expect_response(lambda r: r.request.method == "POST" and "/api/artifacts" in r.url) as held:
+            chooser.value.set_files(files=[{"name": "route.svg", "mimeType": "image/svg+xml", "buffer": DRAWING.encode()}])
+        if held.value.status >= 300:
+            raise Fail(f"Quiet refused the drawing: {held.value.status}")
+        expect(page.get_by_role("group", name="1 attached")).to_be_visible()
+        page.get_by_role("textbox", name="write a post").click()
+        page.keyboard.type("accept6 R7: the survey route drawing")
+        with page.expect_response(lambda r: r.request.method == "POST" and "/posts" in r.url):
+            page.keyboard.press("Enter")
+        page.wait_for_timeout(3000)
+        parts = [p for x in t.turns(c) for p in x["parts"] if p.get("type") != "text"]
+        t.save("R7-parts.json", parts)
+        found = re.search(r"adm-[0-9a-f]{12}", json.dumps(parts))
+        if not found:
+            raise Fail(f"the posted drawing has no artifact reference: {parts}")
+        ref = found.group(0)
+        # a CLI session answers with the drawing referenced in its words, as the agents did on 12-04
+        with cli_session(t, "R7") as tool:
+            req = tool("record_request", {"conversation": c, "text": "Show the owner the survey route drawing."})
+            if not req.get("expectation"):
+                raise Fail(f"the CLI session could not record the request: {str(req)[:300]}")
+            tool("record_outcome", {"expectation": req["expectation"], "result": "done",
+                                    "outcome": f"Here is the route drawing.\n\n![The survey route]({ref})"})
+        with urllib.request.urlopen(f"{t.base}/api/artifacts/{ref}", timeout=60) as r:
+            headers = {k.lower(): v for k, v in r.headers.items()}
+        t.save("R7-headers.json", headers)
+        if not headers.get("content-type", "").startswith("image/svg+xml"):
+            raise Fail(f"the drawing is served as {headers.get('content-type')}")
+        if "sandbox" not in headers.get("content-security-policy", "") or headers.get("x-content-type-options") != "nosniff":
+            raise Fail(f"the drawing is served without its protections: {headers}")
+        page.goto(f"{t.base}/?c={c}")
+        expect(page.get_by_role("toolbar", name="Mentis")).to_be_visible()
+        page.wait_for_timeout(4000)
+        for fold in page.locator(".q2-fold-toggle").filter(visible=True).all()[:4]:
+            fold.click()
+        page.wait_for_timeout(3000)
+        drawn = page.eval_on_selector_all(
+            "img", "(els, ref) => els.filter(e => (e.getAttribute('src') || '').includes(ref)).map(e => "
+                   "({alt: e.alt, width: e.naturalWidth, shown: e.getBoundingClientRect().width}))", ref)
+        # Quiet may draw a reference from a blob it fetched: count the reply's own picture by its alternative text too
+        by_alt = page.eval_on_selector_all(
+            "img", "els => els.filter(e => e.alt.includes('survey route')).map(e => ({alt: e.alt, width: e.naturalWidth, shown: e.getBoundingClientRect().width}))")
+        page.screenshot(path=str(t.out / "R7-quiet.png"), full_page=True)
+        t.save("R7-images.json", {"by_ref": drawn, "by_alt": by_alt})
+        browser.close()
+    if not any(i["width"] > 0 and i["shown"] > 0 for i in drawn + by_alt):
+        raise Fail(f"Quiet does not draw the SVG (images for {ref}: {drawn + by_alt}); see R7-quiet.png")
+    return f"drawing {ref} served as a sandboxed image and drawn in Quiet"
+
+
+# ---------------------------------------------------------------------------- R4: work on a linked machine
+def r4(t: Test) -> str:
+    nodes = [n for n in t.need("GET", "/api/owner/security")["nodes"]
+             if n.get("status") == "linked" and "Windows" in n.get("label", "")]
+    if not nodes:
+        raise Fail("no linked Windows execution node on this server")
+    node = nodes[0]["node"]
+    code = "AMBER-SKUA-" + uuid.uuid4().hex[:4].upper()
+    name = f"accept6-R4-{STAMP}.txt"
+    c = t.conversation("R4")
+    note = f"accept6 R4: the mooring code for this survey is {code}."
+    t.need("POST", "/fluid/api/posts", {"conversation": c, "author": OWNER, "text": note,
+                                        "parts": [{"type": "text", "text": note}], "action": "record-only",
+                                        "op": "accept6:" + uuid.uuid4().hex})
+    consent = {"mode": "task", "workspaces": []}  # a node run works in the node's own declared workspace
+    before = last_turn_number(t, c)
+    first, _ = t.ask(c, HUEY, f"Read this Conversation for the mooring code. Write a file named {name} in your working "
+                     "directory containing only that code (use your file writing tool, not a shell command). Reply with "
+                     "the file's full path.", "claude", node=node, consent=consent)
+    seen = t.finish(first, 420)
+    t.save("R4-acts-1.json", seen)
+    wrote = t.said_since(c, before)
+    t.save("R4-reply1.txt", wrote)
+    mid = last_turn_number(t, c)
+    second, _ = t.ask(c, DEWEY, f"Read the file {name} in your working directory and reply with its exact content and "
+                      "the directory you read it from. Do not modify anything.", "codex", node=node, consent=consent)
+    seen2 = t.finish(second, 420)
+    t.save("R4-acts-2.json", seen2)
+    read = t.said_since(c, mid)
+    t.save("R4-reply2.txt", read)
+    where = (t.where_run(seen), t.where_run(seen2))
+    if where != (f"claude@{node}", f"codex@{node}"):
+        raise Fail(f"the runs were not placed where asked ({node}): {where}")
+    if code not in read:
+        raise Fail(f"the second runtime on the node does not read the code the first wrote there: {read[:400]!r}")
+    if (t.env / "workspace" / name).exists():
+        raise Fail(f"{name} was written on this machine, not on the node")
+    return f"claude wrote {name} on {node}, codex read {code} back there"
+
+
+SCENARIOS = {"R1": r1, "R2": r2, "R3": r3, "R4": r4, "R5": r5, "R6": r6, "R7": r7}
 
 
 def main() -> int:
@@ -441,9 +743,10 @@ def main() -> int:
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default=str(Path("accept6-evidence") / f"run-{STAMP}"))
     ap.add_argument("--base", default="http://127.0.0.1:8780")
+    ap.add_argument("--env", default=str(ENV), help="the directory of the environment --base serves (brain, workspace)")
     a = ap.parse_args()
     wanted = [s for s in (a.only.split(",") if a.only else SCENARIOS) if s]
-    t = Test(a.base, Path(a.out))
+    t = Test(a.base, Path(a.out), Path(a.env))
     release = t.need("GET", "/api/server")["code"]["commit"]
     rows, bad = [], False
     for name in wanted:
@@ -457,6 +760,12 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             rows.append((name, "ERROR", f"{type(e).__name__}: {e}", time.monotonic() - began))
             bad = True
+        try:
+            left = t.leave_nothing_waiting()
+            if left:
+                print(f"{name} stopped what was still open: {left}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"{name} Error: could not check for open requests: {e}", flush=True)
         print(f"{rows[-1][0]} {rows[-1][1]} ({rows[-1][3]:.0f}s) {rows[-1][2]}", flush=True)
     report = [f"# scenario acceptance on TEST {a.base} at {release[:12]} ({STAMP})", "",
               "| scenario | result | seconds | note |", "|---|---|---|---|"]
