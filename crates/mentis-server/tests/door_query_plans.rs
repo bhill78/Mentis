@@ -33,13 +33,15 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         // `_answered_asks` is Python's `asks_about`: every expectation whose JSON `material`
         // array names the entry is considered, then already-met ones are excluded. The act index
-        // bounds this to expectations, but no normalized material index exists. Removal: normalize
-        // and index expectation material, then point-read the matching expectation ids.
+        // bounds this to expectations, and each already-met check is a caused-by point read. No
+        // normalized material index exists. Removal: normalize and index expectation material,
+        // then point-read the matching expectation ids.
         concat!(
             "SELECT e.id, e.actor, e.conversation, e.turn, json_extract(e.about, '$[0]') ",
             "FROM operational e WHERE e.act = 'expectation-recorded' AND EXISTS ",
             "(SELECT 1 FROM json_each(e.detail, '$.material') WHERE value = ?1) AND NOT EXISTS ",
-            "(SELECT 1 FROM operational m WHERE m.caused_by = e.id AND m.act = 'expectation-met') ",
+            "(SELECT 1 FROM operational m INDEXED BY idx_operational_caused_by ",
+            "WHERE m.caused_by = e.id AND m.act = 'expectation-met') ",
             "ORDER BY e.seq"
         ),
         "entry governance, open expectations naming material",
@@ -417,7 +419,10 @@ fn turn_views_on(reader: &dyn RecordReader, window: &Window) {
                     let text = read.rows[0].0.dumps();
                     let json: Value = serde_json::from_str(&text).unwrap();
                     Some((
-                        json["inspector"]["conversation"].as_str().unwrap().to_owned(),
+                        json["inspector"]["conversation"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
                         json["inspector"]["root"].as_str().unwrap().to_owned(),
                     ))
                 }
@@ -481,9 +486,9 @@ fn whole_on(reader: &dyn RecordReader, window: &Window, conversation: &str) {
                     before: None,
                     after: None,
                     around: None,
-                    overlay: mentis_ops::overlay::Overlay::default().tolerant(
-                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    ),
+                    overlay: mentis_ops::overlay::Overlay::default().tolerant(std::sync::Arc::new(
+                        std::sync::atomic::AtomicBool::new(false),
+                    )),
                 },
                 cursor: None,
                 limit: None,
@@ -504,7 +509,9 @@ fn whole_on(reader: &dyn RecordReader, window: &Window, conversation: &str) {
         assert!(
             !matches!(
                 got,
-                Err(mentis_ops::OpError::Record(mentis_record::RecordError::ScopeExpired))
+                Err(mentis_ops::OpError::Record(
+                    mentis_record::RecordError::ScopeExpired
+                ))
             ),
             "the whole read of {conversation} (batch={batch}) ran out of time: {said}"
         );
@@ -637,7 +644,8 @@ fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
     items.set_deployed((None, Some("an installed build, not a checkout".into())));
     kept.set_projector(items);
     let started = std::time::Instant::now();
-    kept.refresh(reader).expect("the kept current work builds on the Brain copy");
+    kept.refresh(reader)
+        .expect("the kept current work builds on the Brain copy");
     let built = started.elapsed();
     let (items, by_python) = kept.with(|m| {
         let m = m.unwrap();
@@ -681,11 +689,22 @@ fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
                 e.1 |= m.items.get(&t.id).is_none_or(|p| p.item.is_err());
             }
         }
-        by.into_iter().filter(|(_, (_, odd))| !odd).max_by_key(|(_, (n, _))| *n).map(|(c, _)| c)
+        by.into_iter()
+            .filter(|(_, (_, odd))| !odd)
+            .max_by_key(|(_, (n, _))| *n)
+            .map(|(c, _)| c)
     });
-    let scoped = busiest.map(|c| format!("conversation={c}")).unwrap_or_default();
+    let scoped = busiest
+        .map(|c| format!("conversation={c}"))
+        .unwrap_or_default();
     let scoped_ledger = format!("{scoped}&active_since=2026-11-01T00:00:00Z");
-    for query in ["", "limit=5", "active_since=2026-11-20T00:00:00Z", &scoped, &scoped_ledger] {
+    for query in [
+        "",
+        "limit=5",
+        "active_since=2026-11-20T00:00:00Z",
+        &scoped,
+        &scoped_ledger,
+    ] {
         let got = mentis_server::handlers::work::work_json(reader, &kept, root, query);
         println!(
             "/api/work?{query}: {}",
@@ -697,7 +716,12 @@ fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
     }
     // the owner's drawer (`GET /api/work/<id>`), for the newest trunks and a spread of older ones
     let ids: Vec<String> = kept.with(|m| m.unwrap().trunks.ids());
-    let picked: Vec<&String> = ids.iter().rev().take(6).chain(ids.iter().step_by(ids.len().max(8) / 8)).collect();
+    let picked: Vec<&String> = ids
+        .iter()
+        .rev()
+        .take(6)
+        .chain(ids.iter().step_by(ids.len().max(8) / 8))
+        .collect();
     let (mut answered, mut forwarded, mut bytes) = (0, 0, 0);
     let started = std::time::Instant::now();
     for id in &picked {
@@ -777,7 +801,9 @@ fn walks_history(sql: &str, line: &str) -> bool {
         })
     };
     if line.contains("idx_operational_act (act=?)")
-        && ["turn", "caused_by", "execution", "conversation"].into_iter().any(named)
+        && ["turn", "caused_by", "execution", "conversation"]
+            .into_iter()
+            .any(named)
     {
         return true;
     }
@@ -1086,15 +1112,12 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // The activity/Needs You reads added for the Python-free owner surface: exact requested
     // references through `ref_index`, and a run's acts through execution/caused-by indexes.
-    for sql in mentis_server::INSPECT_STATEMENTS
-        .iter()
-        .chain(&[
-            mentis_ops::working::ACT_BY_ID,
-            mentis_ops::working::ACTS_BY_EXECUTION,
-            mentis_ops::working::ENDS_CAUSED_BY,
-            mentis_ops::working_views::RUN_ACTS_SINCE,
-        ])
-    {
+    for sql in mentis_server::INSPECT_STATEMENTS.iter().chain(&[
+        mentis_ops::working::ACT_BY_ID,
+        mentis_ops::working::ACTS_BY_EXECUTION,
+        mentis_ops::working::ENDS_CAUSED_BY,
+        mentis_ops::working_views::RUN_ACTS_SINCE,
+    ]) {
         statements.entry((*sql).to_owned()).or_default();
     }
     // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
@@ -1403,6 +1426,17 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                 lines.join("\n    ")
             );
             fts_plans += 1;
+        }
+        if sql.contains("FROM operational e WHERE e.act = 'expectation-recorded'")
+            && sql.contains("json_each(e.detail, '$.material')")
+        {
+            assert!(
+                lines.iter().any(|line| {
+                    line.contains("idx_operational_caused_by") && line.contains("caused_by=?)")
+                }),
+                "an answered adoption request must not search every expectation-met act:\n{sql}\n    {}",
+                lines.join("\n    ")
+            );
         }
     }
     println!("ops answered/forwarded: {answered:?}");

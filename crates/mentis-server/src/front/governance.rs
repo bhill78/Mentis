@@ -12,12 +12,10 @@ use super::Shared;
 use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
-use super::post::{
-    Ended, another_brain, brain_changed, response, unsupported_type, write_refused,
-};
+use super::post::{Ended, another_brain, brain_changed, response, unsupported_type, write_refused};
 use crate::entry_governance_writes;
-use crate::governance_writes::{self, Decision};
 use crate::entry_writes;
+use crate::governance_writes::{self, Decision};
 use crate::summary_writes;
 
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into this door.
@@ -30,6 +28,18 @@ enum Write {
     Governance(governance_writes::Asked),
     EntryGovernance(entry_governance_writes::Asked),
     Summary(summary_writes::Asked),
+}
+
+/// Owner decisions which the compatibility route can attempt natively without opting every
+/// governance write into Rust. Unsupported shapes still return `NotOwned` to the attached Python.
+fn native_entry_decision(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/entries/") else {
+        return false;
+    };
+    let Some((entry, act)) = rest.split_once('/') else {
+        return false;
+    };
+    !entry.is_empty() && matches!(act, "adopt" | "decline")
 }
 
 /// `core`: no Python answers what this doesn't own.
@@ -49,7 +59,10 @@ pub async fn post(
 ) -> Ended {
     // Python reads the path without its query.
     let path = target.split(['?', '#']).next().unwrap_or(target);
-    if !(core || shared.writes(FAMILY) || shared.writes(ENTRY_FAMILY))
+    if !(core
+        || shared.writes(FAMILY)
+        || shared.writes(ENTRY_FAMILY)
+        || native_entry_decision(path))
         || head.get("Expect").is_some()
         || head.has_value("Transfer-Encoding")
         || !head.has_value("Content-Length")
@@ -102,18 +115,23 @@ pub async fn post(
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |elapsed| elapsed.as_secs_f64());
         let ran = tokio::task::spawn_blocking(move || match asked {
-            Write::Entry(asked) => entry_writes::run(
-                &writer, asked, root, window, now, Box::new(door::new_id),
-            ).map(|decision| (decision, true)),
-            Write::Governance(asked) => governance_writes::run(
-                &writer, asked, root, now, Box::new(door::new_id),
-            ).map(|decision| (decision, false)),
-            Write::EntryGovernance(asked) => entry_governance_writes::run(
-                &writer, asked, root, now, Box::new(door::new_id),
-            ).map(|decision| (decision, true)),
+            Write::Entry(asked) => {
+                entry_writes::run(&writer, asked, root, window, now, Box::new(door::new_id))
+                    .map(|decision| (decision, true))
+            }
+            Write::Governance(asked) => {
+                governance_writes::run(&writer, asked, root, now, Box::new(door::new_id))
+                    .map(|decision| (decision, false))
+            }
+            Write::EntryGovernance(asked) => {
+                entry_governance_writes::run(&writer, asked, root, now, Box::new(door::new_id))
+                    .map(|decision| (decision, true))
+            }
             Write::Summary(asked) => {
                 summary_writes::run(&writer, asked, root, now).map(|ended| match ended {
-                    summary_writes::Decision::Answered(answer) => (Decision::Answered(answer), false),
+                    summary_writes::Decision::Answered(answer) => {
+                        (Decision::Answered(answer), false)
+                    }
                     summary_writes::Decision::Forward(why) => (Decision::Forward(why), false),
                 })
             }
@@ -122,8 +140,9 @@ pub async fn post(
         match ran {
             Ok(Ok((Decision::Answered(answer), _))) => response(200, &answer, client_closes),
             // Python's generic entry route returns diagnostics normally (HTTP 200).
-            Ok(Ok((Decision::Refused(refused), entry))) =>
-                response(if entry { 200 } else { 400 }, &refused, client_closes),
+            Ok(Ok((Decision::Refused(refused), entry))) => {
+                response(if entry { 200 } else { 400 }, &refused, client_closes)
+            }
             Ok(Ok((Decision::Forward(_), _))) => return Ended::NotOwned,
             Ok(Err(error)) => write_refused(error, client_closes),
             Err(_) => return Ended::NotOwned,
