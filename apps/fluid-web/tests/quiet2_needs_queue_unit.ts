@@ -7,11 +7,12 @@
  *   - counts say decisions, not forms;
  *   - the copied text carries the question, options with consequences, the
  *     recommendation and why, scope, steps, evidence and where it was asked;
- *   - only what can be approved as it stands is offered for approval. */
+ *   - only what can be approved as it stands is offered for approval;
+ *   - progress read back is sent again without the server's `at` (TEST 12-04: it was refused). */
 import assert from 'node:assert/strict'
 import type { Ask, Group } from '../src/experimental/decisions'
 import type { NeedsItem } from '../src/needsItems'
-import { approvable, countWords, decisionsOf, firstSentence, grouped, queueText, staleOf, summaryOf } from '../src/quiet2/needs/queue'
+import { approvable, countWords, decisionsOf, firstSentence, grouped, queueText, sendable, staleOf, summaryOf } from '../src/quiet2/needs/queue'
 
 let checks = 0
 const ok = (what: string, fn: () => void) => {
@@ -111,5 +112,10 @@ ok('an adoption request is a decision: Adopt or Decline, its presentation, appro
   assert.equal(bare.summary, 'Adopt: TEST is a persistent integration environment.')
   assert.equal(bare.group, 'Governance to adopt')
   assert.equal(bare.recommended, null)
+})
+ok('progress is sent without the at it was read with', () => {
+  assert.deepEqual(sendable({ text: 'a draft', deferred: true, at: 1796444000.5 }), { text: 'a draft', deferred: true })
+  assert.deepEqual(sendable({ selected: true }), { selected: true })
+  assert.equal(sendable(null), null)
 })
 console.log(`quiet2 needs queue: ${checks} checks`)

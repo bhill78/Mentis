@@ -101,6 +101,13 @@ fn entry(id: &str, v: &Json, at: f64) -> Result<Json, Refused> {
                 Json::Bool(false) => {}
                 _ => return refused(format!("decisions.{id}.{k}: true or false")),
             },
+            // When it was last changed is this server's to say: an entry read back and sent again carries the
+            // `at` it was read with, which is set aside (and replaced below), never kept as sent.
+            "at" => {
+                if !x.is_number() {
+                    return refused(format!("decisions.{id}.at: a number, or leave it out"));
+                }
+            }
             _ => return refused(format!("decisions.{id}.{k}: unknown")),
         }
     }
