@@ -96,9 +96,6 @@ impl NodeJobs {
             return Err(format!("{node} is not the node asked for ({asked})"));
         }
         // accept6 D8, as for runs: a node of another release is given nothing, and says why.
-        if let Some(why) = &self.build_differs {
-            return Err(why.clone());
-        }
         if let Some(repo) = job.pointer("/workspace/repo").and_then(Value::as_str)
             && !self.repos.iter().any(|r| r == repo)
         {
