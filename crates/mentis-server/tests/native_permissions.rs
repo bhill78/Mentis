@@ -3564,6 +3564,79 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("powershell", r#"Start-Sleep 300; Get-Content README.md"#),
         ("powershell", r#"Start-Sleep -Seconds 5"#),
     ]);
+    // rev2 run 61 (F1, F2): `cmd & > f` is a background job (only adjacent `&>` redirects), an
+    // option before the release tool's subcommand, the tool as a module or by its path; and (F3
+    // and its class) a program behind a runner that runs any command, with `install` granted.
+    // Reserved in both readers with every category granted (categories may differ).
+    let reserved_rev2 = owned(&[
+        ("bash", r#"cargo run & > out.log"#),
+        ("bash", r#"npm start & > out.log"#),
+        ("bash", r#"cargo run & >> out.log"#),
+        ("bash", r#"cargo run & >out.log; cat README.md"#),
+        ("bash", r#"git push origin feature/x & > out.log"#),
+        ("powershell", r#"sleep 100 & > out.log"#),
+        ("bash", r#"python tools/env/mentis_env.py --config status deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py --config verify production R"#),
+        ("bash", r#"python tools/env/mentis_env.py --config releases rollback test"#),
+        ("bash", r#"python tools/env/mentis_env.py --conf build deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py --config=x.json deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py -- deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy R test -- -h"#),
+        ("bash", r#"python tools/env/mentis_env.py -v deploy R test"#),
+        ("bash", r#"python -m tools.env.mentis_env deploy R test"#),
+        ("powershell", r#"python tools/env/mentis_env.py --config status deploy R test"#),
+        ("powershell", r#".\tools\env\mentis_env.py deploy R test"#),
+        ("bash", r#"uv run schtasks /create /tn x /tr y /sc once /st 23:59"#),
+        ("bash", r#"uv run nohup sleep 100"#),
+        ("bash", r#"uv run sc create x binPath= y"#),
+        ("bash", r#"uv run git push origin main"#),
+        ("bash", r#"uv run git push --force origin feature/x"#),
+        ("bash", r#"uv run gh pr merge 1"#),
+        ("bash", r#"uv run python tools/env/mentis_env.py production R"#),
+        ("bash", r#"uv run python tools/env/mentis_env.py deploy test R"#),
+        ("bash", r#"uv run make deploy"#),
+        ("bash", r#"uv run npm run deploy"#),
+        ("bash", r#"uv run ./deploy.sh"#),
+        ("bash", r#"uv run -- git push origin main"#),
+        ("bash", r#"uv run env git push origin main"#),
+        ("bash", r#"uv run uv run git push origin main"#),
+        ("bash", r#"poetry run python tools/env/mentis_env.py deploy test R"#),
+        ("bash", r#"uv tool run schtasks /create /tn x"#),
+        ("bash", r#"uvx schtasks /create /tn x"#),
+        ("bash", r#"pipx run schtasks /create /tn x"#),
+        ("bash", r#"conda run git push origin main"#),
+        ("bash", r#"mamba run git push origin main"#),
+        ("bash", r#"pipenv run git push origin main"#),
+        ("bash", r#"pdm run gh pr merge 1"#),
+        ("bash", r#"hatch run git push --force origin feature/x"#),
+        ("bash", r#"rye run nohup sleep 100"#),
+        ("powershell", r#"uv run schtasks /create /tn x"#),
+        ("powershell", r#"pipx run git push origin main"#),
+    ]);
+    // behind a runner's own options or a wrapper it does not read: asked in both, not a read
+    let unread_behind_runner = owned(&[
+        ("bash", r#"uv run --with x git push origin main"#),
+        ("bash", r#"uv --quiet run git push origin main"#),
+        ("bash", r#"conda run -n x git push origin main"#),
+        ("bash", r#"pipx run --spec x schtasks /create"#),
+        ("bash", r#"uv run env -u X schtasks /create"#),
+        ("bash", r#"uv run bash -c 'schtasks /create'"#),
+    ]);
+    // with every category granted these stay inside in both readers
+    let inside_rev2 = owned(&[
+        ("bash", r#"python tools/env/mentis_env.py --config x.json status"#),
+        ("bash", r#"python tools/env/mentis_env.py --config=x.json releases"#),
+        ("bash", r#"python tools/env/mentis_env.py --config x.json -h"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy R test -h"#),
+        ("bash", r#"uv run pytest -q"#),
+        ("bash", r#"poetry run pytest"#),
+        ("bash", r#"uv pip install x"#),
+    ]);
+    // adjacent `&>`/`&>>` redirect both outputs: no background job (default consent)
+    let routine_rev2 = owned(&[
+        ("bash", r#"cargo test &> target/test.log"#),
+        ("bash", r#"cargo test &>> target/test.log"#),
+    ]);
     let default_consent = Consent::ask();
     let mut all_consent = Consent::ask();
     all_consent.categories = [
@@ -3651,6 +3724,48 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
                 "{shell}: {command}\n    a wait read as a read: python {} rust {}",
                 python["category"], native.category
             ));
+        }
+    }
+    // rev2 run 61: (cases, consent, expected within, the reserved reason must be given)
+    for (cases, consent, expect_within, says_why) in [
+        (&reserved_rev2, &all_consent, false, true),
+        (&unread_behind_runner, &all_consent, false, false),
+        (&inside_rev2, &all_consent, true, false),
+        (&routine_rev2, &default_consent, true, false),
+    ] {
+        let categories = consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, cases);
+        for ((shell, command), python) in cases.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, consent, shell, command);
+            let python_within = python["within"].as_bool().unwrap();
+            if python_within != expect_within || native.within != expect_within {
+                failures.push(format!(
+                    "{shell}: {command}\n    rev2: expected within={expect_within}; python within={python_within} {} {}; rust within={} {} {:?}",
+                    python["category"], python["outside"], native.within, native.category,
+                    native.outside
+                ));
+            }
+            if !expect_within && (native.category == "read" || python["category"] == "read") {
+                failures.push(format!(
+                    "{shell}: {command}\n    rev2: read as a read: python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+            let python_says = python["outside"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|why| why.as_str().unwrap().contains("no task's consent covers this"));
+            let native_says = native
+                .outside
+                .iter()
+                .any(|why| why.contains("no task's consent covers this"));
+            if says_why && !(python_says && native_says) {
+                failures.push(format!(
+                    "{shell}: {command}\n    rev2: does not say no task's consent covers it: python {} rust {:?}",
+                    python["outside"], native.outside
+                ));
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&base);
