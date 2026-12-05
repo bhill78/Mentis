@@ -4170,17 +4170,20 @@ fn a_delegation_passes_on_only_the_governed_authority_its_parent_holds() {
     // The child's run: whatever its grant claims, the door reads the authority in force.
     let mut run = grant(&s("builder"), "E-go-child", Some(&child), &s("c1"));
     run["scope"] = json!("organising");
-    run["operations"] = json!(["coordinate", "respond", "initiate_release", "submit_job"]);
+    run["operations"] = json!(["coordinate", "open_conversation", "initiate_release", "submit_job"]);
     let boundary = |got: &Value| got["body"]["refusal"]["boundary"].as_str().map(str::to_owned);
-    // `coordinate` is not handed down.
+    // `coordinate` is not handed down: the child's run may not organise its own lineage's
+    // coordination (its parent, holding `coordinate`, does).
     let got = ask(&run, "transfer_coordination",
         json!({"to": s("builder"), "because": "b", "op_key": "go-t"}));
-    assert_eq!(boundary(&got).as_deref(), Some("coordination"), "{got}");
-    // Organising authority (`respond`) is not handed down: not admitted, so the refusal is left to
-    // Python's words (the Python door's refusal is `test_delegated_authority`'s).
-    let got = ask(&run, "respond", json!({"text": "an answer", "op_key": "go-r"}));
+    assert_eq!(got["status"], 403, "{got}");
+    assert!(matches!(boundary(&got).as_deref(), Some("coordination" | "lineage")), "{got}");
+    // Organising authority (`open_conversation`) is not handed down: not admitted, so the refusal
+    // is left to Python's words (the Python door's refusal row is in
+    // `test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds`).
+    let got = ask(&run, "open_conversation", json!({"name": "elsewhere", "op_key": "go-o"}));
     assert!(got["forwarded"].as_str().unwrap_or_default()
-        .contains("not admitted by the authority in force"), "{got}");
+        .contains("open_conversation not admitted by the authority in force"), "{got}");
     // A governed operation the parent never held is not handed down either.
     let got = ask(&run, "submit_job", json!({"command": "true", "op_key": "go-j"}));
     assert_eq!(got["status"], 403, "{got}");

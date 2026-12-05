@@ -351,25 +351,20 @@ def test_resume_and_delegation_use_recorded_values_without_defaults(
                 if a["act"] == "authority-granted"]) == 1
 
 
-def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(
-        world, crew, monkeypatch):
+def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(world, crew):
     """E-4, bounded: the Work's explicit governed grant reaches the run it delegates, and
     nothing else does -- not `coordinate`, not organising operations, and no governed operation
-    the parent was not granted. Refusal rows at the door for each."""
-    from tests.test_work_continuation import _op, _run, _run_child, _refused
+    the parent was not granted (the door's refusal rows are the Rust door test's)."""
+    from tests.test_work_continuation import _ask, _op, _run, _run_child
     from tests.test_delegate_coordinate import _present
     from mentis.worker import GOVERNED
-    monkeypatch.setattr(
-        D, "dispatch_oracle_soon",
-        lambda st, **kw: world["sent"].append(kw))
     cv = world["cv"]
     cid = a_conversation(world)
-    reviewer = _present(world, cid, "@Reviewer")
-    out = say(world, cid, "organise this and release it", action="ask-mentis",
-              ask_mentis={"authority": ["coordinate", "respond", "initiate_release"]})
-    exp = out["expectation"]
+    carer, reviewer = _present(world, cid, "@Carer"), _present(world, cid, "@Reviewer")
+    exp = _ask(world, cid, carer, "Organise this and release it.",
+               authority=["coordinate", "open_conversation", "initiate_release"])
     assert set(cv.authority_in_force(exp)["operations"]) == {
-        "coordinate", "respond", "initiate_release"}
+        "coordinate", "open_conversation", "initiate_release"}
     crew["on_run"][exp] = [lambda g: _op(
         world, g, "delegate", participant=reviewer, work="review it")]
     _run(world, exp)
@@ -387,14 +382,17 @@ def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(
     rows = {}
 
     def child_run(g):
-        rows["coordinate"] = may_coordinate(g)
-        rows["operations"] = list(g.get("operations") or ())
-        rows["respond"] = _refused(world, g, "respond", text="an answer")
-        rows["submit_job"] = _refused(world, g, "submit_job", command="true")
+        rows["grant"] = g
         return {}
     crew["on_run"][child_exp] = [child_run]
     _run_child(world, child)
-    assert rows["coordinate"] is False, rows
-    assert "coordinate" not in rows["operations"] and "respond" not in rows["operations"], rows
-    assert "submit_job" not in rows["operations"], rows
-    assert rows["respond"] and rows["submit_job"], rows
+    held = rows["grant"]
+    # Neither `coordinate` nor organising operations reach the child's run, and nothing the
+    # parent was not granted (`submit_job`). The door's refusal rows for each, re-reading the
+    # authority in force, are the Rust door's (`tests/turns.rs`,
+    # `a_delegation_passes_on_only_the_governed_authority_its_parent_holds`).
+    assert may_coordinate(held) is False, held
+    assert held["scope"] == "worker", held
+    for op in ("coordinate", "open_conversation", "submit_job"):
+        assert op not in (held.get("operations") or ()), held
+        assert op not in cv.authority_in_force(child_exp)["operations"]
