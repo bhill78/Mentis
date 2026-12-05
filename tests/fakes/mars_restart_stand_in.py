@@ -38,6 +38,9 @@ class RestartAgent(ScriptedAgent):
                         "available": True,
                         "supports": {"mcp": ["stdio"]},
                         "contract": {
+                            # N3: MARS reports what it runs unasked (none here); without the
+                            # report the runtime is not known to enforce a consent that asks.
+                            "capabilities": {"permission_enforcement": {"unasked": []}},
                             "execution_modes": {
                                 "default": "sandboxed",
                                 "modes": {
