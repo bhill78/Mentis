@@ -47,6 +47,10 @@ pub struct Surface {
     pub reads: Vec<String>,
     pub not_writes: HashSet<String>,
     pub content_keyed: HashSet<String>,
+    /// `worker.NOT_RESENT`: writes this bridge sends once and never keeps (rev2 N9).
+    pub not_resent: HashSet<String>,
+    /// `worker.NOT_RESENT_WORDS`, with `{op}` and `{key}`.
+    pub not_resent_words: String,
     pub max_bytes: u64,
     pub ask_timeout_s: u64,
     pub replayed_why: String,
@@ -83,6 +87,11 @@ pub fn surface() -> &'static Surface {
             reads: texts(v.get("reads")),
             not_writes: texts(v.get("not_writes")).into_iter().collect(),
             content_keyed: texts(v.get("content_keyed")).into_iter().collect(),
+            not_resent: texts(v.get("not_resent")).into_iter().collect(),
+            not_resent_words: v
+                .get("not_resent_words")
+                .and_then(V::as_text)
+                .expect("not_resent_words"),
             max_bytes: number(v.get("max_bytes")),
             ask_timeout_s: number(v.get("ask_timeout_s")),
             replayed_why: v
@@ -420,6 +429,53 @@ impl Bridge {
         }
     }
 
+    fn not_resent(name: &V) -> bool {
+        name.as_text()
+            .is_some_and(|op| surface().not_resent.contains(&op))
+    }
+
+    /// `call_kept` for a `NOT_RESENT` write (rev2 N9): keyed (the agent's op_key, else a fresh
+    /// one), sent ONCE after what was kept, never kept itself, so it can never be sent again by
+    /// this bridge during a later call. Its answer, refusal or failure is the agent's as it is;
+    /// a lost answer says how the same op_key asks again safely.
+    fn call_once(
+        &mut self,
+        name: &V,
+        args: &V,
+        send: impl FnOnce(&mut Self, &V) -> Result<(V, Option<Vec<u8>>), Failure>,
+    ) -> Result<(V, Option<Vec<u8>>), Failure> {
+        if !args.is_dict() {
+            return Err(not_a_dict(args));
+        }
+        let mut args = args.clone();
+        let key = match args.get("op_key") {
+            Some(V::Str(k)) if !k.is_empty() => String::from_utf16_lossy(k),
+            _ => {
+                let key = uuid4();
+                args.set("op_key", pyjson::s(&key));
+                key
+            }
+        };
+        match send(self, &args) {
+            Err(failure) if failure.lost() => Err(Failure::Owner {
+                words: format!(
+                    "{} {}",
+                    failure.words(),
+                    surface()
+                        .not_resent_words
+                        .replace("{op}", &pyjson::py_str(name))
+                        .replace("{key}", &key)
+                ),
+                status: match failure {
+                    Failure::Owner { status, .. } => status,
+                    _ => None,
+                },
+                lost: false,
+            }),
+            got => got,
+        }
+    }
+
     /// `_over_for`: one operation over the wire, with the two that carry bytes handled here.
     fn over_for(&self, name: &V, args: &V) -> Result<(V, Option<Vec<u8>>), Failure> {
         let held = self.config.capability.clone();
@@ -664,6 +720,10 @@ impl Bridge {
             self.flush_session(None);
             return self.call(name, args);
         }
+        if Self::not_resent(name) {
+            self.flush_session(None);
+            return self.call_once(name, args, |me, args| me.call(name, args));
+        }
         let mut args = match args {
             V::Dict(_) => args.clone(),
             _ => return Err(not_a_dict(args)),
@@ -808,6 +868,10 @@ impl Bridge {
         if !Self::is_write(name) {
             self.flush(None);
             return self.over_for(name, args);
+        }
+        if Self::not_resent(name) {
+            self.flush(None);
+            return self.call_once(name, args, |me, args| me.over_for(name, args));
         }
         if !args.is_dict() {
             return Err(not_a_dict(args));

@@ -37,6 +37,8 @@ def exported() -> str:
         "reads": list(worker.READS),
         "not_writes": not_writes,
         "content_keyed": list(worker.CONTENT_KEYED),
+        "not_resent": list(worker.NOT_RESENT),
+        "not_resent_words": worker.NOT_RESENT_WORDS,
         "max_bytes": MAX_BYTES,
         "ask_timeout_s": worker.ASK_TIMEOUT_S,
         "replayed_why": worker.REPLAYED_WHY,
