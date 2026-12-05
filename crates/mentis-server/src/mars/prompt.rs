@@ -590,6 +590,7 @@ mod tests {
             constraints: None,
             repository: None,
             consent_workspaces: Vec::new(),
+            inherited: None,
             execution_mode: None,
             consent_asks: true,
             managed: None,

@@ -39,6 +39,10 @@ pub struct Request {
     /// which refuses a session whose consent names a directory it does not have; so only a node
     /// that holds every one is offered (distaccept F9), by the same check as `repository`.
     pub consent_workspaces: Vec<String>,
+    /// Where the Work this request continues last ran, when the request names neither a node nor
+    /// a repository (`admission::WorkPlace::Ran`, distaccept E-15): only that node is offered, so a
+    /// continuation runs where its earlier run's workspace is, never on a node without it.
+    pub work_node: Option<WorkNode>,
     /// Runtime that authored reviewed work. Independent review excludes it.
     pub avoid_runtime: Option<String>,
     /// A Participant's standing default. It binds only when an eligible, non-exhausted placement
@@ -72,6 +76,13 @@ pub struct Request {
     pub live: Vec<super::capacity_policy::Live>,
     /// Comparable recorded work for this request (`mentis_ops::evidence::comparable`).
     pub evidence: Option<mentis_ops::evidence::Evidence>,
+}
+
+/// The node a continuation is kept on, and why (said for every other node).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkNode {
+    pub node: String,
+    pub why: String,
 }
 
 /// `request` with the holds the owner's capacity policy lays on what is offered now. With no
@@ -422,8 +433,31 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
         .as_deref()
         .map(|named| named_node(offers, named))
         .transpose()?;
+    // THE WORK STAYS WHERE IT RAN (distaccept E-15): a continuation naming no node and no
+    // repository is offered only the node its earlier run's workspace is on; that node gone, it is
+    // refused with the reason, never started where the Work's files are not.
+    let work_node = request.work_node.as_ref().filter(|_| fixed_node.is_none());
+    if let Some(kept) = work_node
+        && !offers.iter().any(|offer| offer.node == kept.node)
+    {
+        return Err(format!(
+            "{}; execution node {} is not linked to this server now, so it is not started \
+             elsewhere (name a node or a repository to place it there)",
+            kept.why, kept.node
+        ));
+    }
     for offer in offers {
         if fixed_node.as_deref().is_some_and(|node| node != offer.node) {
+            continue;
+        }
+        if let Some(kept) = work_node.filter(|kept| kept.node != offer.node) {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why: kept.why.clone(),
+                capacity: "unknown",
+            });
             continue;
         }
         if let Some(error) = &offer.backends_error {
@@ -2103,6 +2137,72 @@ mod tests {
     /// directory"), so every such run failed before start while a node was linked. Only a node
     /// holding every consent workspace is offered; a named node without one is refused with that
     /// reason, before anything starts.
+    #[test]
+    fn a_continuation_is_kept_on_the_node_its_work_ran_on() {
+        let both = |node: &str| {
+            offer(
+                node,
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["write_unattended"]}]),
+                json!({"claude": {"state": "available"}}),
+            )
+        };
+        let offers = vec![both("local"), both("node-legion")];
+        let kept = |node: &str| WorkNode {
+            node: node.into(),
+            why: format!("the Work this continues last ran on execution node {node}"),
+        };
+        // Preferred elsewhere or not: only the Work's node is offered, the other says why.
+        for prefer in [
+            None,
+            Some(Placement {
+                node: "local".into(),
+                generation: 1,
+                runtime: "claude".into(),
+            }),
+        ] {
+            let got = select(
+                &offers,
+                &Request {
+                    work_node: Some(kept("node-legion")),
+                    prefer,
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(got.placement.node, "node-legion", "{:?}", got.because);
+            assert!(got.considered.iter().any(|c| c.node == "local"
+                && c.outcome == "excluded"
+                && c.why == "the Work this continues last ran on execution node node-legion"));
+        }
+        // Its node gone: refused with the reason, never started on another node.
+        let refused = select(
+            &offers,
+            &Request {
+                work_node: Some(kept("node-gone")),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            "the Work this continues last ran on execution node node-gone; execution node \
+             node-gone is not linked to this server now, so it is not started elsewhere (name a \
+             node or a repository to place it there)"
+        );
+        // A node the request names itself is that node, whatever the Work's.
+        let named = select(
+            &offers,
+            &Request {
+                node: Some("local".into()),
+                work_node: Some(kept("node-gone")),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(named.placement.node, "local");
+    }
+
     #[test]
     fn consent_workspaces_place_the_work_only_where_they_are() {
         let here = std::env::temp_dir().to_string_lossy().into_owned();

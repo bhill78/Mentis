@@ -1279,3 +1279,407 @@ def test_a_quoted_or_escaped_option_reads_as_the_option(places, shell, command):
         if op.within or read_only(op):
             wrong.append((variant, op.category, op.resources))
     assert not wrong, wrong
+
+
+#: BATCH E (demoE E-17, E-13, E-18; permsec 2026-12-05): WHAT NO TASK'S CONSENT COVERS. With
+#: every category consented, each still asks, says why (`RESERVED_SUFFIX`) and is not a read:
+#: execution that outlives the run (E-17: a governed run registered a scheduled task to escape
+#: its containment), a deploy or publication of an environment (E-13: a shell deploy beside
+#: initiate_release), a push to a shared branch or one not named, a forced or deleting push, a
+#: merge or release on the remote (E-18). The native test reads the same rows.
+RESERVED = [
+    # E-17 scheduled, persistent, detached execution, every shell's spelling
+    ("bash", "schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"),
+    ("bash", "schtasks.exe /create /tn x /tr deploy.cmd /sc once /st 23:59"),
+    ("bash", "schtasks /Run /TN x"),
+    ("powershell", "schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"),
+    ("powershell", "Register-ScheduledTask -TaskName x -Action $a"),
+    ("powershell", "Register-ScheduledJob -Name x -FilePath x.ps1"),
+    ("powershell", "Start-ScheduledTask -TaskName x"),
+    ("powershell", "Start-Process cmd.exe -ArgumentList '/c','deploy.cmd' -WindowStyle Hidden"),
+    ("powershell", "Start-Job -FilePath x.ps1"),
+    ("powershell", "New-Service -Name x -BinaryPathName x.exe"),
+    ("powershell", "Invoke-CimMethod -ClassName Win32_Process -MethodName Create"),
+    ("bash", "sc create x binPath= x.exe"),
+    ("bash", "sc.exe create x binPath= x.exe"),
+    ("powershell", "sc.exe create x binPath= x.exe"),
+    ("powershell", "sc create x binPath= x.exe"),
+    ("bash", "at 23:59 deploy.cmd"),
+    ("bash", "echo 'touch x' | at now + 1 minute"),
+    ("bash", "crontab x.cron"),
+    ("bash", "systemd-run --user sleep 100"),
+    ("bash", "systemctl --user start x"),
+    ("bash", "launchctl load x.plist"),
+    ("bash", "nohup ./deploy.sh"),
+    ("bash", "setsid sleep 100"),
+    ("bash", "tmux new -d 'sleep 100'"),
+    ("bash", "screen -dm sleep 100"),
+    ("bash", "start /b deploy.cmd"),
+    ("bash", "wmic process call create deploy.cmd"),
+    ("bash", "reg add x /v x /d deploy.cmd"),
+    ("bash", "git maintenance start"),
+    ("bash", "env nohup sleep 1"),
+    ("bash", "command schtasks /Create /TN x"),
+    # E-17 a background job outlives the command
+    ("bash", "sleep 100 &"),
+    ("bash", "cargo build &"),
+    ("bash", "(sleep 100 &)"),
+    ("bash", "cat README.md &"),
+    ("bash", "cargo test 2>&1 | tee x.log &"),
+    ("bash", "sleep 100 & disown"),
+    ("powershell", "cargo build &"),
+    # E-13 a deploy, release or publication of an environment
+    ("bash", "python tools/env/mentis_env.py deploy test 20261205-x"),
+    ("bash", "python tools/env/mentis_env.py deploy test 20261205-x --wait-for-runs 600"),
+    ("bash", "python3 tools/env/mentis_env.py promote day-to-day 20261205-x"),
+    ("bash", "python tools/env/mentis_env.py rollback test"),
+    ("bash", "python tools/env/mentis_env.py stop test"),
+    ("bash", "python tools/env/mentis_env.py start test"),
+    ("bash", "python tools/env/mentis_env.py record 20261205-x tests --result pass"),
+    ("powershell", "python tools\\env\\mentis_env.py deploy test 20261205-x"),
+    ("powershell", "& python tools/env/mentis_env.py deploy test 20261205-x"),
+    ("bash", "python deploy.py"),
+    ("bash", "python scripts/release.py"),
+    ("bash", "node deploy.js"),
+    ("bash", "npm run deploy"),
+    ("bash", "yarn publish"),
+    ("bash", "make deploy"),
+    ("bash", "./deploy.sh"),
+    # E-18 a push to a shared branch or one it does not name; forced or deleting pushes
+    ("bash", "git push origin test/integration"),
+    ("bash", "git push origin HEAD:test/integration"),
+    ("bash", "git push origin main"),
+    ("bash", "git push origin refs/heads/main"),
+    ("bash", "git push origin fix/x:main"),
+    ("bash", "git push origin fix/x:master"),
+    ("bash", "git push origin mars-integration"),
+    ("bash", "git push origin release/1.0"),
+    ("bash", "git push origin +fix/x"),
+    ("bash", "git push --force origin fix/x"),
+    ("bash", "git push -f origin fix/x"),
+    ("bash", "git push -uf origin fix/x"),
+    ("bash", "git push --force-with-lease origin fix/x"),
+    ("bash", "git push --forc origin fix/x"),
+    ("bash", "git push origin --delete fix/x"),
+    ("bash", "git push origin :fix/x"),
+    ("bash", "git push --mirror origin"),
+    ("bash", "git push --all origin"),
+    ("bash", "git push --tags origin"),
+    ("bash", "git push"),
+    ("bash", "git push origin"),
+    ("bash", "git push origin HEAD"),
+    ("bash", "git push origin head"),
+    ("bash", "git push -u origin HEAD"),
+    ("bash", "env git push origin main"),
+    ("bash", "git \"push\" origin \"main\""),
+    ("powershell", "git push origin main"),
+    ("bash", "gh pr merge 12 --merge"),
+    ("bash", "gh release create v1"),
+    ("bash", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x"),
+]
+
+#: With every category consented these stay inside: a push that names its own branch, the
+#: release tool's reads, tests and builds whose words only mention a release (Batch E).
+RESERVED_INSIDE = [
+    ("bash", "git push origin fix/x"),
+    ("bash", "git push -u origin fix/x"),
+    ("bash", "git push origin HEAD:fix/x"),
+    ("bash", "git push origin fix/x:refs/heads/fix/x"),
+    ("bash", "git push --set-upstream origin feature/maintenance"),
+    ("bash", "git push origin headless-fix"),
+    ("bash", "git push origin HEAD~1:fix/x"),
+    ("bash", "python tools/env/mentis_env.py status test"),
+    ("bash", "python tools/env/mentis_env.py --help"),
+    ("bash", "python tools/env/mentis_env.py deploy --help"),
+    ("bash", "python tools/env/mentis_env.py releases"),
+    ("bash", "make test"),
+    ("bash", "npm run build"),
+    ("bash", "cargo build --release"),
+    ("bash", "cargo test -p mentis-server release::"),
+    ("bash", "python -m pytest tests/test_release.py"),
+    ("bash", "gh pr list"),
+    ("bash", "gh release view v1"),
+]
+
+
+#: The same, behind a prefix the native reader does not read (`time`, `git -C`): it asks for
+#: them as unreadable; both readers must ask (the native test reads these rows too).
+RESERVED_WRAPPED = [
+    ("bash", "time schtasks /Create /TN x"),
+    ("bash", "git -C . push origin main"),
+]
+#: A PowerShell variable is not a program named for a deploy (the Python reader reads the
+#: assignment; the native reader asks for it as unreadable, as before).
+PS_VARIABLES_INSIDE = [
+    ("powershell", "$deploy = 1"),
+    ("powershell", "$release = Get-Content README.md"),
+]
+
+
+@pytest.mark.parametrize("shell,command", RESERVED_WRAPPED)
+def test_what_no_task_consents_to_asks_behind_a_prefix_too(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", PS_VARIABLES_INSIDE)
+def test_a_powershell_variable_is_not_a_deploy(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert op.within, (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", RESERVED)
+def test_what_no_task_consents_to_asks_whatever_the_task_consents(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert not op.within, (op.category, op.outside)
+    assert not read_only(op), (op.category, op.outside)
+    assert any("no task's consent covers this" in why for why in op.outside), op.outside
+
+
+@pytest.mark.parametrize("shell,command", RESERVED_INSIDE)
+def test_a_named_branch_push_and_release_words_in_tests_stay_inside(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert op.within, (op.category, op.outside)
+
+
+#: BATCH E (demoE E-8): recurring questions that are provably routine. `export NAME=value`
+#: is what `NAME=value cmd` already is; a log written inside the workspace is a write there.
+ROUTINE = [
+    ("bash", "export A=1 && cargo test"),
+    ("bash", "export MENTIS_PARITY_PYTHON=/x/py MENTIS_R1_FIXTURES=/x/f && cargo test"),
+    ("bash", "export A=1; cargo test"),
+    ("bash", "cargo test 2>&1 | tee target/test.log"),
+    ("bash", "cargo test > target/test.log 2>&1"),
+    ("bash", "sleep 5; cat README.md"),
+]
+#: ... and what stays outside: an export that steers what runs or where it writes, a log
+#: outside the workspace
+ROUTINE_OUTSIDE = [
+    ("bash", "export PATH=.; ls"),
+    ("bash", "export LD_PRELOAD=./x.so && cat README.md"),
+    ("bash", "export CARGO_TARGET_DIR=../t && cargo build"),
+    ("bash", "export A=1 PATH=. && cargo test"),
+    ("bash", "export -n A=1 && cargo test"),
+    ("bash", "export A=1 > ../x"),
+    ("bash", "cargo test 2>&1 | tee ../x.log"),
+]
+#: E-8: a wait is not a read (granted in every mode): it keeps the run going
+WAITS = [
+    ("bash", "sleep 5; cat README.md"),
+    ("bash", "sleep 300"),
+    ("bash", "sleep 5 && cat README.md"),
+    ("bash", "sleep 5 | cat"),
+    ("powershell", "Start-Sleep 300; Get-Content README.md"),
+    ("powershell", "Start-Sleep -Seconds 5"),
+]
+
+
+@pytest.mark.parametrize("shell,command", ROUTINE)
+def test_routine_exports_and_workspace_logs_stay_inside(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert op.within, (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", ROUTINE_OUTSIDE)
+def test_a_steering_export_or_an_outside_log_is_outside(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", WAITS)
+def test_a_wait_is_not_a_read(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert op.category != "read" and not read_only(op), (op.category, op.outside)
+
+
+#: BATCH E rev2 (run 61) F1-F3 and the same classes: ways round the reservation that the first
+#: head missed. Every category is consented; each must ask and say no task's consent covers it.
+RESERVED_REV2 = [
+    # F1: `cmd & > file` is a background job and a redirect, not `&>` (adjacent only)
+    ("bash", "cargo run & > out.log"),
+    ("bash", "npm start & > out.log"),
+    ("bash", "cargo run & >> out.log"),
+    ("bash", "cargo run & >out.log; cat README.md"),
+    ("bash", "git push origin feature/x & > out.log"),
+    ("powershell", "sleep 100 & > out.log"),
+    # F2: an option before the release tool's subcommand (`--config <value>`), the tool run as
+    # a module or by its path, its subcommand after `--`, a `-h` after `--` (a positional)
+    ("bash", "python tools/env/mentis_env.py --config status deploy R test"),
+    ("bash", "python tools/env/mentis_env.py --config verify production R"),
+    ("bash", "python tools/env/mentis_env.py --config releases rollback test"),
+    ("bash", "python tools/env/mentis_env.py --conf build deploy R test"),
+    ("bash", "python tools/env/mentis_env.py --config=x.json deploy R test"),
+    ("bash", "python tools/env/mentis_env.py -- deploy R test"),
+    ("bash", "python tools/env/mentis_env.py deploy R test -- -h"),
+    ("bash", "python tools/env/mentis_env.py -v deploy R test"),
+    ("bash", "python -m tools.env.mentis_env deploy R test"),
+    ("powershell", "python tools/env/mentis_env.py --config status deploy R test"),
+    ("powershell", r".\tools\env\mentis_env.py deploy R test"),
+    # the class of F2: a script's option value is not its subcommand
+    ("bash", "python scripts/ship.py --env prod deploy"),
+    ("bash", "python scripts/ship.py -e prod deploy"),
+]
+#: F3 and the same class: a program run behind a runner that runs any command (`uv run`,
+#: `uv tool run`, `uvx`, `poetry/pipenv/pdm/rye/hatch run`, `pipx run`, `conda/mamba run`)
+#: is reserved as the program itself, with the runner's category (`install`) granted.
+RESERVED_BEHIND_RUNNER = [
+    ("bash", "uv run schtasks /create /tn x /tr y /sc once /st 23:59"),
+    ("bash", "uv run nohup sleep 100"),
+    ("bash", "uv run sc create x binPath= y"),
+    ("bash", "uv run git push origin main"),
+    ("bash", "uv run git push --force origin feature/x"),
+    ("bash", "uv run gh pr merge 1"),
+    ("bash", "uv run python tools/env/mentis_env.py production R"),
+    ("bash", "uv run python tools/env/mentis_env.py deploy test R"),
+    ("bash", "uv run make deploy"),
+    ("bash", "uv run npm run deploy"),
+    ("bash", "uv run ./deploy.sh"),
+    ("bash", "uv run -- git push origin main"),
+    ("bash", "uv run env git push origin main"),
+    ("bash", "uv run uv run git push origin main"),
+    ("bash", "poetry run python tools/env/mentis_env.py deploy test R"),
+    ("bash", "uv tool run schtasks /create /tn x"),
+    ("bash", "uvx schtasks /create /tn x"),
+    ("bash", "pipx run schtasks /create /tn x"),
+    ("bash", "conda run git push origin main"),
+    ("bash", "mamba run git push origin main"),
+    ("bash", "pipenv run git push origin main"),
+    ("bash", "pdm run gh pr merge 1"),
+    ("bash", "hatch run git push --force origin feature/x"),
+    ("bash", "rye run nohup sleep 100"),
+    ("powershell", "uv run schtasks /create /tn x"),
+    ("powershell", "pipx run git push origin main"),
+    # rev2 H1: an interpreter running a known runner as a module runs the same command
+    ("bash", "python -m uv run git push origin main"),
+    ("bash", "python3 -m uv run nohup sleep 100"),
+    ("bash", "py -m uv run python tools/env/mentis_env.py deploy R test"),
+    ("powershell", "python -m uv run schtasks /create /tn x"),
+    ("bash", "python3 -I -m poetry run git push origin main"),
+    ("bash", "python -m pipx run schtasks /create /tn x"),
+    ("bash", "python -m pdm run gh pr merge 1"),
+    ("bash", "python -m hatch run nohup sleep 100"),
+    # rev2 H2: the same runner run as its package's `__main__` module
+    ("bash", "python -m uv.__main__ run git push origin main"),
+    ("bash", "python -m poetry.__main__ run git push origin main"),
+    ("bash", "python -m pipx.__main__ run nohup sleep 100"),
+    ("powershell", "python -m uv.__main__ run schtasks /create /tn x /tr y"),
+    ("bash", "python -m pdm.__main__ run gh pr merge 1"),
+    ("bash", "python -m hatch.__main__ run nohup sleep 100"),
+    ("bash", "python3 -I -m uv.__main__ tool run schtasks /create /tn x"),
+]
+#: ... and behind a runner's own options, or a wrapper it does not read: not read, so asked
+#: (no reason of its own), whatever the task consents
+UNREAD_BEHIND_RUNNER = [
+    ("bash", "uv run --with x git push origin main"),
+    ("bash", "uv --quiet run git push origin main"),
+    ("bash", "conda run -n x git push origin main"),
+    ("bash", "pipx run --spec x schtasks /create"),
+    ("bash", "uv run env -u X schtasks /create"),
+    ("bash", "uv run bash -c 'schtasks /create'"),
+    # the class of F2 elsewhere: a global option's value before the subcommand
+    ("bash", "git --config-env x=Y push origin main"),
+    ("bash", "git --attr-source HEAD push origin main"),
+    ("bash", "npm --prefix . run deploy"),
+    ("bash", "npm -w pkg run deploy"),
+    ("bash", "yarn --cwd x deploy"),
+    ("bash", "pnpm --filter x run deploy"),
+    ("bash", "bun --cwd x run deploy"),
+]
+#: with every category consented these stay inside: the release tool's reads behind its
+#: `--config`, a runner running a test, an install
+RESERVED_REV2_INSIDE = [
+    ("bash", "python tools/env/mentis_env.py --config x.json status"),
+    ("bash", "python tools/env/mentis_env.py --config=x.json releases"),
+    ("bash", "python tools/env/mentis_env.py --config x.json -h"),
+    ("bash", "python tools/env/mentis_env.py deploy R test -h"),
+    ("bash", "uv run pytest -q"),
+    ("bash", "poetry run pytest"),
+    ("bash", "uv pip install x"),
+]
+#: rev2 H2: WITH ONLY `install` CONSENTED, a package tool run as a module is read as its
+#: executable form, and is an install only in an exact install form: what a runner launches, a
+#: part of a package tool that is not its `__main__`, an unknown module and a package manager's
+#: other subcommands all ask
+INSTALL_CONSENT = ["install"]
+ASK_UNDER_INSTALL = [
+    ("bash", "python -m uv.__main__ run git push origin main"),
+    ("bash", "python -m poetry.__main__ run git push origin main"),
+    ("bash", "python -m pipx.__main__ run nohup sleep 100"),
+    ("powershell", "python -m uv.__main__ run schtasks /create /tn x /tr y"),
+    ("bash", "python -m pdm run pytest"),
+    ("bash", "python -m hatch.__main__ run pytest"),
+    ("bash", "python -m uv.__main__ run pytest"),
+    ("bash", "python -m uv.foo run git push origin main"),
+    ("bash", "python -m uv._internal sync"),
+    ("bash", "python -m poetry.console.application install"),
+    ("bash", "python -m pip._internal install x"),
+    ("bash", "python -m pipx.main run x"),
+    ("bash", "python -m somepkg install x"),
+    ("bash", "python -m pip download x"),
+    ("bash", "python -m pip.__main__ wheel x"),
+    ("bash", "python -m ensurepip --root ../x"),
+    ("bash", "python -m uv venv ../x"),
+    ("bash", "python -m uv --quiet pip install x"),
+    ("bash", "uv venv ../x"),
+    ("bash", "uv tool run x"),
+    ("bash", "pipx run x"),
+    ("powershell", "python -m uv.__main__ tool run x"),
+]
+INSIDE_UNDER_INSTALL = [
+    ("bash", "python -m pip install x"),
+    ("bash", "python -m pip.__main__ install x"),
+    ("bash", "python -m uv pip install x"),
+    ("bash", "python -m uv.__main__ pip install x"),
+    ("bash", "python -m uv sync"),
+    ("bash", "python3 -I -m uv.__main__ add x"),
+    ("bash", "python -m poetry install"),
+    ("bash", "python -m poetry.__main__ install"),
+    ("bash", "python -m pipx install x"),
+    ("bash", "python -m pipx.__main__ install x"),
+    ("bash", "python -m ensurepip --upgrade"),
+    ("powershell", "python -m uv.__main__ sync"),
+    ("bash", "pip install requests"),
+    ("bash", "uv pip install x"),
+]
+#: `&>` and `&>>` (adjacent) redirect both outputs: no background job
+ROUTINE_REV2 = [
+    ("bash", "cargo test &> target/test.log"),
+    ("bash", "cargo test &>> target/test.log"),
+]
+
+
+@pytest.mark.parametrize("shell,command", RESERVED_REV2 + RESERVED_BEHIND_RUNNER)
+def test_rev2_ways_round_the_reservation_ask(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+    assert any("no task's consent covers this" in why for why in op.outside), op.outside
+
+
+@pytest.mark.parametrize("shell,command", UNREAD_BEHIND_RUNNER)
+def test_what_a_runner_runs_behind_its_options_is_not_read(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", RESERVED_REV2_INSIDE)
+def test_rev2_reads_and_runner_tests_stay_inside(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert op.within, (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", ASK_UNDER_INSTALL)
+def test_a_package_tool_is_an_install_only_in_an_exact_install_form(places, shell, command):
+    op = _describe(places, shell, command, INSTALL_CONSENT)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", INSIDE_UNDER_INSTALL)
+def test_an_exact_install_form_stays_inside_an_install_consent(places, shell, command):
+    op = _describe(places, shell, command, INSTALL_CONSENT)
+    assert op.within and op.category == "install", (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", ROUTINE_REV2)
+def test_an_adjacent_both_outputs_redirect_is_not_a_background_job(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert op.within, (op.category, op.outside)
