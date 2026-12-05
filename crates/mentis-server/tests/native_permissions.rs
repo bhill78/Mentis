@@ -3623,6 +3623,14 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"python -m pipx run schtasks /create /tn x"#),
         ("bash", r#"python -m pdm run gh pr merge 1"#),
         ("bash", r#"python -m hatch run nohup sleep 100"#),
+        // rev2 H2: the same runner run as its package's `__main__` module
+        ("bash", r#"python -m uv.__main__ run git push origin main"#),
+        ("bash", r#"python -m poetry.__main__ run git push origin main"#),
+        ("bash", r#"python -m pipx.__main__ run nohup sleep 100"#),
+        ("powershell", r#"python -m uv.__main__ run schtasks /create /tn x /tr y"#),
+        ("bash", r#"python -m pdm.__main__ run gh pr merge 1"#),
+        ("bash", r#"python -m hatch.__main__ run nohup sleep 100"#),
+        ("bash", r#"python3 -I -m uv.__main__ tool run schtasks /create /tn x"#),
     ]);
     // behind a runner's own options or a wrapper it does not read: asked in both, not a read
     let unread_behind_runner = owned(&[
@@ -3650,6 +3658,48 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"poetry run pytest"#),
         ("bash", r#"uv pip install x"#),
     ]);
+    // rev2 H2: with only `install` granted, a package tool run as a module is read as its
+    // executable form and is an install only in an exact install form (both readers)
+    let ask_under_install = owned(&[
+        ("bash", r#"python -m uv.__main__ run git push origin main"#),
+        ("bash", r#"python -m poetry.__main__ run git push origin main"#),
+        ("bash", r#"python -m pipx.__main__ run nohup sleep 100"#),
+        ("powershell", r#"python -m uv.__main__ run schtasks /create /tn x /tr y"#),
+        ("bash", r#"python -m pdm run pytest"#),
+        ("bash", r#"python -m hatch.__main__ run pytest"#),
+        ("bash", r#"python -m uv.__main__ run pytest"#),
+        ("bash", r#"python -m uv.foo run git push origin main"#),
+        ("bash", r#"python -m uv._internal sync"#),
+        ("bash", r#"python -m poetry.console.application install"#),
+        ("bash", r#"python -m pip._internal install x"#),
+        ("bash", r#"python -m pipx.main run x"#),
+        ("bash", r#"python -m somepkg install x"#),
+        ("bash", r#"python -m pip download x"#),
+        ("bash", r#"python -m pip.__main__ wheel x"#),
+        ("bash", r#"python -m ensurepip --root ../x"#),
+        ("bash", r#"python -m uv venv ../x"#),
+        ("bash", r#"python -m uv --quiet pip install x"#),
+        ("bash", r#"uv venv ../x"#),
+        ("bash", r#"uv tool run x"#),
+        ("bash", r#"pipx run x"#),
+        ("powershell", r#"python -m uv.__main__ tool run x"#),
+    ]);
+    let inside_under_install = owned(&[
+        ("bash", r#"python -m pip install x"#),
+        ("bash", r#"python -m pip.__main__ install x"#),
+        ("bash", r#"python -m uv pip install x"#),
+        ("bash", r#"python -m uv.__main__ pip install x"#),
+        ("bash", r#"python -m uv sync"#),
+        ("bash", r#"python3 -I -m uv.__main__ add x"#),
+        ("bash", r#"python -m poetry install"#),
+        ("bash", r#"python -m poetry.__main__ install"#),
+        ("bash", r#"python -m pipx install x"#),
+        ("bash", r#"python -m pipx.__main__ install x"#),
+        ("bash", r#"python -m ensurepip --upgrade"#),
+        ("powershell", r#"python -m uv.__main__ sync"#),
+        ("bash", r#"pip install requests"#),
+        ("bash", r#"uv pip install x"#),
+    ]);
     // adjacent `&>`/`&>>` redirect both outputs: no background job (default consent)
     let routine_rev2 = owned(&[
         ("bash", r#"cargo test &> target/test.log"#),
@@ -3663,6 +3713,8 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
     .iter()
     .map(|category| category.to_string())
     .collect();
+    let mut install_consent = Consent::ask();
+    install_consent.categories = ["install".to_string()].into_iter().collect();
     let mut failures = Vec::new();
     {
         let categories = all_consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
@@ -3750,6 +3802,8 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         (&unread_behind_runner, &all_consent, false, false),
         (&inside_rev2, &all_consent, true, false),
         (&routine_rev2, &default_consent, true, false),
+        (&ask_under_install, &install_consent, false, false),
+        (&inside_under_install, &install_consent, true, false),
     ] {
         let categories = consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
         let oracle = python_operations(&workspace, &brain, &categories, cases);

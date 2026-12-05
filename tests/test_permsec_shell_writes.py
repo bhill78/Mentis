@@ -1558,6 +1558,14 @@ RESERVED_BEHIND_RUNNER = [
     ("bash", "python -m pipx run schtasks /create /tn x"),
     ("bash", "python -m pdm run gh pr merge 1"),
     ("bash", "python -m hatch run nohup sleep 100"),
+    # rev2 H2: the same runner run as its package's `__main__` module
+    ("bash", "python -m uv.__main__ run git push origin main"),
+    ("bash", "python -m poetry.__main__ run git push origin main"),
+    ("bash", "python -m pipx.__main__ run nohup sleep 100"),
+    ("powershell", "python -m uv.__main__ run schtasks /create /tn x /tr y"),
+    ("bash", "python -m pdm.__main__ run gh pr merge 1"),
+    ("bash", "python -m hatch.__main__ run nohup sleep 100"),
+    ("bash", "python3 -I -m uv.__main__ tool run schtasks /create /tn x"),
 ]
 #: ... and behind a runner's own options, or a wrapper it does not read: not read, so asked
 #: (no reason of its own), whatever the task consents
@@ -1588,6 +1596,51 @@ RESERVED_REV2_INSIDE = [
     ("bash", "poetry run pytest"),
     ("bash", "uv pip install x"),
 ]
+#: rev2 H2: WITH ONLY `install` CONSENTED, a package tool run as a module is read as its
+#: executable form, and is an install only in an exact install form: what a runner launches, a
+#: part of a package tool that is not its `__main__`, an unknown module and a package manager's
+#: other subcommands all ask
+INSTALL_CONSENT = ["install"]
+ASK_UNDER_INSTALL = [
+    ("bash", "python -m uv.__main__ run git push origin main"),
+    ("bash", "python -m poetry.__main__ run git push origin main"),
+    ("bash", "python -m pipx.__main__ run nohup sleep 100"),
+    ("powershell", "python -m uv.__main__ run schtasks /create /tn x /tr y"),
+    ("bash", "python -m pdm run pytest"),
+    ("bash", "python -m hatch.__main__ run pytest"),
+    ("bash", "python -m uv.__main__ run pytest"),
+    ("bash", "python -m uv.foo run git push origin main"),
+    ("bash", "python -m uv._internal sync"),
+    ("bash", "python -m poetry.console.application install"),
+    ("bash", "python -m pip._internal install x"),
+    ("bash", "python -m pipx.main run x"),
+    ("bash", "python -m somepkg install x"),
+    ("bash", "python -m pip download x"),
+    ("bash", "python -m pip.__main__ wheel x"),
+    ("bash", "python -m ensurepip --root ../x"),
+    ("bash", "python -m uv venv ../x"),
+    ("bash", "python -m uv --quiet pip install x"),
+    ("bash", "uv venv ../x"),
+    ("bash", "uv tool run x"),
+    ("bash", "pipx run x"),
+    ("powershell", "python -m uv.__main__ tool run x"),
+]
+INSIDE_UNDER_INSTALL = [
+    ("bash", "python -m pip install x"),
+    ("bash", "python -m pip.__main__ install x"),
+    ("bash", "python -m uv pip install x"),
+    ("bash", "python -m uv.__main__ pip install x"),
+    ("bash", "python -m uv sync"),
+    ("bash", "python3 -I -m uv.__main__ add x"),
+    ("bash", "python -m poetry install"),
+    ("bash", "python -m poetry.__main__ install"),
+    ("bash", "python -m pipx install x"),
+    ("bash", "python -m pipx.__main__ install x"),
+    ("bash", "python -m ensurepip --upgrade"),
+    ("powershell", "python -m uv.__main__ sync"),
+    ("bash", "pip install requests"),
+    ("bash", "uv pip install x"),
+]
 #: `&>` and `&>>` (adjacent) redirect both outputs: no background job
 ROUTINE_REV2 = [
     ("bash", "cargo test &> target/test.log"),
@@ -1612,6 +1665,18 @@ def test_what_a_runner_runs_behind_its_options_is_not_read(places, shell, comman
 def test_rev2_reads_and_runner_tests_stay_inside(places, shell, command):
     op = _describe(places, shell, command, CATEGORIES)
     assert op.within, (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", ASK_UNDER_INSTALL)
+def test_a_package_tool_is_an_install_only_in_an_exact_install_form(places, shell, command):
+    op = _describe(places, shell, command, INSTALL_CONSENT)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", INSIDE_UNDER_INSTALL)
+def test_an_exact_install_form_stays_inside_an_install_consent(places, shell, command):
+    op = _describe(places, shell, command, INSTALL_CONSENT)
+    assert op.within and op.category == "install", (op.category, op.outside)
 
 
 @pytest.mark.parametrize("shell,command", ROUTINE_REV2)
