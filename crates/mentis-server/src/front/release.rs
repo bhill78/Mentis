@@ -27,7 +27,11 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Map, Value, json};
 
 pub const OP: &str = "initiate_release";
-const WAIT_DEFAULT_S: u64 = 600;
+/// How long the release tool waits, by default, for every run on TEST to end -- the asking run
+/// included (E-20: the run that asked is itself in flight, so the deploy cannot go on until it
+/// ends). Long enough for the asking run to record what it asked and end, and for other short
+/// runs to end; the tool refuses, stopping nothing, if any is still going then.
+pub const WAIT_DEFAULT_S: u64 = 900;
 const WAIT_MOST_S: u64 = 3_600;
 
 /// What the launcher of a test environment names (mentis_env.py `RELEASE_TOOLING_VARS`).
@@ -443,6 +447,13 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
         .unwrap_or_else(|error| Err(error.to_string()));
     match launched {
         Ok((pid, log)) => {
+            let wait = call
+                .args
+                .iter()
+                .skip_while(|arg| *arg != "--wait-for-runs")
+                .nth(1)
+                .and_then(|wait| wait.parse::<u64>().ok())
+                .unwrap_or(WAIT_DEFAULT_S);
             let body = json!({
                 "ok": true,
                 "operation": OP,
@@ -450,7 +461,11 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
                 "release": call.release,
                 "pid": pid,
                 "log": log.to_string_lossy(),
+                "wait_for_runs_s": wait,
                 "note": "the existing mechanical deployment tool was started outside this server's process tree; it repeats every check under the environment's lock, waits for runs as the tool's rules say, and its lifecycle record is the outcome",
+                "your_run_holds_it": your_run_holds_it(wait),
+                "next": NEXT,
+                "verify_later": verify_later(&log, &call.tooling.config),
             });
             if let Some(kept) = &kept {
                 // When this fails the key stays "starting": a resend is refused, never repeated.
@@ -474,6 +489,39 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
             )
         }
     }
+}
+
+/// E-20 (demonstration E, live on TEST): the run that asked waited to watch its deploy, and the
+/// deploy waited for that very run -- the only run in flight -- until its wait ran out and it
+/// refused, twice. Nothing about runs is excluded or ended here (a restart ends a run, and the
+/// wait/drain rules are the release tool's); the asking run is told, in the answer it acts on,
+/// that it holds the deploy and must end.
+fn your_run_holds_it(wait: u64) -> String {
+    format!(
+        "YOUR OWN RUN HOLDS THIS DEPLOY. The release tool switches TEST only when no run is in \
+         flight there, and the run that asked for it -- this one -- is in flight until it ends. \
+         It waits at most {wait} s for every run, this one included, to end; if any is still \
+         going then it refuses and changes nothing. Nothing is stopped or excluded for it."
+    )
+}
+
+const NEXT: &str = "End this run now: record in your answer what you asked (the release, this \
+     op_key, the pid and the log above) and that the outcome is verified in a later run, without \
+     claiming the request met, then end. Do not wait, sleep, or watch the log in this run: that \
+     keeps the deploy waiting for you until it refuses.";
+
+fn verify_later(log: &Path, config: &Path) -> String {
+    format!(
+        "A later run verifies the outcome: the last lines of {} say that TEST switched to this \
+         release, or what refused it; `mentis_env.py --config {} status` and the release \
+         lifecycle record say what TEST serves. Mentis does not start that later run by itself \
+         unless the request carries a continuation contract (coordinate_work action='bound', \
+         recorded by its Work's coordinator or the owner, with pause_s of at least 600 so the \
+         continued run starts after the switch); otherwise the verification is owed to whoever \
+         continues this request: say so in your answer.",
+        log.display(),
+        config.display()
+    )
 }
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
