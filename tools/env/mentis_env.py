@@ -2410,7 +2410,8 @@ def _needs_migration(planned: dict) -> bool:
 
 def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
            interrupt_runs: bool, migrate: bool, extra: dict | None = None,
-           wait_for_runs: float = 0.0, accept_incomplete_erasure: str | None = None) -> dict:
+           wait_for_runs: float = 0.0, accept_incomplete_erasure: str | None = None,
+           initiated_by: dict | None = None) -> dict:
     """Stop `name`, start it on release `rid`, verify what answers IS that release, record it.
     A start that does not verify goes back to the release that was OBSERVED before the stop.
 
@@ -2477,7 +2478,13 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # is stopped: it starts no new run from here, and says in the same moment how many it
         # holds. Zero, and it is stopped while still draining, so no run can begin in between.
         # Anything else clears the drain and refuses (inside `drain_to_quiet`)
-        drain = drain_to_quiet(env, f"deployment of {rid}: {why}", wait_for_runs)
+        drain = drain_to_quiet(env, f"deployment of {rid}: {why}"
+                               + (f"; initiated by {initiator_words(initiated_by)}" if initiated_by else ""),
+                               wait_for_runs)
+        if drain["used"] and initiated_by:
+            # E-22: the server names its drain route's principal (the owner's route, which this
+            # tool authenticates to); who INITIATED this deployment is the run
+            drain["route_by"], drain["by"] = drain.get("by"), initiator_words(initiated_by)
         if drain["used"]:
             runs = 0
         else:
@@ -3086,11 +3093,64 @@ def reclaim_after_switch(cfg: Config, what: str) -> None:
         print(f"reclaim after {what} did not run: {exc}", file=sys.stderr)
 
 
+#: E-22 (demonstration E, 2026-12-05): WHO initiated a governed deploy. `initiate_release`
+#: (crates/mentis-server/src/front/release.rs) passes the calling run's identity as
+#: `--initiated-by <JSON object>`; the record names that run, never "the owner". It is a
+#: statement of provenance from the server that checked the run's grant, not authority: it
+#: carries no words and waives nothing.
+INITIATOR_FIELDS = ("execution", "participant", "runtime", "work", "conversation", "run", "persona")
+
+
+def initiator(text: str | None) -> dict | None:
+    """The `--initiated-by` object, checked; None when not given. Refused (nothing changed) when
+    it is not an object of known text fields that names the run (`execution` or `participant`)."""
+    if text is None or not str(text).strip():
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise Refused("--initiated-by is a JSON object naming the run that initiated this deploy. "
+                      "Nothing was changed")
+    unknown = sorted(k for k in doc if k not in INITIATOR_FIELDS)
+    if unknown:
+        raise Refused(f"--initiated-by names {', '.join(unknown)}: it holds only {', '.join(INITIATOR_FIELDS)} "
+                      f"(provenance, never authority or words). Nothing was changed")
+    out = {}
+    for k, v in doc.items():
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            raise Refused(f"--initiated-by {k} is text. Nothing was changed")
+        if len(v) > 200:
+            raise Refused(f"--initiated-by {k} is at most 200 characters. Nothing was changed")
+        if v.strip():
+            out[k] = v.strip()
+    if not (out.get("execution") or out.get("participant")):
+        raise Refused("--initiated-by names the run (its execution or participant). Nothing was changed")
+    return {**out, "through": "initiate_release"}
+
+
+def initiator_words(who: dict) -> str:
+    parts = [f"the run {who['execution']}" if who.get("execution") else "a run"]
+    if who.get("participant"):
+        parts.append(f"of participant {who['participant']}")
+    if who.get("runtime"):
+        parts.append(f"on {who['runtime']}")
+    if who.get("work"):
+        parts.append(f"carrying Work {who['work']}")
+    return " ".join(parts) + f", through {who.get('through') or 'initiate_release'}"
+
+
 def cmd_deploy(cfg: Config, a) -> int:
     env = cfg.env(a.environment)
     if env["role"] == "production":
         raise Refused("production takes releases through `promote`, which checks the gates")
     cfg.release(a.release)
+    who = initiator(getattr(a, "initiated_by", None))
+    if who and env["role"] != "test":
+        raise Refused("only a TEST deploy is initiated by a run (--initiated-by). Nothing was changed")
     check_only = getattr(a, "check_only", False)
     if check_only:
         # CHECKS ONLY: the governed operation's preflight. It carries no owner's words (nothing
@@ -3175,12 +3235,17 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
         print(json.dumps({"ok": True, "release": a.release, "environment": a.environment,
                           "preflight": kind}, indent=1))
         return 0
-    print(json.dumps(switch(cfg, a.environment, a.release, extra={"deployment": deployment_record(kind, passed)},
+    who = initiator(getattr(a, "initiated_by", None))
+    extra = {"deployment": deployment_record(kind, passed)}
+    if who:
+        extra["initiated_by"] = who
+        lifecycle_log(cfg, a.release, f"deploy {a.environment}", "initiated by a run", who)
+    print(json.dumps(switch(cfg, a.environment, a.release, extra=extra,
                             why="candidate deployed for testing"
                                 + (f" (REPLACES integrated work: {replaces})" if dropped else ""),
                             approved=a.owner_approved, interrupt_runs=a.interrupt_runs,
                             migrate=a.migrate,
-                            wait_for_runs=getattr(a, "wait_for_runs", 0.0)), indent=1))
+                            wait_for_runs=getattr(a, "wait_for_runs", 0.0), initiated_by=who), indent=1))
     return 0
 
 
@@ -3438,6 +3503,8 @@ def main(argv=None) -> int:
     d.add_argument("--qualification-override", help="the owner's words for deploying to TEST a release "
                    "whose tree has no passing recorded tests (`record RELEASE tests` before TEST); recorded first")
     d.add_argument("--check-only", action="store_true", help=argparse.SUPPRESS)
+    d.add_argument("--initiated-by", help="TEST only: a JSON object naming the run that initiated this "
+                   "deploy (initiate_release passes it); recorded as provenance, never authority")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")

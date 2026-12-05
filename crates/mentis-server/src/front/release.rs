@@ -125,9 +125,34 @@ fn tooling_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Tooling, (u16,
     })
 }
 
-fn invocation(args: &Map<String, Value>) -> Result<(Invocation, Option<String>), (u16, Value)> {
+fn invocation(
+    args: &Map<String, Value>,
+    initiator: Option<&Value>,
+) -> Result<(Invocation, Option<String>), (u16, Value)> {
     let (release, wait, key) = checked(args)?;
-    Ok((invocation_with(tooling()?, release, wait)?, key))
+    Ok((invocation_with(tooling()?, release, wait, initiator)?, key))
+}
+
+/// E-22: who initiated the deploy, for its record: the calling run as the door's grant names it
+/// (never anything the run sends). Provenance only: the release tool records it and it waives
+/// nothing. `None` when the grant names neither the run's execution nor its participant.
+pub fn initiator(identity: Option<&super::grants::Identity>) -> Option<Value> {
+    let identity = identity?;
+    let mut out = Map::new();
+    for (field, value) in [
+        ("execution", &identity.instance),
+        ("participant", &identity.participant),
+        ("runtime", &identity.runtime),
+        ("work", &identity.expectation),
+        ("conversation", &identity.conversation),
+        ("run", &identity.run),
+        ("persona", &identity.persona),
+    ] {
+        if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            out.insert(field.into(), Value::String(value.chars().take(200).collect()));
+        }
+    }
+    (out.contains_key("execution") || out.contains_key("participant")).then_some(Value::Object(out))
 }
 
 /// The operation's own arguments, checked before anything about the tool is read: the release,
@@ -224,8 +249,9 @@ fn invocation_with(
     tooling: Tooling,
     release: String,
     wait: u64,
+    initiator: Option<&Value>,
 ) -> Result<Invocation, (u16, Value)> {
-    let args = vec![
+    let mut args = vec![
         "--config".into(),
         tooling.config.to_string_lossy().into_owned(),
         "deploy".into(),
@@ -234,6 +260,10 @@ fn invocation_with(
         "--wait-for-runs".into(),
         wait.to_string(),
     ];
+    if let Some(initiator) = initiator {
+        args.push("--initiated-by".into());
+        args.push(initiator.to_string());
+    }
     Ok(Invocation {
         tooling,
         release,
@@ -388,8 +418,8 @@ fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
     Ok((pid, log))
 }
 
-pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
-    let (call, key) = match invocation(args) {
+pub async fn answer(args: &Map<String, Value>, initiator: Option<Value>) -> (u16, String) {
+    let (call, key) = match invocation(args, initiator.as_ref()) {
         Ok(called) => called,
         Err((status, body)) => return (status, body.to_string()),
     };
@@ -636,7 +666,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key.as_deref(), Some("k-1"));
-        let call = invocation_with(tooling_under_test(), release, wait).unwrap();
+        let call = invocation_with(tooling_under_test(), release, wait, None).unwrap();
         assert_eq!(
             call.args,
             [
@@ -661,6 +691,7 @@ mod tests {
             json!({"release": "r1", "environment": "production"})
                 .as_object()
                 .unwrap(),
+            None,
         )
         .unwrap_err();
         assert_eq!(status, 403);
@@ -732,7 +763,7 @@ mod tests {
         let mut tooling = tooling_under_test();
         tooling.logs = logs.clone();
         let call = |release: &str, wait: u64| {
-            invocation_with(tooling.clone(), release.into(), wait).unwrap()
+            invocation_with(tooling.clone(), release.into(), wait, None).unwrap()
         };
         let kept = Kept::of(&call("r1", 30), "key-a");
         assert_eq!(kept.earlier().unwrap(), None, "a new key was never sent");
@@ -775,5 +806,45 @@ mod tests {
         kept.forget();
         assert_eq!(kept.earlier().unwrap(), None);
         let _ = std::fs::remove_dir_all(&logs);
+    }
+
+    /// E-22: the deploy's record names the run that initiated it. The initiator comes from the
+    /// door's grant only, rides into both the checks-only preflight and the deploy, and changes
+    /// nothing about what is checked or which deploy runs (the op_key's arguments are the same).
+    #[test]
+    fn the_initiating_run_from_the_grant_reaches_the_release_tool_as_provenance() {
+        use super::super::grants::Identity;
+        let identity = Identity {
+            instance: Some("exe-1".into()),
+            participant: Some("ent-carrier".into()),
+            runtime: Some("claude".into()),
+            expectation: Some("opr-work".into()),
+            conversation: Some("ent-conv".into()),
+            run: None,
+            persona: Some("  ".into()),
+            host: Some("a claimed host is not provenance of a deploy".into()),
+        };
+        let who = initiator(Some(&identity)).unwrap();
+        assert_eq!(
+            who,
+            json!({"execution": "exe-1", "participant": "ent-carrier", "runtime": "claude",
+                   "work": "opr-work", "conversation": "ent-conv"})
+        );
+        assert_eq!(initiator(None), None);
+        assert_eq!(
+            initiator(Some(&Identity {
+                runtime: Some("claude".into()),
+                ..Identity::default()
+            })),
+            None,
+            "a grant that names no run names no initiator"
+        );
+        let call = invocation_with(tooling_under_test(), "r1".into(), 30, Some(&who)).unwrap();
+        assert_eq!(&call.args[7], "--initiated-by");
+        let carried: Value = serde_json::from_str(&call.args[8]).unwrap();
+        assert_eq!(carried, who);
+        assert_eq!(call.args.len(), 9);
+        let plain = invocation_with(tooling_under_test(), "r1".into(), 30, None).unwrap();
+        assert_eq!(Kept::of(&call, "k").asked, Kept::of(&plain, "k").asked);
     }
 }

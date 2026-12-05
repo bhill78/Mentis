@@ -420,7 +420,11 @@ pub(super) async fn answer(
         } else if op == super::release::OP
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {
-            super::release::answer(&args).await
+            super::release::answer(
+                &args,
+                super::release::initiator(granted.grant().identity.as_ref()),
+            )
+            .await
         } else if turns::MOVED.contains(&op.as_str())
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {

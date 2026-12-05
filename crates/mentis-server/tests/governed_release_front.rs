@@ -286,6 +286,9 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let config = tooling[2].1.to_string_lossy().into_owned();
+    // E-22: the run that initiated the deploy, as the door's grant names it (never anything the
+    // run sent), rides into the checks and the deploy, so the deploy record names it
+    let initiated = json!({"execution": "exe-allowed", "runtime": "release-test"}).to_string();
     let expected = |extra: &[&str]| {
         let mut args = vec![
             "--config",
@@ -295,6 +298,8 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
             "ready",
             "--wait-for-runs",
             "37",
+            "--initiated-by",
+            initiated.as_str(),
         ];
         args.extend_from_slice(extra);
         json!(args)

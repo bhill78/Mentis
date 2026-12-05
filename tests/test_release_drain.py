@@ -773,3 +773,59 @@ def test_the_tool_drains_a_real_server_through_its_owner_route(world):
     now = drain.read(st)["draining"]
     assert now["phase"] == "stopping" and me.STOP_BEFORE_KILL_MAX_S < now["lasts_s"] <= me.STOP_DRAIN_S
     assert me._drain_clear(env, token) == "cleared" and drain.read(st)["draining"] is None
+
+
+# -- E-22: a governed deploy's record names the run that initiated it -------------------------
+
+RUN = {"execution": "exe-carrier-1", "participant": "ent-carrier", "runtime": "claude",
+       "work": "opr-work-1", "conversation": "ent-conv-1"}
+
+
+def test_a_governed_deploy_records_the_run_that_initiated_it_not_the_owner(w, monkeypatch, capsys):
+    """demoE E-22: the deploy record said the drain was `by: "the owner"` although a run started
+    the deploy through initiate_release. The server's drain route is the owner's route (the release
+    tool authenticates as the owner to use it); WHO initiated the deploy is the run, and the record
+    says so: in the drain the server holds, in the drain record and on the serving entry."""
+    rid = w.release(head(w), "r1")
+    server = Draining(w, monkeypatch)
+    assert _deploy(w, rid, initiated_by=json.dumps(RUN)) == 0
+    cur = w.cfg.serving("test")["current"]
+    assert cur["initiated_by"] == {**RUN, "through": "initiate_release"}
+    d = cur["drain"]
+    assert "exe-carrier-1" in d["by"] and "ent-carrier" in d["by"] and "opr-work-1" in d["by"]
+    assert "owner" not in d["by"]
+    assert d["route_by"] == "@brian", "what the server said of its route is kept, under its own name"
+    # the server is told whose deployment it drains for (its standing drain says so to anyone asking)
+    assert "exe-carrier-1" in server.reason and "initiate_release" in server.reason
+    assert json.loads(capsys.readouterr().out)["drain"]["by"] == d["by"]
+
+
+def test_a_deploy_nobody_initiated_through_a_run_keeps_the_servers_words(w, monkeypatch):
+    rid = w.release(head(w), "r1")
+    Draining(w, monkeypatch)
+    assert _deploy(w, rid) == 0
+    cur = w.cfg.serving("test")["current"]
+    assert "initiated_by" not in cur and cur["drain"]["by"] == "@brian" and "route_by" not in cur["drain"]
+
+
+@pytest.mark.parametrize("given, why", [
+    ("not json", "a JSON object"),
+    ("[1]", "a JSON object"),
+    (json.dumps({"execution": "e", "owner_words": "yes"}), "owner_words"),
+    (json.dumps({"execution": 7}), "text"),
+    (json.dumps({"runtime": "claude"}), "names the run"),
+    (json.dumps({"execution": "x" * 201}), "at most 200"),
+])
+def test_an_initiator_the_tool_cannot_read_refuses_and_changes_nothing(w, monkeypatch, given, why):
+    rid = w.release(head(w), "r1")
+    server = Draining(w, monkeypatch)
+    with pytest.raises(me.Refused, match=why):
+        _deploy(w, rid, initiated_by=given)
+    assert server.calls == [] and not w.cfg.serving("test").get("current")
+
+
+def test_the_initiator_is_test_only_and_the_check_only_preflight_takes_it(w, monkeypatch, capsys):
+    rid = w.release(head(w), "r1")
+    server = Draining(w, monkeypatch)
+    assert _deploy(w, rid, initiated_by=json.dumps(RUN), check_only=True) == 0
+    assert server.calls == [] and not w.cfg.serving("test").get("current")
