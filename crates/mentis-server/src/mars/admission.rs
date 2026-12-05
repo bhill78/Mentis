@@ -71,6 +71,16 @@ pub enum WorkPlace {
     },
 }
 
+/// Whether a request's `repository` names a directory to place the work by (a path, or a mapping
+/// with a `path`), rather than only describing the work (`{review_of: ...}`).
+pub fn names_a_place(repository: &Py) -> bool {
+    match repository {
+        Py::Str(_) => true,
+        Py::Dict(_) => repository.get("path").and_then(Py::as_str).is_some(),
+        _ => false,
+    }
+}
+
 /// The most requests walked back for [`WorkPlace`].
 const LINEAGE_MOST: usize = 16;
 
@@ -91,10 +101,12 @@ fn inherited_place(
         let Some(earlier) = rec.expectation(Some(&id)).map_err(policy_read)? else {
             break;
         };
+        // Only a repository that names a directory places the work; metadata such as a review's
+        // `{review_of: ...}` names no place, so the walk goes on to where the Work ran (rev3).
         if let Some(repository) = earlier
             .detail_get("repository")
             .map_err(policy_read)?
-            .filter(|value| value.truthy())
+            .filter(|value| names_a_place(value))
         {
             return Ok(Some(WorkPlace::Declared {
                 repository: repository.clone(),
@@ -404,7 +416,7 @@ fn read_in(
     let effort = optional_field(constraints.as_ref(), "effort")?;
     let node = optional_field(constraints.as_ref(), "node")?;
     // Placement only: a request that names its own repository or node is placed by what it names.
-    let inherited = if repository.is_none() && node.is_none() {
+    let inherited = if !repository.as_ref().is_some_and(names_a_place) && node.is_none() {
         inherited_place(&mut rec, &exp, &participant)?
     } else {
         None
