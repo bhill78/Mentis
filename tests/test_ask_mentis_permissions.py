@@ -349,3 +349,52 @@ def test_resume_and_delegation_use_recorded_values_without_defaults(
     assert C.of_request(cv, exp)["mode"] == "task"
     assert len([a for a in cv.history(caused_by=exp)
                 if a["act"] == "authority-granted"]) == 1
+
+
+def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(
+        world, crew, monkeypatch):
+    """E-4, bounded: the Work's explicit governed grant reaches the run it delegates, and
+    nothing else does -- not `coordinate`, not organising operations, and no governed operation
+    the parent was not granted. Refusal rows at the door for each."""
+    from tests.test_work_continuation import _op, _run, _run_child, _refused
+    from tests.test_delegate_coordinate import _present
+    from mentis.worker import GOVERNED
+    monkeypatch.setattr(
+        D, "dispatch_oracle_soon",
+        lambda st, **kw: world["sent"].append(kw))
+    cv = world["cv"]
+    cid = a_conversation(world)
+    reviewer = _present(world, cid, "@Reviewer")
+    out = say(world, cid, "organise this and release it", action="ask-mentis",
+              ask_mentis={"authority": ["coordinate", "respond", "initiate_release"]})
+    exp = out["expectation"]
+    assert set(cv.authority_in_force(exp)["operations"]) == {
+        "coordinate", "respond", "initiate_release"}
+    crew["on_run"][exp] = [lambda g: _op(
+        world, g, "delegate", participant=reviewer, work="review it")]
+    _run(world, exp)
+    child = crew["results"][-1]
+    assert "error" not in child, child
+    child_exp = child["expectation"]
+    inherited = [a for a in cv.history(caused_by=child_exp)
+                 if a["act"] == "authority-granted"]
+    assert len(inherited) == 1, inherited
+    assert inherited[0]["detail"] == {"operations": ["initiate_release"],
+                                      "source": "delegated", "origin": exp}
+    assert cv.authority_in_force(child_exp)["operations"] == ["initiate_release"]
+    assert set(cv.authority_in_force(child_exp)["operations"]) <= set(GOVERNED)
+
+    rows = {}
+
+    def child_run(g):
+        rows["coordinate"] = may_coordinate(g)
+        rows["operations"] = list(g.get("operations") or ())
+        rows["respond"] = _refused(world, g, "respond", text="an answer")
+        rows["submit_job"] = _refused(world, g, "submit_job", command="true")
+        return {}
+    crew["on_run"][child_exp] = [child_run]
+    _run_child(world, child)
+    assert rows["coordinate"] is False, rows
+    assert "coordinate" not in rows["operations"] and "respond" not in rows["operations"], rows
+    assert "submit_job" not in rows["operations"], rows
+    assert rows["respond"] and rows["submit_job"], rows

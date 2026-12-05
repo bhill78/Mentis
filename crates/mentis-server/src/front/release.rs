@@ -646,6 +646,10 @@ fn supervisor_program(
 }
 
 fn launch(call: &Invocation, log: &Path, arm: &crate::detached::ReleaseArm) -> Result<u32, String> {
+    // TEST SEAM, DEBUG BUILDS ONLY: compiled out of every release build (the release tool builds
+    // `--release`), so no product server can be made to take it. The one test that uses it sets
+    // it only in the environment of the separate helper front process it starts
+    // (`tests/governed_release_front.rs`), never in a shared test process.
     #[cfg(debug_assertions)]
     if std::env::var_os("MENTIS_TEST_RELEASE_START_FAILURE").is_some() {
         return Err("test-only supervisor starter failure".into());

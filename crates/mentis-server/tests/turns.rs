@@ -4119,6 +4119,77 @@ fn a_delegation_that_continues_another_inherits_from_it() {
     );
 }
 
+/// E-4, bounded: a delegation hands down only the GOVERNED operations in force on the Work that
+/// delegates (here `initiate_release`), never `coordinate` or organising authority, and never a
+/// governed operation the parent was not granted. Refusal rows at the door for each.
+#[test]
+fn a_delegation_passes_on_only_the_governed_authority_its_parent_holds() {
+    let (base, ids) = seeded("delegate-governed-only");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut g = answering(&ids, "dgm");
+    g["delivered"] = json!([ids["build_workflow"]]);
+    let parent = ids["runs"]["dgm"]["exp"].as_str().unwrap().to_owned();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut n = 0;
+    let mut ask = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        rust_answer(&writer, &w, &json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+            "ids": (0..20).map(|i| format!("go{n}-{i}")).collect::<Vec<_>>()}))
+    };
+    let first = ask(&g, "delegate", json!({"participant": s("builder"), "work": "build it",
+        "activity": format!("{}#build", s("build_workflow")), "op_key": "go-first"}));
+    assert_eq!(first["status"], 200, "{first}");
+    let child = first["body"]["expectation"].as_str().unwrap().to_owned();
+    let of_child = child.clone();
+    let rows = writer
+        .run(move |tx| {
+            let mut got = Vec::new();
+            tx.query(
+                "SELECT detail, execution, runtime, about FROM operational WHERE act = 'authority-granted' AND caused_by = ?1",
+                &[Param::Text(&of_child)],
+                &mut |row| {
+                    let col = |i| row.value(i).map(|v| v.text().map(str::to_owned));
+                    got.push((col(0)?, col(1)?, col(2)?, col(3)?));
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1, "exactly one inherited grant: {rows:?}");
+    let (detail, execution, runtime, about) = &rows[0];
+    let detail: Value = serde_json::from_str(detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["operations"], json!(["initiate_release"]),
+        "only the governed operation in force is handed down: {detail}");
+    assert_eq!(detail["origin"], json!(parent), "{detail}");
+    assert_eq!((execution, runtime), (&None, &None), "Conversations.grant_authority's columns");
+    let about: Value = serde_json::from_str(about.as_deref().unwrap()).unwrap();
+    assert_eq!(about, json!([parent]), "about its origin only");
+
+    // The child's run: whatever its grant claims, the door reads the authority in force.
+    let mut run = grant(&s("builder"), "E-go-child", Some(&child), &s("c1"));
+    run["scope"] = json!("organising");
+    run["operations"] = json!(["coordinate", "respond", "initiate_release", "submit_job"]);
+    let boundary = |got: &Value| got["body"]["refusal"]["boundary"].as_str().map(str::to_owned);
+    // `coordinate` is not handed down.
+    let got = ask(&run, "transfer_coordination",
+        json!({"to": s("builder"), "because": "b", "op_key": "go-t"}));
+    assert_eq!(boundary(&got).as_deref(), Some("coordination"), "{got}");
+    // Organising authority (`respond`) is not handed down: not admitted, so the refusal is left to
+    // Python's words (the Python door's refusal is `test_delegated_authority`'s).
+    let got = ask(&run, "respond", json!({"text": "an answer", "op_key": "go-r"}));
+    assert!(got["forwarded"].as_str().unwrap_or_default()
+        .contains("not admitted by the authority in force"), "{got}");
+    // A governed operation the parent never held is not handed down either.
+    let got = ask(&run, "submit_job", json!({"command": "true", "op_key": "go-j"}));
+    assert_eq!(got["status"], 403, "{got}");
+    assert!(got["body"]["error"].as_str().unwrap_or_default().contains("submit_job is held only"),
+        "{got}");
+    drop(writer);
+    task.join();
+}
+
 #[test]
 fn concurrent_delegations_of_one_key_are_recorded_once() {
     sixteen_at_once(

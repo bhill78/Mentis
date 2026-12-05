@@ -8505,7 +8505,13 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                       # execution: only `sandboxed` (`execution.mode`).
                                       **({"execution_mode": child_mode}
                                          if child_mode else {})})
-            inherited = cv.authority_in_force(parent).get("operations") or []
+            # WHAT A DELEGATION PASSES ON: only the GOVERNED operations in force on
+            # the delegating Work. Organising authority and `coordinate` are given
+            # per request by its requester and are never handed down, so a child
+            # never holds more than its parent was granted and a delegation may pass
+            # on (the Rust door's `delegate` is the same rule).
+            inherited = [o for o in (cv.authority_in_force(parent).get("operations")
+                                     or []) if o in GOVERNED]
             if inherited:
                 cv.grant_authority(
                     child, inherited, by=actor, source="delegated",

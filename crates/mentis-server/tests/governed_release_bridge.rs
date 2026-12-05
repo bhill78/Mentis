@@ -58,11 +58,13 @@ async fn start_front(scratch: &Path) -> Front {
     let dist = scratch.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
-    std::fs::copy(
-        repo_root().join("apps/fluid-web/dist/render-check.js"),
+    // The render check as the other front tests take it (`persona_front`): a checkout has no
+    // built UI, and nothing here depends on how a post renders.
+    std::fs::write(
         dist.join("render-check.js"),
+        "var MentisRenderCheck = {         extractPost: function () { return {objects: []} },         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0,                                                 problems: [], types: [], about: []} }};",
     )
-    .expect("the UI fixture build provides render-check.js");
+    .unwrap();
     std::fs::write(
         scratch.join("brain.owner-auth.json"),
         r#"{"format":1,"mode":"trusted-local"}"#,

@@ -17,7 +17,7 @@ const TOOLING: [&str; 4] = [
     "MENTIS_RELEASE_CONFIG",
     "MENTIS_RELEASE_LOGS",
 ];
-/// Set only in the helper process the tree-kill test starts (see `helper_front`).
+/// Set only in the helper processes the tree-kill and failed-start tests start (`helper_front`).
 const HELPER: &str = "GOVERNED_RELEASE_HELPER_DIR";
 
 /// The tests that set this process's environment (the release tooling variables) take turns:
@@ -105,11 +105,13 @@ async fn start_front(scratch: &Path) -> Front {
     let dist = scratch.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
-    std::fs::copy(
-        repo_root().join("apps/fluid-web/dist/render-check.js"),
+    // The render check as the other front tests take it (`persona_front`): a checkout has no
+    // built UI, and nothing here depends on how a post renders.
+    std::fs::write(
         dist.join("render-check.js"),
+        "var MentisRenderCheck = {         extractPost: function () { return {objects: []} },         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0,                                                 problems: [], types: [], about: []} }};",
     )
-    .expect("the UI fixture build provides render-check.js");
+    .unwrap();
     std::fs::write(
         scratch.join("brain.owner-auth.json"),
         r#"{"format":1,"mode":"trusted-local"}"#,
@@ -391,33 +393,21 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
 
 /// A starter failure happens after detached-armed is durable. The real door must spend that arm
 /// with a failed report and claim the waiting Work's resumption before it returns the failure.
+///
+/// The starter failure is the debug-build seam `MENTIS_TEST_RELEASE_START_FAILURE`, set ONLY in
+/// the environment of the helper process whose front answers here (`helper_front`): never in
+/// this test process, so no other test in this binary (or a helper it starts) can see it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_supervisor_start_closes_the_arm_and_resumes_the_waiting_work() {
-    let _env = PROCESS_ENV
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let scratch = scratch("failed-start");
-    let tooling = tooling(&scratch);
-    unsafe {
-        std::env::set_var("MENTIS_RUST_WRITES", "detached_report");
-        std::env::set_var("MENTIS_DISPATCH", "rust");
-        std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
-        std::env::set_var("MENTIS_TEST_RELEASE_START_FAILURE", "1");
-        for (var, value) in &tooling {
-            std::env::set_var(var, value);
-        }
-    }
-    let front = start_front(&scratch).await;
-    let allowed = grant(&front, vec!["initiate_release".into()], "exe-failed-start");
+    let (mut helper, ready) =
+        helper(&scratch, &[(START_FAILURE, "1")], "the failed-start helper front").await;
     let (status, body) = call(
-        front.address,
-        &allowed,
+        ready["address"].as_str().unwrap().parse().unwrap(),
+        ready["token"].as_str().unwrap(),
         json!({"release":"ready", "environment":"test", "op_key":"failed-start"}),
     )
     .await;
-    unsafe {
-        std::env::remove_var("MENTIS_TEST_RELEASE_START_FAILURE");
-    }
     assert_eq!(status, 503, "{body}");
     assert!(
         body["error"]
@@ -431,9 +421,9 @@ async fn a_failed_supervisor_start_closes_the_arm_and_resumes_the_waiting_work()
     .current_dir(repo_root())
     .env("PYTHONPATH", repo_root())
     .arg(repo_root().join("crates/mentis-server/tests/support/release_front_side.py"))
-    .arg(&front.brain)
+    .arg(ready["brain"].as_str().unwrap())
     .arg("failure-state")
-    .arg(front.work["expectation"].as_str().unwrap())
+    .arg(ready["expectation"].as_str().unwrap())
     .output()
     .unwrap();
     assert!(
@@ -445,8 +435,8 @@ async fn a_failed_supervisor_start_closes_the_arm_and_resumes_the_waiting_work()
     assert_eq!(state["armed"], 1, "{state}");
     assert_eq!(state["reported_failed"], 1, "{state}");
     assert_eq!(state["resumed"], 1, "{state}");
-    front.serving.abort();
-    drop(front);
+    let _ = helper.kill();
+    let _ = helper.wait();
     let _ = std::fs::remove_dir_all(scratch);
 }
 
@@ -597,34 +587,7 @@ async fn integrate_and_build_are_started_through_the_real_door_with_the_tools_an
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deploy_survives_a_kill_of_the_whole_tree_of_the_front_that_started_it() {
     let scratch = scratch("tree-kill");
-    let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
-    helper
-        .args(["helper_front", "--exact", "--ignored", "--nocapture"])
-        .env(HELPER, &scratch)
-        .env("MENTIS_RELEASE_STUB_DIR", &scratch)
-        .env("MENTIS_RUST_WRITES", "detached_report")
-        .env("MENTIS_DISPATCH", "rust")
-        .stdin(std::process::Stdio::null());
-    for (var, value) in tooling(&scratch) {
-        helper.env(var, value);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        helper.process_group(0);
-    }
-    let mut helper = helper.spawn().unwrap();
-    let ready = scratch.join("front.json");
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while !ready.is_file() {
-        assert!(Instant::now() < deadline, "the helper front never started");
-        assert!(
-            helper.try_wait().unwrap().is_none(),
-            "the helper front exited"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let ready: Value = serde_json::from_str(&std::fs::read_to_string(ready).unwrap()).unwrap();
+    let (mut helper, ready) = helper(&scratch, &[], "the tree-kill helper front").await;
     let (status, body) = call(
         ready["address"].as_str().unwrap().parse().unwrap(),
         ready["token"].as_str().unwrap(),
@@ -660,10 +623,53 @@ async fn the_deploy_survives_a_kill_of_the_whole_tree_of_the_front_that_started_
     let _ = std::fs::remove_dir_all(scratch);
 }
 
-/// Not a test of its own: the front that `the_deploy_survives_...` starts in a separate process
-/// (and then kills with its whole tree). Without its environment it does nothing.
+/// The debug-build seam that makes the release supervisor's starter fail (`front::release`). It
+/// is only ever set on a helper process's own environment (`helper`).
+const START_FAILURE: &str = "MENTIS_TEST_RELEASE_START_FAILURE";
+
+/// Start `helper_front` in a separate process with the release tooling and `extra` in ITS
+/// environment only (the seam is removed unless `extra` names it), and wait for its front.
+async fn helper(
+    scratch: &Path,
+    extra: &[(&str, &str)],
+    what: &str,
+) -> (std::process::Child, Value) {
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
+    helper
+        .args(["helper_front", "--exact", "--ignored", "--nocapture"])
+        .env(HELPER, scratch)
+        .env("MENTIS_RELEASE_STUB_DIR", scratch)
+        .env("MENTIS_RUST_WRITES", "detached_report")
+        .env("MENTIS_DISPATCH", "rust")
+        .env_remove(START_FAILURE)
+        .stdin(std::process::Stdio::null());
+    for (var, value) in tooling(scratch) {
+        helper.env(var, value);
+    }
+    for (var, value) in extra {
+        helper.env(var, value);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        helper.process_group(0);
+    }
+    let mut helper = helper.spawn().unwrap();
+    let ready = scratch.join("front.json");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !ready.is_file() {
+        assert!(Instant::now() < deadline, "{what} never started");
+        assert!(helper.try_wait().unwrap().is_none(), "{what} exited");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ready: Value = serde_json::from_str(&std::fs::read_to_string(ready).unwrap()).unwrap();
+    (helper, ready)
+}
+
+/// Not a test of its own: the front that `the_deploy_survives_...` and the failed-start test
+/// start in a separate process. Without its environment it does nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "run only as the helper process of the tree-kill test"]
+#[ignore = "run only as the helper process of the tree-kill and failed-start tests"]
 async fn helper_front() {
     let Some(scratch) = std::env::var_os(HELPER).map(PathBuf::from) else {
         return;
@@ -673,7 +679,9 @@ async fn helper_front() {
     let partial = scratch.join("front.partial");
     std::fs::write(
         &partial,
-        json!({"address": front.address.to_string(), "token": token}).to_string(),
+        json!({"address": front.address.to_string(), "token": token,
+               "brain": front.brain.to_string_lossy(),
+               "expectation": front.work["expectation"]}).to_string(),
     )
     .unwrap();
     std::fs::rename(partial, scratch.join("front.json")).unwrap();

@@ -45,8 +45,9 @@ const ORGANISING: [&str; 7] = [
     "coordinate",
 ];
 
-/// Operations that only a Work-specific explicit grant may carry.
-const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
+/// Operations that only a Work-specific explicit grant may carry. They are also the only
+/// authority a delegation passes on (`delegate`): organising authority and `coordinate` never are.
+pub(crate) const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
 
 /// What the author's spec says about what the work may do.
 #[derive(Clone, Copy)]

@@ -398,6 +398,9 @@ def seed(root, disputed=False, closing=False, fresh=False):
         attributed_to=owner)
     answerable("dg", "@Coach build the change with help",
                ops=["submit_job", "initiate_release"])
+    # Work that may coordinate, answer and release: what it delegates inherits only the release.
+    answerable("dgm", "@Coach organise and release it",
+               ops=["coordinate", "respond", "initiate_release"])
     # A request that declares the directory its work is done in, with its run.
     drt = cv.say(c1, owner, [text("@Coach build it in the repository")])
     declares = cv.expect(drt, of=coach, kind="result", by=owner,
