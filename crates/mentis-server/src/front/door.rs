@@ -1258,6 +1258,11 @@ async fn turn_answer(
     // ONE JOB, AND A SECOND GIVEN THE CATALOGUES only when the first says it must judge a runtime
     // against them (`turns::NEEDS_OFFERS`): the first wrote nothing (a forward rolls it back).
     let mut offers: Option<Vec<crate::mars::NodeOffer>> = None;
+    // The linked nodes' job catalogue, synchronous and in-memory (unlike `offers`, it needs no
+    // round trip): given only to `submit_job`, so it can tell an unplaceable job apart from one
+    // that needs the owner's consent, before any question is opened.
+    let job_nodes: Option<Vec<crate::front::jobs::NodeJobs>> =
+        (op == "submit_job").then(|| crate::front::jobs::linked_node_jobs(shared));
     let ran = loop {
         let judged = offers.is_some();
         let (writer, window, bundle, report_at) = (
@@ -1269,6 +1274,7 @@ async fn turn_answer(
         let (grant, op, parsed, offered) =
             (grant.clone(), op.clone(), parsed.clone(), offers.take());
         let exact = exact.clone();
+        let job_nodes = job_nodes.clone();
         let ran = tokio::task::spawn_blocking(move || {
             writer.run(move |tx| {
                 let now = SystemTime::now()
@@ -1285,6 +1291,7 @@ async fn turn_answer(
                     token: &token,
                     offers: offered.as_deref(),
                     exact: exact.as_deref(),
+                    job_nodes: job_nodes.as_deref(),
                 };
                 turns::job(tx, &op, &grant, &parsed, &mut world)
             })

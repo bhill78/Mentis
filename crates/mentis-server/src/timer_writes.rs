@@ -288,6 +288,7 @@ pub fn run(
             token: &token,
             offers: None,
             exact: None,
+            job_nodes: None,
         };
         match decide(&mut rec, &mut world, &post, &block, &body) {
             Ok((done, true)) => Ok(done),

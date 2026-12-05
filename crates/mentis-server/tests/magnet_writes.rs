@@ -147,6 +147,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             token: &token,
             offers: None,
             exact: None,
+            job_nodes: None,
         };
         turns::job(tx, op, &g, &args, &mut world)
     });

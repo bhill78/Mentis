@@ -11,6 +11,7 @@ use mentis_ops::window::Window;
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
 use mentis_server::artifacts::Grant;
+use mentis_server::front::jobs::NodeJobs;
 use mentis_server::jobs::{self, JobEnd};
 use mentis_server::leases::Answer;
 use mentis_server::turns::{self, World};
@@ -121,6 +122,22 @@ impl Brain {
         + Send
         + 'static,
     ) -> Result<T, mentis_record::write::WriteError> {
+        self.with_world_and_nodes(None, f)
+    }
+
+    /// [`Brain::with_world`], with the linked nodes' job catalogue the door would give
+    /// `submit_job` synchronously (`turns::World::job_nodes`); `None` as every other test does.
+    fn with_world_and_nodes<T: Send + 'static>(
+        &self,
+        job_nodes: Option<Vec<NodeJobs>>,
+        f: impl FnOnce(
+            &mut mentis_record::write::Txn<'_>,
+            &Path,
+            &mut World<'_>,
+        ) -> Result<T, mentis_record::write::WriteError>
+        + Send
+        + 'static,
+    ) -> Result<T, mentis_record::write::WriteError> {
         let window = self.window.clone();
         let bundle = window.bundle().expect("the render bundle reads");
         let root = self.root.clone();
@@ -140,15 +157,27 @@ impl Brain {
                 token: &token,
                 offers: None,
                 exact: None,
+                job_nodes: job_nodes.as_deref(),
             };
             f(tx, &root, &mut world)
         })
     }
 
     fn op(&self, grant: &Grant, op: &str, args: Value) -> Value {
+        self.op_with_nodes(grant, op, args, None)
+    }
+
+    /// [`Brain::op`], with the linked nodes' job catalogue `submit_job` would be given.
+    fn op_with_nodes(
+        &self,
+        grant: &Grant,
+        op: &str,
+        args: Value,
+        job_nodes: Option<Vec<NodeJobs>>,
+    ) -> Value {
         let grant = grant.clone();
         let op = op.to_owned();
-        let ran = self.with_world(move |tx, _, world| {
+        let ran = self.with_world_and_nodes(job_nodes, move |tx, _, world| {
             let args = pyjson::loads(&args.to_string()).unwrap();
             turns::job(tx, &op, &grant, &args, world)
         });
@@ -506,6 +535,199 @@ fn a_job_needs_the_work_s_grant_and_is_held_to_the_run_s_consent() {
     );
     assert_eq!(acts(&root, "detached-armed").len(), before);
     assert_eq!(forms(&root), n);
+}
+
+/// F-L2: a job no linked node could ever take (its platform) is reported `failed` at once by the
+/// scheduler, with each node's reason, and never opens an owner question -- the owner's answer to
+/// it could never matter, since no node could run the job whatever the answer (`docs/node-jobs.md`,
+/// `jobs.rs::submit_job`'s `unplaceable` check ahead of `judged_for`).
+#[test]
+fn a_job_no_node_could_ever_take_opens_no_owner_question() {
+    let (root, ids) = seeded("unplaceable");
+    let brain = Brain::open(&root);
+    let grant = r1(&ids);
+    brain.grant_jobs(&ids);
+    // No consent recorded for this request: ordinary steps would ask the owner (as the held test
+    // above shows for the same steps) if the job ever reached that judgement.
+    let forms = |root: &Path| acts(root, "decision-form").len();
+    let armed_count = |root: &Path| acts(root, "detached-armed").len();
+    let seeded_forms = forms(&root);
+    let seeded_armed = armed_count(&root);
+
+    // Nodes linked now, none declaring the job's platform.
+    let nodes = vec![
+        NodeJobs::of(
+            "legion",
+            &json!({"jobs": {"slots": 2, "cpus": 8, "memoryMb": 16_000, "repos": [],
+                              "platform": "linux-x86_64"},
+                    "capabilities": [], "commit": mentis_server::mars::build_commit()}),
+        )
+        .unwrap(),
+        NodeJobs::of(
+            "devbox",
+            &json!({"jobs": {"slots": 1, "cpus": 4, "memoryMb": 8_000, "repos": [],
+                              "platform": "windows-x86_64"},
+                    "capabilities": [], "commit": mentis_server::mars::build_commit()}),
+        )
+        .unwrap(),
+    ];
+
+    let mut job = submitted(&ids, "njx1");
+    job["platform"] = json!("macos-aarch64");
+    job["workspace"] = Value::Null;
+
+    let answer = brain.op_with_nodes(&grant, "submit_job", job, Some(nodes.clone()));
+    assert_eq!(answer["status"], 200, "{answer}");
+    let body = &answer["body"];
+    assert!(
+        body.get("held_for_owner").is_none(),
+        "an unplaceable job opens no owner question: {body}"
+    );
+    assert!(
+        body["run_jobs"][0].get("held").is_none(),
+        "an unplaceable job is never held: {body}"
+    );
+    let operation = body["operation"].as_str().unwrap().to_owned();
+    assert_eq!(
+        armed_count(&root),
+        seeded_armed + 1,
+        "the job is still armed and enqueued normally"
+    );
+    assert_eq!(
+        forms(&root),
+        seeded_forms,
+        "no decision-form act was written: no question was opened"
+    );
+    let forced_unplaceable = body["run_jobs"][0]["forced_unplaceable"]
+        .as_str()
+        .expect("submit_job's own finding rides along on the run, sticky (F-L2-R1)")
+        .to_owned();
+
+    // The scheduler (`front::jobs::Jobs::decide`, as `Runner::pump` calls it) finds it
+    // unplaceable, each node's reason joined, and never queues it.
+    let scheduler = mentis_server::front::jobs::Jobs::default();
+    scheduler.enqueue_for(&operation, None, body["job"].clone(), Some(forced_unplaceable));
+    let decided = scheduler.decide(&nodes);
+    assert!(decided.start.is_empty(), "{decided:?}");
+    assert_eq!(decided.unplaceable.len(), 1);
+    let why = &decided.unplaceable[0].1;
+    assert!(why.contains("no linked node can take it"), "{why}");
+    assert!(why.contains("the job needs macos-aarch64"), "{why}");
+
+    // Reported exactly as `Runner::pump` reports an unplaceable job: `failed`, with why.
+    let end = JobEnd {
+        result: "failed",
+        summary: format!("The job was not run: {why}."),
+        node: None,
+        said: Value::Null,
+    };
+    let (reported, _) = brain.report(&operation, end);
+    assert_eq!(reported["status"], 200, "{reported}");
+    let mine = acts(&root, "detached-reported")
+        .into_iter()
+        .find(|a| a["detail"]["operation"] == json!(operation))
+        .expect("the job's report");
+    assert_eq!(mine["detail"]["result"], "failed");
+    assert!(
+        mine["detail"]["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no linked node can take it"),
+        "{mine}"
+    );
+    assert_eq!(
+        forms(&root),
+        seeded_forms,
+        "still no decision-form act after the report"
+    );
+}
+
+/// F-L2-R1: a job whose steps would need the owner's permission, and that was unplaceable at
+/// submission, stays unplaceable and un-asked even where a node declaring what it needs connects
+/// before the scheduler's decide-time -- the submission-time finding is sticky, so the question
+/// that was pointless at submission can never become a bypass by a later catalogue change.
+#[test]
+fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_later() {
+    let (root, ids) = seeded("sticky-consent");
+    let brain = Brain::open(&root);
+    let grant = r1(&ids);
+    brain.grant_jobs(&ids);
+    // No consent recorded: this destructive step would ask the owner (as the held test above
+    // shows for the same kind of step) if the job ever reached that judgement.
+    let forms = |root: &Path| acts(root, "decision-form").len();
+    let seeded_forms = forms(&root);
+
+    // Nodes linked at submission, none declaring the job's platform.
+    let node_of = |id: &str, platform: &str| {
+        NodeJobs::of(
+            id,
+            &json!({"jobs": {"slots": 2, "cpus": 8, "memoryMb": 16_000, "repos": [],
+                              "platform": platform},
+                    "capabilities": ["build:rust"], "commit": mentis_server::mars::build_commit()}),
+        )
+        .unwrap()
+    };
+    let submission_nodes = vec![node_of("legion", "linux-x86_64")];
+
+    let mut job = submitted(&ids, "njx-sticky");
+    job["platform"] = json!("macos-aarch64");
+    job["workspace"] = Value::Null;
+    job["steps"] = json!([{"name": "s", "argv": ["rm", "-rf", "/srv/data"], "cwd": "."}]);
+
+    let answer = brain.op_with_nodes(&grant, "submit_job", job, Some(submission_nodes.clone()));
+    assert_eq!(answer["status"], 200, "{answer}");
+    let body = &answer["body"];
+    assert!(
+        body.get("held_for_owner").is_none(),
+        "unplaceable at submission, so no question is opened even for a step that would need one: {body}"
+    );
+    assert!(
+        body["run_jobs"][0].get("held").is_none(),
+        "an unplaceable job is never held: {body}"
+    );
+    assert_eq!(
+        forms(&root),
+        seeded_forms,
+        "no decision-form act was written: the question was never opened"
+    );
+    let forced_unplaceable = body["run_jobs"][0]["forced_unplaceable"]
+        .as_str()
+        .expect("submit_job's own finding rides along on the run, sticky (F-L2-R1)")
+        .to_owned();
+    let operation = body["operation"].as_str().unwrap().to_owned();
+
+    // A node declaring the job's platform connects before the scheduler's decide-time: without
+    // the correction, this node would make the job look placeable and it would run unjudged.
+    let decide_time_nodes = vec![
+        node_of("legion", "linux-x86_64"),
+        node_of("newcomer", "macos-aarch64"),
+    ];
+    assert!(
+        decide_time_nodes[1].could_take(&body["job"]).is_ok(),
+        "the newcomer could now take the job, were its consent ever judged"
+    );
+    let scheduler = mentis_server::front::jobs::Jobs::default();
+    scheduler.enqueue_for(
+        &operation,
+        None,
+        body["job"].clone(),
+        Some(forced_unplaceable.clone()),
+    );
+    let decided = scheduler.decide(&decide_time_nodes);
+    assert!(
+        decided.start.is_empty(),
+        "never started, however the live catalogue now looks: {decided:?}"
+    );
+    assert_eq!(decided.unplaceable.len(), 1);
+    assert_eq!(
+        decided.unplaceable[0].1, forced_unplaceable,
+        "the original submission-time reason stands, not one recomputed against the newcomer"
+    );
+    assert_eq!(
+        forms(&root),
+        seeded_forms,
+        "still no decision-form act: the newcomer never triggers the question either"
+    );
 }
 
 /// Every act of kind `act` in the Brain, oldest first, read through a read-only connection.
