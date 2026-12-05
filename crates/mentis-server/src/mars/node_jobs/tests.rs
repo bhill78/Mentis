@@ -707,3 +707,73 @@ async fn a_checkout_first_says_whether_the_commit_is_here() {
         json!(["git", "cat-file", "-e", "551f5be8^{commit}"])
     );
 }
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Run a placed job's own workspace steps (as MARS would, in order), stopping at the first
+/// failure: which step failed, or `None`.
+fn run_workspace_steps(sent: &Value) -> Option<String> {
+    for step in sent["params"]["steps"].as_array().unwrap() {
+        let name = step["name"].as_str().unwrap_or("");
+        if !name.starts_with("workspace:") {
+            continue;
+        }
+        let argv: Vec<&str> = step["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        let ok = std::process::Command::new(argv[0])
+            .args(&argv[1..])
+            .current_dir(step["cwd"].as_str().unwrap())
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if !ok {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// B4c: a slot's checkout kept from an earlier `--job-repo` declaration fetches from the source
+/// the node declares now, so a commit only there is reachable (the old `origin` never had it).
+#[tokio::test]
+async fn a_kept_checkout_fetches_from_the_source_declared_now_not_its_old_origin() {
+    let root = Root::new("redeclared");
+    let sources = root.0.join("sources");
+    let a = sources.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    git_in(&a, &["init", "-q"]);
+    std::fs::write(a.join("f"), "1").unwrap();
+    git_in(&a, &["add", "f"]);
+    git_in(&a, &["commit", "-qm", "one"]);
+    let first = git_in(&a, &["rev-parse", "HEAD"]);
+    git_in(&sources, &["clone", "-q", "a", "b"]);
+    let b = sources.join("b");
+    std::fs::write(b.join("f"), "2").unwrap();
+    git_in(&b, &["commit", "-qam", "two"]);
+    let second = git_in(&b, &["rev-parse", "HEAD"]);
+
+    let declared = |source: &Path| {
+        let mut config = config(&root, 1);
+        config.repos = [("mentis".to_string(), source.display().to_string())].into();
+        Placer::new(config).with_free(plenty)
+    };
+    let job = |commit: &str| {
+        asked(1, "j", json!({"workspace": {"repo": "mentis", "commit": commit}}), json!([{"argv": ["x"]}]))
+    };
+    let sent = forwarded(declared(&a).apply(job(&first)).await);
+    assert_eq!(run_workspace_steps(&sent), None, "{sent}");
+    // The node now declares B; the slot keeps its checkout (cloned from A).
+    let sent = forwarded(declared(&b).apply(job(&second)).await);
+    let steps = sent["params"]["steps"].as_array().unwrap();
+    assert!(steps.iter().all(|s| s["name"] != "workspace: clone"), "{sent}");
+    assert_eq!(run_workspace_steps(&sent), None, "{sent}");
+}

@@ -545,9 +545,21 @@ impl Placer {
                         &checkouts,
                     ));
                 }
+                // From the source the node declares NOW, never the slot's remembered `origin`: a
+                // checkout kept from an earlier declaration would otherwise fetch the old source
+                // (B4c: devbox kept fetching its local mirror after declaring GitHub).
                 steps.push(step(
                     "workspace: fetch",
-                    &["git", "fetch", "--quiet", "--force", "--tags", "origin"],
+                    &[
+                        "git",
+                        "fetch",
+                        "--quiet",
+                        "--force",
+                        "--tags",
+                        "--",
+                        source,
+                        "+refs/heads/*:refs/remotes/origin/*",
+                    ],
                     &ws,
                 ));
                 // Whether this node's source has the commit at all: when it has not, the server
