@@ -104,6 +104,8 @@ class World:
         monkeypatch.setattr(me, "observe", observe)
         monkeypatch.setattr(me, "_answering", lambda e: self.is_up(e["name"]))
         monkeypatch.setattr(me, "_open_runs", lambda e: self.runs[e["name"]])
+        self.rows = {"prod": None, "test": None}     # what /api/working lists (None: could not say)
+        monkeypatch.setattr(me, "_open_rows", lambda e: self.rows[e["name"]])
         self.unheld = {"prod": {}, "test": {}}       # run id -> when it started
         self.server_started = 5000.0
         monkeypatch.setattr(me, "_server_started", lambda e: self.server_started)

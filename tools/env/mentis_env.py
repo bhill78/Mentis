@@ -838,7 +838,8 @@ def promotion_needs(cfg: "Config", rid: str) -> list[str]:
             out.append(f"--interrupt-runs (whether runs are in flight on {prod_name} could not be read)")
         elif runs:
             out.append(f"--wait-for-runs SECONDS or --interrupt-runs ({runs} run(s) are in flight "
-                       f"on {prod_name} now: a wait drains and holds new work until they end; "
+                       f"on {prod_name} now: a wait holds new work for its last "
+                       f"{int(DRAIN_HOLD_MAX_S)} s at most; "
                        f"--interrupt-runs ends them, with the owner's words)")
     serving = observe(cfg, prod_name).get("serves_release") if _answering(prod) else \
         (cfg.serving(prod_name).get("current") or {}).get("release")
@@ -1275,10 +1276,12 @@ def cmd_production(cfg: "Config", a) -> int:
             runs = _open_runs(prod_env)
             if runs is None or runs:
                 raise Refused(f"{prod}: " + ("could not read whether runs are in flight" if runs is None
-                                             else f"{runs} run(s) are in flight and a restart ends them")
+                                             else f"{runs} run(s) are in flight and a restart ends them"
+                                                  f" (in flight: {in_flight_words(prod_env)})")
                               + ". Nothing was pushed or stopped: wait for the work to finish, or "
                                 "pass --wait-for-runs SECONDS to drain production and wait for it "
-                                "(new work is held and resumes after the switch; no run is ended)")
+                                f"(new work is held for {int(DRAIN_HOLD_MAX_S)} s at most and resumes after the switch; "
+                                "no run is ended)")
         # every repository is checked before anything is pushed to any of them, and each push
         # is on the record the moment it happens: a later failure cannot hide an earlier push
         for name, commit in wanted:
@@ -1990,6 +1993,29 @@ def _open_rows(env: dict):
     return got["open"]
 
 
+def _activity_words(at) -> str:
+    if isinstance(at, (int, float)) and at > 0:
+        ago = max(0, int(time.time() - at))
+        return (time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+                + (f", {ago // 3600} h {ago % 3600 // 60} min ago" if ago >= 3600 else f", {ago // 60} min ago"))
+    return str(at) if at else "not recorded"
+
+
+def in_flight_words(env: dict, most: int = 20) -> str:
+    """The runs this server holds, each with its runtime, state and LAST ACTIVITY (the record's
+    `at`), for a refusal: the owner or the agent decides what to do about them (owner 12-05 09:20).
+    Whether a run is stale is not judged here (longrun's Work lifecycle reports that)."""
+    rows = _open_rows(env)
+    if rows is None:
+        return "the runs in flight could not be listed"
+    held = [r for r in rows if r.get("held_here")]
+    if not held:
+        return "none is listed now"
+    said = [f"{r.get('run')} ({r.get('runtime') or 'runtime ?'}, {r.get('state') or 'state ?'}, "
+            f"last activity {_activity_words(r.get('at') or r.get('started_at'))})" for r in held[:most]]
+    return "; ".join(said) + (f"; and {len(held) - most} more" if len(held) > most else "")
+
+
 class _NoDrain(Exception):
     """The server was not asked to drain and is not draining: it has no such route (a release
     from before the drain), or the request never reached it."""
@@ -1998,6 +2024,15 @@ class _NoDrain(Exception):
 #: How often a waiting switch asks a draining server again. Each ask is the owner-authorized
 #: call that keeps it draining (the server lets a drain go by itself after 120 s without one).
 DRAIN_ASK_EVERY_S = 5.0
+
+#: THE LONGEST A DEPLOYMENT'S DRAIN HOLDS NEW WORK (owner 12-05 09:20: a production deploy's
+#: drain held every new owner post for 30 min while it waited for a stale run). A longer
+#: `--wait-for-runs` waits WITHOUT holding anything until its last DRAIN_HOLD_MAX_S (or until no
+#: run is in flight), and only then drains; a refusal lists the runs in flight with their last
+#: activity (`in_flight_words`).
+DRAIN_HOLD_MAX_S = 180.0
+#: How often a wait that holds nothing looks again at the runs in flight.
+QUIET_LOOK_EVERY_S = 5.0
 
 #: WHAT `stop_env` MAY TAKE, EVERY STEP BY NAME. Each step between the server's last answer
 #: and the kill of the backend (which is what starts runs) has its own timeout, and a step
@@ -2165,8 +2200,20 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
 
     THE DRAIN IS THIS CALL'S OWN: the server's first answer names it (`id`), every later call
     here and by the caller names it back, and only it is ever cleared. A server already
-    draining for somebody else is refused, untouched."""
+    draining for somebody else is refused, untouched.
+
+    THE HOLD IS BOUNDED (owner 12-05 09:20): nothing is held while the wait still has more than
+    DRAIN_HOLD_MAX_S to go -- the runs in flight are only looked at, every QUIET_LOOK_EVERY_S, and
+    the drain begins as soon as none is (or the last DRAIN_HOLD_MAX_S begins). Once draining, it
+    holds new work for DRAIN_HOLD_MAX_S at most, whatever the wait asked for."""
     t0 = time.monotonic()
+    unheld_until = t0 + max(0.0, wait_s - DRAIN_HOLD_MAX_S)
+    while time.monotonic() < unheld_until:
+        if _open_runs(env) == 0:
+            break                        # nothing in flight now: drain (it reads `held` itself)
+        time.sleep(max(0.0, min(QUIET_LOOK_EVERY_S, unheld_until - time.monotonic())))
+    held_from = time.monotonic()
+    deadline = min(t0 + wait_s, held_from + DRAIN_HOLD_MAX_S)
     try:
         got = _drain_ask(env, True, reason)
     except _NoDrain as exc:
@@ -2204,7 +2251,7 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
             if held == 0 and listed is None:
                 raise Refused(f"{env['name']}: could not read whether runs are in flight. Nothing was "
                               f"stopped: wait for the work to finish")
-            left = t0 + wait_s - time.monotonic()
+            left = deadline - time.monotonic()
             if left <= 0:
                 n = held or listed
                 d = got.get("draining") or {}
@@ -2213,12 +2260,14 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
                 quiet = True
                 said = _drain_clear(env, token)
                 raise Refused(f"{env['name']}: {n} run(s) are in flight and a restart ends them"
-                              + (f" (waited {int(wait_s)} s for them, with the server "
+                              + (f" (waited {int(time.monotonic() - t0)} s for them, the last "
+                                 f"{int(time.monotonic() - held_from)} s with the server "
                                  + ("holding new work and letting their child work start)"
                                     if d.get("holds") else "starting nothing new)")
                                  if wait_s > 0 else "")
-                              + ". Nothing was stopped: wait for the work to finish. No run was "
-                                f"ended; the drain {said}")
+                              + f". In flight: {in_flight_words(env)}"
+                              + ". Nothing was stopped: wait for the work to finish, or decide about "
+                                f"those runs. No run was ended; the drain {said}")
             time.sleep(min(DRAIN_ASK_EVERY_S, left))
             try:
                 got = _drain_ask(env, True, reason, token=token)
@@ -2446,7 +2495,8 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # with a wait asked for, runs that could be counted are waited for below, by the drain
         if (runs is None or (runs and not wait_for_runs)) and not interrupt_runs:
             raise Refused(f"{name}: " + ("could not read whether runs are in flight" if runs is None else
-                                         f"{runs} run(s) are in flight and a restart ends them")
+                                         f"{runs} run(s) are in flight and a restart ends them"
+                                         f" (in flight: {in_flight_words(env)})")
                           + ". Nothing was stopped: wait for the work to finish. Interrupting it needs "
                             "--interrupt-runs AND --owner-approved with the owner's words for that")
         if interrupt_runs and (runs is None or runs) and not (approved or "").strip():
@@ -3715,8 +3765,8 @@ def cmd_start(cfg: Config, a) -> int:
 def cmd_stop(cfg: Config, a) -> int:
     """Stop an environment. THE SAME RUN GATE AS A SWITCH (M1: the front is MARS's parent, so
     stopping it ends every run, a front-only stop included): with runs held it refuses, unless
-    `--wait-for-runs SECONDS` drains to quiet first (child work continues, new work is held and
-    resumes on the next start) or `--interrupt-runs` with the owner's words ends them."""
+    `--wait-for-runs SECONDS` drains to quiet first (child work continues, new work is held -- for
+    DRAIN_HOLD_MAX_S at most -- and resumes on the next start) or `--interrupt-runs` with the owner's words ends them."""
     env = cfg.env(a.environment)
     approved = (a.owner_approved or "").strip()
     if env["role"] == "production" and not approved:
@@ -3816,8 +3866,10 @@ def main(argv=None) -> int:
         p.add_argument("--owner-approved")
         p.add_argument("--wait-for-runs", type=float, default=0.0, metavar="SECONDS",
                        help="how long to wait for runs in flight (and their child work) to "
-                            "finish, with the server holding new work meanwhile; held work "
-                            "starts after the switch, or at once if the wait runs out "
+                            "finish; the server holds new work only for the last "
+                            f"{int(DRAIN_HOLD_MAX_S)} s of it at most (or once none is in flight); "
+                            "held work starts after the switch, or at once if the wait runs out; "
+                            "a refusal lists the runs in flight with their last activity "
                             "(default 0: refuse at once)")
 
     d = sub.add_parser("deploy")
