@@ -390,19 +390,6 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
             });
             continue;
         }
-        // ONLY A NODE OF THIS SERVER'S RELEASE: one still running older binaries would run fixed
-        // behaviour silently old (its bridge, its node side), so it is offered nothing, and a
-        // request naming it is refused with this reason.
-        if let Some(why) = super::build_differs(&offer.node, offer.facts.as_ref()) {
-            considered.push(Considered {
-                node: offer.node.clone(),
-                runtime: "(node)".into(),
-                outcome: "excluded",
-                why,
-                capacity: "unknown",
-            });
-            continue;
-        }
         // THE OWNER'S NODE CAP: a node already running its share takes nothing more now, so the
         // work goes to another node that can take it (or waits as the policy's other holds do).
         if let Some(why) = request

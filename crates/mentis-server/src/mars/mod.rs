@@ -198,9 +198,6 @@ impl NodeOffer {
     /// started to die at delivery. Capacity is selection evidence, not authority to reject an
     /// explicit node/runtime placement; MARS owns the definitive admission decision.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
-        if let Some(why) = build_differs(&self.node, self.facts.as_ref()) {
-            return Err(why);
-        }
         let backend = self
             .backends
             .iter()
