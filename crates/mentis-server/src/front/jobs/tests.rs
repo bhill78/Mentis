@@ -170,6 +170,32 @@ fn a_job_no_node_could_take_is_reported_not_queued() {
     assert_eq!(jobs.view()["queued"], json!([]));
 }
 
+/// F-L2-R1: a job found unplaceable at submission stays unplaceable even where a node that could
+/// now take it has connected since -- the submission-time finding is sticky, not re-judged, so a
+/// job whose consent was never judged against the live catalogue can never be started by it.
+#[test]
+fn a_forced_unplaceable_job_is_never_started_even_by_a_node_that_could_now_take_it() {
+    let jobs = Jobs::default();
+    jobs.enqueue_for(
+        "sticky",
+        None,
+        job(json!({"requires": ["gpu"]})),
+        Some("no linked node can take it: nope declares no gpu".to_owned()),
+    );
+    // A node that newly connected could take the job; `decide` must not consult it for "sticky".
+    let able_now = [node("newcomer", 1, 4, 0, &[], &["gpu"])];
+    let decided = jobs.decide(&able_now);
+    assert!(decided.start.is_empty(), "never started, however it looks now");
+    assert_eq!(decided.unplaceable.len(), 1);
+    assert_eq!(decided.unplaceable[0].0, "sticky");
+    assert_eq!(
+        decided.unplaceable[0].1,
+        "no linked node can take it: nope declares no gpu",
+        "the original reason stands, not a reason recomputed against the new node"
+    );
+    assert!(jobs.view()["queued"].as_array().unwrap().is_empty());
+}
+
 /// F-L2: `unplaceable_reason` is `decide`'s own basis (above) and `submit_job`'s, read ahead of
 /// any owner question (`jobs.rs::submit_job`), so it must agree with `decide` on the same nodes.
 #[test]
@@ -261,9 +287,9 @@ fn how_a_job_ended_is_said_plainly() {
 fn a_stopped_requests_jobs_leave_the_queue_or_are_named_for_cancelling() {
     let jobs = Jobs::default();
     let nodes = [node("a", 1, 4, 0, &[], &[])];
-    jobs.enqueue_for("runs", Some("req-stopped"), job(json!({})));
-    jobs.enqueue_for("waits", Some("req-stopped"), job(json!({})));
-    jobs.enqueue_for("other", Some("req-going-on"), job(json!({})));
+    jobs.enqueue_for("runs", Some("req-stopped"), job(json!({})), None);
+    jobs.enqueue_for("waits", Some("req-stopped"), job(json!({})), None);
+    jobs.enqueue_for("other", Some("req-going-on"), job(json!({})), None);
     assert_eq!(jobs.decide(&nodes).start[0].0, "runs");
     let (dropped, running) = jobs.of_requests(&["req-stopped".to_owned()]);
     assert_eq!(dropped, ["waits"]);
@@ -314,7 +340,7 @@ fn a_job_held_for_the_owner_is_never_placed_until_allowed() {
 
     // Allowed: out of the hold and queued, then placed.
     assert!(jobs.unhold("opr-j1"));
-    jobs.enqueue_for("opr-j1", Some("opr-req"), job(json!({})));
+    jobs.enqueue_for("opr-j1", Some("opr-req"), job(json!({})), None);
     assert_eq!(jobs.decide(&n).start.len(), 1);
 
     // A stopped request's held job is taken out for retiring; its waiter then finds nothing.

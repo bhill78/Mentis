@@ -315,6 +315,13 @@ pub(crate) fn submit_job(
     if let Some(h) = &held {
         run["held"] = h.run.clone();
     }
+    // STICKY, NOT JUST SKIPPED (F-L2-R1): the submission-time unplaceable finding rides along to
+    // `front::jobs::submit`/`enqueue_for` as the queued entry's own `forced_unplaceable`, so the
+    // scheduler's decision is final and can never be overridden by a later catalogue change -- a
+    // node that connects after submission can never start a job whose consent was never judged.
+    if let Some(why) = &unplaceable {
+        run["forced_unplaceable"] = Value::String(why.clone());
+    }
     let mut body = vec![
         ("ok", Py::Bool(true)),
         ("operation", Py::str(&operation)),

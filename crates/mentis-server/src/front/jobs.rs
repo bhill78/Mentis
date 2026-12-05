@@ -177,6 +177,10 @@ struct Queued {
     expectation: Option<String>,
     job: Value,
     tries: u32,
+    /// Why this job was already known unplaceable at submission (F-L2-R1): decided once, there,
+    /// and never re-judged against a later catalogue, in either direction -- a node that connects
+    /// afterward can never start a job whose consent was never judged against it.
+    forced_unplaceable: Option<String>,
 }
 
 /// What the scheduler decided for the queue, given the nodes linked now.
@@ -242,11 +246,19 @@ struct State {
 impl Jobs {
     /// Takes `job` into the queue (once per operation).
     pub fn enqueue(&self, operation: &str, job: Value) {
-        self.enqueue_for(operation, None, job);
+        self.enqueue_for(operation, None, job, None);
     }
 
-    /// [`Jobs::enqueue`], the job submitted by request `expectation`.
-    pub fn enqueue_for(&self, operation: &str, expectation: Option<&str>, job: Value) {
+    /// [`Jobs::enqueue`], the job submitted by request `expectation`; `forced_unplaceable` is
+    /// `Some(reason)` where the submission already found the job unplaceable (F-L2-R1): this
+    /// queued entry can then never start, whatever the live catalogue later says.
+    pub fn enqueue_for(
+        &self,
+        operation: &str,
+        expectation: Option<&str>,
+        job: Value,
+        forced_unplaceable: Option<String>,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.running.contains_key(operation)
             || state.queued.iter().any(|q| q.operation == operation)
@@ -259,6 +271,7 @@ impl Jobs {
             expectation: expectation.map(str::to_owned),
             job,
             tries,
+            forced_unplaceable,
         });
     }
 
@@ -320,7 +333,11 @@ impl Jobs {
         let mut decided = Decided::default();
         let mut waiting = VecDeque::new();
         while let Some(queued) = state.queued.pop_front() {
-            if let Some(why) = unplaceable_reason(nodes, &queued.job) {
+            if let Some(why) = queued
+                .forced_unplaceable
+                .clone()
+                .or_else(|| unplaceable_reason(nodes, &queued.job))
+            {
                 decided.unplaceable.push((queued.operation, why));
                 continue;
             }
@@ -393,6 +410,7 @@ impl Jobs {
             expectation,
             job,
             tries,
+            forced_unplaceable: None,
         });
         true
     }
@@ -584,7 +602,7 @@ impl Runner {
                     say(&format!("job {operation}: the owner allowed it; queued"));
                     runner
                         .jobs
-                        .enqueue_for(&operation, expectation.as_deref(), job);
+                        .enqueue_for(&operation, expectation.as_deref(), job, None);
                     runner.pump();
                 }
                 Ok(OwnerQuestionState::Answered { .. }) => runner.report(
@@ -844,7 +862,15 @@ pub(super) fn submit(shared: &Shared, writer: mentis_record::write::Writer, runs
                         held.clone(),
                     );
                 }
-                _ => shared.jobs.enqueue_for(operation, expectation, job.clone()),
+                _ => {
+                    let forced_unplaceable = run
+                        .get("forced_unplaceable")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    shared
+                        .jobs
+                        .enqueue_for(operation, expectation, job.clone(), forced_unplaceable);
+                }
             }
         }
     }
