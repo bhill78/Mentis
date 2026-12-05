@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use mentis_ops::window::Window;
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::{Flow, Param};
 use mentis_server::artifacts::Grant;
 use mentis_server::leases::Answer;
 use mentis_server::turns::{self, World};
@@ -4081,6 +4082,30 @@ fn a_delegation_that_continues_another_inherits_from_it() {
     let first = rust_answer(&writer, &w, &step("first", 1, json!({"solution": "open",
         "reasoning": "deep"})));
     assert_eq!(first["status"], 200, "{first}");
+    let child = first["body"]["expectation"].as_str().unwrap().to_owned();
+    let inherited = writer
+        .run(move |tx| {
+            let mut got = None;
+            tx.query(
+                "SELECT detail FROM operational WHERE act = 'authority-granted' AND caused_by = ?1 ORDER BY seq DESC LIMIT 1",
+                &[Param::Text(&child)],
+                &mut |row| {
+                    got = row
+                        .value(0)?
+                        .text()
+                        .and_then(|detail| serde_json::from_str::<Value>(detail).ok());
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap()
+        .expect("the delegated Work inherits its parent's governed grant");
+    assert_eq!(
+        inherited["operations"],
+        json!(["submit_job", "initiate_release"]),
+        "the child receives exactly the parent's in-force authority: {inherited}"
+    );
     let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
     drop(writer);
     task.join();
