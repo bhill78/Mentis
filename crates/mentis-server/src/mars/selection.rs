@@ -1465,7 +1465,7 @@ mod tests {
             "local",
             1,
             json!([{"id": "claude", "available": true}]),
-            json!({"claude": {"state": "exhausted"}}),
+            json!({"claude": {"state": "available"}}),
         );
         let other = "0".repeat(40);
         for (facts, words) in [
@@ -1473,15 +1473,16 @@ mod tests {
             (hello(None), "runs an older build that does not report its commit"),
         ] {
             let offers = vec![local.clone(), node(facts)];
-            // Not chosen automatically, even with the local runtime exhausted: the account says why.
-            let got = select(&offers, &Request::default());
-            if let Ok(got) = &got {
-                assert_eq!(got.placement.node, "local");
-                assert!(got.considered.iter().any(|c| c.node == "node-legion"
-                    && c.outcome == "excluded"
-                    && c.why.contains(words)
-                    && c.why.contains("update the node's binaries")));
-            }
+            // Not chosen automatically: the local runtime takes it, the account saying why not there.
+            let got = select(&offers, &Request::default()).unwrap();
+            assert_eq!(got.placement.node, "local");
+            assert!(got.considered.iter().any(|c| c.node == "node-legion"
+                && c.outcome == "excluded"
+                && c.why.contains(words)
+                && c.why.contains("update the node's binaries")));
+            // With nothing else to take it, the work is refused with the reason, not run there.
+            let why = select(&offers[1..], &Request::default()).unwrap_err();
+            assert!(why.contains(words) && why.contains("update the node's binaries"), "{why}");
             // Named (by id or label): refused with the reason, never run there.
             for named in ["node-legion", "legion"] {
                 let why = select(
