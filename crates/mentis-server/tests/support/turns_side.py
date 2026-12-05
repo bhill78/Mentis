@@ -396,7 +396,8 @@ def seed(root, disputed=False, closing=False, fresh=False):
                    "done_when": "checked"}],
               "decisions": [], "done_when": "built", "requires": []},
         attributed_to=owner)
-    answerable("dg", "@Coach build the change with help")
+    answerable("dg", "@Coach build the change with help",
+               ops=["submit_job", "initiate_release"])
     # A request that declares the directory its work is done in, with its run.
     drt = cv.say(c1, owner, [text("@Coach build it in the repository")])
     declares = cv.expect(drt, of=coach, kind="result", by=owner,
