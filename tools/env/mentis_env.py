@@ -3130,6 +3130,13 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
         lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REPLACES INTEGRATED WORK, on the owner's words",
                       {"dropped": dropped, "said": replaces, "approved": a.owner_approved})
     passed["no integrated work removed"] = "owner's words" if dropped else ""
+    # The native governed operation asks the release tool itself to say whether this exact call
+    # would be refused, then starts the same command detached. This check changes nothing and the
+    # real deploy repeats every check under the environment lock before it switches anything.
+    if getattr(a, "check_only", False):
+        print(json.dumps({"ok": True, "release": a.release, "environment": a.environment,
+                          "preflight": kind}, indent=1))
+        return 0
     print(json.dumps(switch(cfg, a.environment, a.release, extra={"deployment": deployment_record(kind, passed)},
                             why="candidate deployed for testing"
                                 + (f" (REPLACES integrated work: {replaces})" if dropped else ""),
@@ -3392,6 +3399,7 @@ def main(argv=None) -> int:
                    "commit is not covered by current reviewer ACCEPTs; recorded before anything is done")
     d.add_argument("--qualification-override", help="the owner's words for deploying to TEST a release "
                    "whose tree has no passing recorded tests (`record RELEASE tests` before TEST); recorded first")
+    d.add_argument("--check-only", action="store_true", help=argparse.SUPPRESS)
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")

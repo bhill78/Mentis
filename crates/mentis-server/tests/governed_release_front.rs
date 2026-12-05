@@ -93,7 +93,7 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
         let prepared = grants
             .prepare(Grant {
                 corpus: brain.to_string_lossy().into_owned(),
-                scope: "worker".into(),
+                scope: "organising".into(),
                 operations: Some(operations),
                 identity: Some(Identity {
                     instance: Some(execution.into()),
@@ -121,7 +121,8 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     )
     .await;
     assert_eq!(status, 403, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("not permitted"), "{body}");
+    assert_eq!(body["refusal"]["boundary"], "scope", "{body}");
+    assert_eq!(body["refusal"]["op"], "initiate_release", "{body}");
 
     for environment in ["production", "DAY-TO-DAY", "staging"] {
         let (status, body) = call(
@@ -131,7 +132,10 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
         )
         .await;
         assert_eq!(status, 403, "{environment}: {body}");
-        assert!(body.to_string().contains("only TEST"), "{environment}: {body}");
+        assert!(
+            body.to_string().contains("mechanical TEST"),
+            "{environment}: {body}"
+        );
     }
     let (status, body) = call(
         front_at,
@@ -143,7 +147,11 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     )
     .await;
     assert_eq!(status, 400, "{body}");
-    assert!(body.to_string().contains("not an initiate_release argument"), "{body}");
+    assert!(
+        body.to_string()
+            .contains("not an initiate_release argument"),
+        "{body}"
+    );
 
     let (status, body) = call(
         front_at,
@@ -153,7 +161,10 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     .await;
     assert_eq!(status, 409, "{body}");
     let words = body["error"].as_str().unwrap();
-    assert!(words.contains("no tests recorded for tree abcdef123456"), "{words}");
+    assert!(
+        words.contains("no tests recorded for tree abcdef123456"),
+        "{words}"
+    );
     assert!(
         words.contains("mentis_env.py record missing-gate tests --result pass --by WHO --evidence <gate log naming the tree>"),
         "{words}"
@@ -177,18 +188,34 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(
-        std::fs::read_to_string(&marker).unwrap(),
-        "detached release tool survived\n"
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        "detached release tool survived"
     );
     let calls = std::fs::read_to_string(&invocations).unwrap();
     assert!(calls.contains("--check-only"), "{calls}");
-    assert!(calls.contains("--wait-for-runs") && calls.contains("37"), "{calls}");
-
-    // No governed call was forwarded to the Python compatibility server.
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), upstream.accept())
-            .await
-            .is_err()
+        calls.contains("--wait-for-runs") && calls.contains("37"),
+        "{calls}"
+    );
+
+    // No governed call was forwarded to the Python compatibility server. The mirror may have
+    // made its own private grant-pull connection, so inspect everything the stand-in received.
+    let mut upstream_requests = Vec::new();
+    while let Ok(Ok((mut connection, _))) =
+        tokio::time::timeout(Duration::from_millis(100), upstream.accept()).await
+    {
+        let mut bytes = vec![0; 4096];
+        if let Ok(Ok(got)) =
+            tokio::time::timeout(Duration::from_millis(100), connection.read(&mut bytes)).await
+        {
+            upstream_requests.push(String::from_utf8_lossy(&bytes[..got]).into_owned());
+        }
+    }
+    assert!(
+        upstream_requests
+            .iter()
+            .all(|request| !request.starts_with("POST /api/worker ")),
+        "{upstream_requests:#?}"
     );
     drop(reader);
     let _ = std::fs::remove_dir_all(scratch);
