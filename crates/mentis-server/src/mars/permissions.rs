@@ -3495,7 +3495,6 @@ const ENSUREPIP_OPTIONS: &[&str] = &[
 /// anything else (not read).
 fn install_form(program: &str, args: &[&str]) -> Option<&'static str> {
     let (_, forms) = INSTALL_FORMS.iter().find(|(name, _)| *name == program)?;
-    if program == "ensurepip" {
     let low = args.iter().map(|arg| arg.to_ascii_lowercase()).collect::<Vec<_>>();
     if program == "ensurepip" {
         return low
