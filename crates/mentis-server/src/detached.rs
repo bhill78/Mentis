@@ -237,6 +237,7 @@ pub(crate) fn arm_detached(
 /// TEST deploy log, and this front's stable report address. The report token is returned only to
 /// the release supervisor, never to the agent. A switched deploy reaches the replacement front;
 /// a refused deploy reaches the front that stayed serving.
+#[derive(Clone)]
 pub(crate) struct ReleaseArm {
     pub operation: String,
     pub token: String,

@@ -21,6 +21,7 @@
 //! never lingers (no zombie on Unix).
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
@@ -54,8 +55,9 @@ pub const TOOLING_VARS: [&str; 4] = [
 /// from a job when one allows it. Elsewhere: a new session.
 const DETACH: &str = r#"import os, subprocess, sys
 log, cwd, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+secret = sys.stdin.buffer.read()
 out = open(log, "ab")
-kw = {"cwd": cwd, "stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT, "close_fds": True}
+kw = {"cwd": cwd, "stdin": subprocess.PIPE if secret else subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT, "close_fds": True}
 if os.name == "nt":
     flags = 0x00000008 | 0x00000200
     try:
@@ -64,13 +66,17 @@ if os.name == "nt":
         p = subprocess.Popen(argv, creationflags=flags, **kw)
 else:
     p = subprocess.Popen(argv, start_new_session=True, **kw)
+if secret:
+    p.stdin.write(secret)
+    p.stdin.close()
 print(p.pid, flush=True)
 "#;
 
 /// Runs outside the front's process tree. The deploy's exit is the event: a switch reports to the
 /// replacement front at TEST's stable address; a refusal reports to the front which stayed up.
 const SUPERVISE: &str = r#"import json, subprocess, sys, urllib.request
-cwd, report_url, token, release, log, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]
+cwd, report_url, release, log, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+token = sys.stdin.buffer.read().decode('utf-8')
 print('starting mechanical TEST deploy:', ' '.join(argv), flush=True)
 try:
     child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL)
@@ -358,11 +364,12 @@ fn preflight(call: &Invocation) -> Result<(), (u16, Value)> {
 /// Start `program args` outside the calling process's tree (see the module comment), its output
 /// appended to `log`, its working folder `cwd`. Returns the started program's pid once the
 /// intermediate that started it has exited.
-pub fn start_detached(
+fn start_detached(
     python: &Path,
     program: &[OsString],
     cwd: &Path,
     log: &Path,
+    input: Option<&[u8]>,
 ) -> Result<u32, String> {
     let mut command = Command::new(python);
     command
@@ -372,13 +379,28 @@ pub fn start_detached(
         .arg(log)
         .arg(cwd)
         .args(program)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hidden(&mut command);
-    let output = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("its starter could not run: {error}"))?;
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| "its starter did not open its secret input".to_owned())?
+            .write_all(input)
+            .map_err(|error| format!("its starter could not receive its secret input: {error}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("its starter could not be waited for: {error}"))?;
     let pid = String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse::<u32>();
@@ -409,27 +431,112 @@ fn release_log(call: &Invocation) -> Result<PathBuf, String> {
         .join(format!("deploy-test-{}-{stamp}.log", call.release)))
 }
 
-fn launch(call: &Invocation, log: &Path, arm: &crate::detached::ReleaseArm) -> Result<u32, String> {
+fn supervisor_program(
+    call: &Invocation,
+    log: &Path,
+    arm: &crate::detached::ReleaseArm,
+) -> Vec<OsString> {
     let root = tool_root(&call.tooling.tool);
     let mut deploy: Vec<OsString> = vec![
         call.tooling.python.clone().into(),
         call.tooling.tool.clone().into(),
     ];
     deploy.extend(call.args.iter().map(OsString::from));
-    let mut program: Vec<OsString> = vec![
+    let mut program = vec![
         call.tooling.python.clone().into(),
         "-I".into(),
         "-c".into(),
         SUPERVISE.into(),
         root.clone().into(),
         arm.report_url.clone().into(),
-        arm.token.clone().into(),
         call.release.clone().into(),
         log.into(),
     ];
     program.extend(deploy);
-    let pid = start_detached(&call.tooling.python, &program, &root, log)?;
+    program
+}
+
+fn launch(call: &Invocation, log: &Path, arm: &crate::detached::ReleaseArm) -> Result<u32, String> {
+    let root = tool_root(&call.tooling.tool);
+    let program = supervisor_program(call, log, arm);
+    let pid = start_detached(
+        &call.tooling.python,
+        &program,
+        &root,
+        log,
+        Some(arm.token.as_bytes()),
+    )?;
     Ok(pid)
+}
+
+fn launch_failure_report(error: &str, log: &Path, token: &str) -> Value {
+    json!({
+        "token": token,
+        "result": "failed",
+        "summary": format!("TEST release could not start: {error}"),
+        "evidence": [log.to_string_lossy()],
+    })
+}
+
+/// Closing the arm is part of a failed launch, not best-effort cleanup: the Work must never wait
+/// on a detached operation whose supervisor did not start.
+async fn close_failed_launch(
+    arm: &crate::detached::ReleaseArm,
+    error: &str,
+    log: &Path,
+    shared: &Shared,
+) -> Result<(), String> {
+    let window = Arc::clone(&shared.context.window);
+    let bundle = window
+        .bundle()
+        .map_err(|why| format!("the failed release could not be rendered: {why}"))?;
+    let writer = shared
+        .writer()
+        .ok_or_else(|| "there is no writer to close the failed release".to_owned())?;
+    let root = shared.mirror.brain().to_path_buf();
+    let operation = arm.operation.clone();
+    let body =
+        mentis_record::pyjson::loads(&launch_failure_report(error, log, &arm.token).to_string())
+            .ok_or_else(|| "the failed release report could not be represented".to_owned())?;
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = super::door::new_id;
+            let token = || None;
+            let mut world = crate::turns::World {
+                now,
+                new_id: &mut next,
+                window: &window,
+                bundle: &bundle,
+                report_at: None,
+                token: &token,
+                offers: None,
+                exact: None,
+                job_nodes: None,
+            };
+            crate::detached::report(tx, &root, &operation, &body, &mut world)
+        })
+    })
+    .await
+    .map_err(|why| format!("the failed release report job failed: {why}"))?
+    .map_err(|why| format!("the failed release could not be closed: {why}"))?;
+    if ran.answer.status != 200 {
+        return Err(format!(
+            "the failed release close was refused: {}",
+            ran.answer.body.dumps()
+        ));
+    }
+    if let Some(asked) = ran.dispatch {
+        match shared.writer() {
+            Some(writer) => super::dispatch::hand_off_asked(shared, writer, asked),
+            None => {
+                return Err("the failed release closed but its resumed Work could not start".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn arm(
@@ -633,7 +740,8 @@ pub async fn answer(
     let waiting_on = arm.operation.clone();
     let started = call.clone();
     let launch_log = log.clone();
-    let launched = tokio::task::spawn_blocking(move || launch(&started, &launch_log, &arm))
+    let launch_arm = arm.clone();
+    let launched = tokio::task::spawn_blocking(move || launch(&started, &launch_log, &launch_arm))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     match launched {
@@ -666,6 +774,7 @@ pub async fn answer(
             (202, body.to_string())
         }
         Err(error) => {
+            let close_error = close_failed_launch(&arm, &error, &log, shared).await.err();
             if let Some(kept) = &kept {
                 kept.forget();
             }
@@ -674,7 +783,14 @@ pub async fn answer(
                 refusal(
                     503,
                     "deployment-tool",
-                    format!("the mechanical deployment tool could not be started: {error}"),
+                    match close_error {
+                        None => format!(
+                            "the mechanical deployment tool could not be started: {error}. Its waiting Work was told and resumed"
+                        ),
+                        Some(close) => format!(
+                            "the mechanical deployment tool could not be started: {error}; its waiting Work could not be closed: {close}"
+                        ),
+                    },
                 )
                 .1
                 .to_string(),
@@ -856,6 +972,39 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_detached_report_token_is_never_a_supervisor_argument() {
+        let call = invocation_with(tooling_under_test(), "r1".into(), 30).unwrap();
+        let arm = crate::detached::ReleaseArm {
+            operation: "opr-release".into(),
+            token: "bearer-secret".into(),
+            report_url: "http://127.0.0.1/api/detached/opr-release/report".into(),
+        };
+        let program = supervisor_program(&call, Path::new("C:/logs/release.log"), &arm);
+        assert!(
+            program.iter().all(|word| word != "bearer-secret"),
+            "a same-user process can inspect supervisor argv: {program:?}"
+        );
+    }
+
+    #[test]
+    fn a_starter_failure_has_a_terminal_detached_report() {
+        let report = launch_failure_report(
+            "starter refused",
+            Path::new("C:/logs/release.log"),
+            "bearer-secret",
+        );
+        assert_eq!(report["token"], "bearer-secret");
+        assert_eq!(report["result"], "failed");
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("starter refused")
+        );
+        assert_eq!(report["evidence"], json!(["C:/logs/release.log"]));
+    }
 
     fn tooling_under_test() -> Tooling {
         Tooling {
