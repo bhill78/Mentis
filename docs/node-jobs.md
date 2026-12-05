@@ -191,6 +191,40 @@ nodes (`_mars/job/cancel`), and each is reported as its node says it ended. `GET
 owner read, as every API read on an exposed server) shows what is queued, what runs where, and
 what each linked node declares for jobs.
 
+## Keeping a node on the server's release
+
+The server places no run or job on a linked node built from another commit than its own
+(`build_differs`), so after a deploy every node is refused work until it has the new binaries. A
+node started with `--binaries-root <dir>` takes them by itself, over the link it already has
+(`crates/mentis-server/src/mars/node_update.rs`):
+
+1. The release carries each platform's node binaries with their SHA-256 in `RELEASE.json`
+   `nodes.<platform>` (`{commit, mars_commit, dir, files}`). The release's own platform
+   (`windows-x86_64`) is its `bin/`; another is given at build time with
+   `mentis_env.py build ... --node-from linux-x86_64=<dir>` (`mentis-server`, `mars`, `mentis-mcp`
+   and a `PROVENANCE.json` `{"commit", "mars_commit", "how"}`; the commit must be the release's
+   front and the MARS commit its MARS, and the server binary must embed the commit), or carried
+   from the base release when its binaries are of the same commits.
+2. When such a node links with another build, the server sends it `_mentis/update` (commit,
+   platform, files), and serves each file at `GET /api/node/binaries/<platform>/<name>` to a live
+   node token, over loopback or the tailnet, only from the serving release's folder. A platform
+   the release does not carry is offered nothing: the node stays refused work, as before.
+3. The node takes no new job, waits until the jobs it holds have ended (it never stops one),
+   downloads into `<dir>/.incoming-<commit>`, checks every SHA-256 and that the new server binary
+   says it is the offered commit (`mentis-server --build-commit`), moves it to
+   `<dir>/bin-<commit12>`, writes `<dir>/current` (the one before becomes `<dir>/previous`; older
+   folders are removed) and exits with code 4. Anything that does not check leaves it running as
+   it was.
+4. `mentis-server node-supervise --binaries-root <dir> -- <node arguments>` runs the node from
+   `current` (its own folder until an update made one), starts it again after an update, and
+   replaces `{bin}` in an argument with that folder (`--mars "{bin}/mars --log-level INFO stdio"`).
+   A freshly installed build that ends otherwise within a minute is rolled back to `previous`
+   once. A rolled-back server offers its own, older build, and the node follows it the same way.
+
+Nothing widens: the node already trusts this server and its token with the work it runs, and the
+files are the release the owner deployed. Releases carry digests, not signatures; a signature
+check would be a separate addition.
+
 ## A verification as a job (local CI)
 
 Hosted CI is not used (owner, 2026-12-04): a repository's verification script (for MARS, the
