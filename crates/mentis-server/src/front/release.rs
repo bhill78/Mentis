@@ -646,6 +646,10 @@ fn supervisor_program(
 }
 
 fn launch(call: &Invocation, log: &Path, arm: &crate::detached::ReleaseArm) -> Result<u32, String> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MENTIS_TEST_RELEASE_START_FAILURE").is_some() {
+        return Err("test-only supervisor starter failure".into());
+    }
     let root = tool_root(&call.tooling.tool);
     let program = supervisor_program(call, log, arm);
     let pid = start_detached(

@@ -228,6 +228,86 @@ fn a_held_run_with_no_runtime_event_is_reported_stale_and_cancelled() {
     task.join();
 }
 
+/// A process-owned run is a bounded candidate in its own right. It cannot disappear merely
+/// because 200 later requests displaced its request from the ordinary recent-work scan.
+#[test]
+fn a_stale_held_run_is_checked_after_its_request_leaves_the_newest_200() {
+    let (base, ids) = seeded("held-stale-displaced");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let at = 1_700_010_000.0;
+    append(&writer, "opr-held-displaced", at, "execution-started", "E-held-displaced", &work,
+        serde_json::json!({}));
+    writer.run(move |tx| {
+        for n in 0..supervision::READ_MOST {
+            tx.append_act(&mentis_record::write::ActRecord {
+                id: format!("opr-later-{n:03}"),
+                at: at + 1.0 + n as f64,
+                actor: "mentis".into(),
+                act: "expectation-recorded".into(),
+                detail: mentis_record::pyjson::loads(r#"{"expects":"result"}"#),
+                ..mentis_record::write::ActRecord::default()
+            })?;
+        }
+        Ok(())
+    }).unwrap();
+    let probe = work.clone();
+    writer.run(move |tx| {
+        let mut recent = false;
+        tx.query(supervision::RECENT, &[], &mut |row| {
+            recent |= row.value(0)?.text() == Some(probe.as_str());
+            Ok(Flow::Continue)
+        })?;
+        assert!(!recent, "the test must displace the held run's request");
+        Ok(())
+    }).unwrap();
+    let done = supervision::pass(
+        &writer,
+        &base,
+        at + supervision::HELD_STALE_S + supervision::READ_MOST as f64 + 2.0,
+        at - 1.0,
+        &[supervision::HeldRun {
+            start: "opr-held-displaced".into(),
+            last_event_at: at,
+        }],
+        &fresh,
+    ).unwrap();
+    assert_eq!(done.cancel, ["opr-held-displaced"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
+/// The recent-work time window bounds ordinary recovery, never process liveness. A held run is
+/// still reported and cancelled when its request is older than that window.
+#[test]
+fn a_stale_held_run_is_checked_after_its_request_leaves_the_72_hour_window() {
+    let (base, ids) = seeded("held-stale-old");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let now = 1_700_000_000.0 + supervision::WINDOW_S + 10_000.0;
+    let last_event = now - supervision::HELD_STALE_S - 1.0;
+    append(&writer, "opr-held-old", last_event, "execution-started", "E-held-old", &work,
+        serde_json::json!({}));
+    let done = supervision::pass(
+        &writer,
+        &base,
+        now,
+        last_event - 1.0,
+        &[supervision::HeldRun {
+            start: "opr-held-old".into(),
+            last_event_at: last_event,
+        }],
+        &fresh,
+    ).unwrap();
+    assert_eq!(done.cancel, ["opr-held-old"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
 /// P2b: a learning evaluation is a small bounded reading, so an idle carrier is reported and
 /// ended sooner than ordinary work instead of lingering as a running evaluation.
 #[test]

@@ -389,6 +389,67 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     let _ = std::fs::remove_dir_all(scratch);
 }
 
+/// A starter failure happens after detached-armed is durable. The real door must spend that arm
+/// with a failed report and claim the waiting Work's resumption before it returns the failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_supervisor_start_closes_the_arm_and_resumes_the_waiting_work() {
+    let _env = PROCESS_ENV
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let scratch = scratch("failed-start");
+    let tooling = tooling(&scratch);
+    unsafe {
+        std::env::set_var("MENTIS_RUST_WRITES", "detached_report");
+        std::env::set_var("MENTIS_DISPATCH", "rust");
+        std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
+        std::env::set_var("MENTIS_TEST_RELEASE_START_FAILURE", "1");
+        for (var, value) in &tooling {
+            std::env::set_var(var, value);
+        }
+    }
+    let front = start_front(&scratch).await;
+    let allowed = grant(&front, vec!["initiate_release".into()], "exe-failed-start");
+    let (status, body) = call(
+        front.address,
+        &allowed,
+        json!({"release":"ready", "environment":"test", "op_key":"failed-start"}),
+    )
+    .await;
+    unsafe {
+        std::env::remove_var("MENTIS_TEST_RELEASE_START_FAILURE");
+    }
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|words| words.contains("waiting Work was told and resumed")),
+        "{body}"
+    );
+    let state = std::process::Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("the fixture Python"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .arg(repo_root().join("crates/mentis-server/tests/support/release_front_side.py"))
+    .arg(&front.brain)
+    .arg("failure-state")
+    .arg(front.work["expectation"].as_str().unwrap())
+    .output()
+    .unwrap();
+    assert!(
+        state.status.success(),
+        "{}",
+        String::from_utf8_lossy(&state.stderr)
+    );
+    let state: Value = serde_json::from_slice(&state.stdout).unwrap();
+    assert_eq!(state["armed"], 1, "{state}");
+    assert_eq!(state["reported_failed"], 1, "{state}");
+    assert_eq!(state["resumed"], 1, "{state}");
+    front.serving.abort();
+    drop(front);
+    let _ = std::fs::remove_dir_all(scratch);
+}
+
 /// Demonstration E: integration and the release build through the same governed operation and
 /// the real door: integrate is waited for and answers with the tool's outcome (a refusal in the
 /// tool's words, nothing kept for the key); build passes the tool's checks-only preflight, then

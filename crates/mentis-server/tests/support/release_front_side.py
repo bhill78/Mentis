@@ -18,6 +18,25 @@ if len(sys.argv) > 2 and sys.argv[2] == "count-resumed":
     db.close()
     raise SystemExit(0)
 
+if len(sys.argv) > 2 and sys.argv[2] == "failure-state":
+    db = sqlite3.connect(
+        f"file:{pathlib.Path(sys.argv[1]) / 'corpus.db'}?mode=ro", uri=True)
+    expectation = sys.argv[3]
+    print(json.dumps({
+        "armed": db.execute(
+            "SELECT count(*) FROM operational WHERE act = 'detached-armed' AND caused_by = ?",
+            (expectation,)).fetchone()[0],
+        "reported_failed": db.execute(
+            "SELECT count(*) FROM operational WHERE act = 'detached-reported' AND caused_by = ? "
+            "AND json_extract(detail, '$.result') = 'failed'",
+            (expectation,)).fetchone()[0],
+        "resumed": db.execute(
+            "SELECT count(*) FROM operational WHERE act = 'work-resumed' AND caused_by = ?",
+            (expectation,)).fetchone()[0],
+    }))
+    db.close()
+    raise SystemExit(0)
+
 corpus = open_corpus(sys.argv[1])
 cv = brain(corpus).conversations
 owner = cv.create_participant("@ReleaseOwner", about="fixture owner")

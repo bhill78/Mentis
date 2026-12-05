@@ -188,9 +188,11 @@ spent rediscovering that it still waits.
   `POST /api/supervision` `{"enabled": false|true, "because": "..."}` (`supervision-set`); off, a
   pass reads that one act and nothing else. A pass that errors writes nothing more and waits for
   the next pass: no retry within a pass, no queue, no backoff.
-- **What it reads**: the newest `READ_MOST` = **200** requests recorded within `WINDOW_S` =
-  **72 h** (one `LIMIT 200` read on the act index), in chunks of 20 per writer transaction so the
-  writer is never held long.
+- **What it reads**: first, every start in this process's bounded active-run registry, by its unique
+  indexed id and then its request id; then the newest `READ_MOST` = **200** requests recorded within
+  `WINDOW_S` = **72 h** (one `LIMIT 200` read on the act index), in chunks of 20 per writer
+  transaction so the writer is never held long. The 200/72 h bounds limit ordinary recovery, not
+  the liveness check of a run the process still claims to hold.
 - **What it acts on**: a request that is not met, withdrawn, owner-stopped, suspended on a
   dependency or waiting on a question, and is stalled: its run is **abandoned** (the record says
   it is going, this process does not hold it, and it began before this process did -- the process
@@ -222,11 +224,13 @@ spent rediscovering that it still waits.
   durable report commits.
 - **What it may not do**: decide scope, change a Workflow, consent, grants or coordination,
   override an owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the
-  window. It never writes governance.
+  window except to report/cancel a stale process-owned run. It never writes governance.
 - **Tests**: `tests/supervision.rs` (`the_liveness_pass_keeps_to_its_bounds`: one pass acts on at
   most 5, a stall is acted on once, no request is continued more than twice over ten passes, off
   means nothing is read or written; `a_run_this_process_holds_or_began_is_never_abandoned`;
   `a_pass_is_never_sooner_than_its_cadence`; `a_held_run_with_no_runtime_event_is_reported_stale_and_cancelled`;
+  `a_stale_held_run_is_checked_after_its_request_leaves_the_newest_200`;
+  `a_stale_held_run_is_checked_after_its_request_leaves_the_72_hour_window`;
   `an_idle_learning_evaluation_does_not_linger_as_a_running_run`); `door_query_plans` plans both reads.
 
 ### 4. (d) Bounded continuation of a long-running assignment (`dependency.rs`)

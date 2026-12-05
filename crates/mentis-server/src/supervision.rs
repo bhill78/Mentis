@@ -12,7 +12,8 @@
 //! the process; or the owner (`POST /api/supervision`, one pass now). The owner turns it off and
 //! on with the same route (`supervision-set`); off, a pass reads that one act and nothing else.
 //!
-//! Per pass: the newest [`READ_MOST`] requests recorded in the last [`WINDOW_S`] are read, at most
+//! Per pass: every run this process says it still holds is checked by its indexed start id, then
+//! the newest [`READ_MOST`] requests recorded in the last [`WINDOW_S`] are read. At most
 //! [`ACT_MOST`] acts are taken in all, at most one per request. A request is a candidate only when
 //! it is not met, withdrawn, owner-stopped, suspended on a dependency (that is released by the
 //! dependency's own record) or waiting on a question, and one of:
@@ -306,6 +307,86 @@ fn stall_of(
     Ok(None)
 }
 
+/// Inspect process-owned runs independently of the ordinary recent-request scan. The input is
+/// already bounded by this process's active-run registry; each lookup uses the record's unique id
+/// index (start, then its request). This is what prevents an old held run from escaping merely
+/// because its request is older than the time window or displaced by newer requests.
+fn stale_held(
+    writer: &Writer,
+    root: &std::path::Path,
+    now: f64,
+    held: &[HeldRun],
+    budget: usize,
+    new_id: &(dyn Fn(&str) -> String + Sync),
+) -> Result<Pass, String> {
+    if held.is_empty() || budget == 0 {
+        return Ok(Pass::default());
+    }
+    // No Work kind can be stale sooner than this, so avoid record reads for fresh runs.
+    let candidates: Vec<HeldRun> = held
+        .iter()
+        .filter(|run| now - run.last_event_at >= LEARNING_STALE_S)
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Pass::default());
+    }
+    let root = root.to_path_buf();
+    let mut minted: Vec<String> = (0..budget * 8).map(|_| new_id("opr")).collect();
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            let mut take = move |_: &str| minted.pop().unwrap_or_default();
+            let mut part = Pass::default();
+            let mut decided = 0usize;
+            for held in candidates {
+                if decided >= budget {
+                    break;
+                }
+                let Some(start) = rec.act(Some(&held.start)).map_err(stop)? else {
+                    continue;
+                };
+                if !start.is(STARTED) {
+                    continue;
+                }
+                let Some(request) = rec.expectation(start.caused_by.as_deref()).map_err(stop)? else {
+                    continue;
+                };
+                let stale_after = if request
+                    .detail_get(crate::learning::MARK)
+                    .map_err(stop)?
+                    .is_some_and(Py::truthy)
+                {
+                    LEARNING_STALE_S
+                } else {
+                    HELD_STALE_S
+                };
+                if now - held.last_event_at < stale_after {
+                    continue;
+                }
+                if acted_on(&mut rec, &request.id, &start.id).map_err(stop)? {
+                    // Its durable Activity / Needs You record already precedes cancellation. Ask
+                    // the process registry to cancel it again if it still claims to hold the run.
+                    part.cancel.push(start.id);
+                    continue;
+                }
+                decided += 1;
+                act_on(
+                    &mut rec,
+                    &request,
+                    Stall::StaleRun(start),
+                    now,
+                    &mut take,
+                    &mut part,
+                )
+                .map_err(stop)?;
+            }
+            part.read = decided;
+            Ok(part)
+        })
+        .map_err(|error| format!("the supervision pass could not inspect held runs: {error}"))
+}
+
 /// One pass. `held`: the run (`execution-started`) ids this process holds; `process_started`: when
 /// this process began. Blocking; one writer transaction per [`CHUNK`] candidates.
 pub fn pass(
@@ -342,9 +423,22 @@ pub fn pass(
     };
     out.enabled = true;
     out.read = ids.len().min(READ_MOST);
-    let held: HashMap<String, f64> = held.iter()
-        .map(|run| (run.start.clone(), run.last_event_at)).collect();
     let mut decided = 0usize;
+    for chunk in held.chunks(CHUNK) {
+        if decided >= ACT_MOST {
+            break;
+        }
+        let held_part = stale_held(writer, root, now, chunk, ACT_MOST - decided, new_id)?;
+        decided += held_part.read;
+        out.acted += held_part.acted;
+        out.relaunch.extend(held_part.relaunch);
+        out.dispatch.extend(held_part.dispatch);
+        out.cancel.extend(held_part.cancel);
+    }
+    let held: HashMap<String, f64> = held
+        .iter()
+        .map(|run| (run.start.clone(), run.last_event_at))
+        .collect();
     for chunk in ids.chunks(CHUNK) {
         if decided >= ACT_MOST {
             break;
