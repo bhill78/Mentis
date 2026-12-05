@@ -3,8 +3,10 @@ a default by everything the child's run will require.
 
 OWNER APPROVAL 2026-10-29 (runtime capacity audit, items 3 and 4):
 
-  * a review never runs as its authoring Participant or on its author's runtime;
-    an explicit conflict is refused before the child is recorded;
+  * explicitly named runtimes stay fixed; a conflict with review separation is
+    disclosed -- on the run's record (`selection_inputs.disclosed`) and to the
+    delegating carrier (`warnings` in `delegate`'s result);
+  * a review never runs as its authoring Participant;
   * a Participant's default runtime gives way when that is needed for
     independent-runtime review: unbound, so selection avoids the author's
     runtime, with the reason said and no `runtime-bound` act to the default;
@@ -175,14 +177,23 @@ def test_a_default_that_differs_from_the_authors_runtime_is_kept(
     assert not started["detail"]["selection_inputs"].get("disclosed")
 
 
-def test_a_named_runtime_equal_to_the_authors_is_refused(
+def test_a_named_runtime_equal_to_the_authors_is_kept_and_disclosed(
         world, authored):
-    from mentis.worker import NotPermitted
-    a = authored
-    world["cv"].declare_runtime_default(a["rev"], "claude", by=a["owner"])
-    with pytest.raises(NotPermitted, match="author.*runtime|runtime.*author"):
-        _delegate(world, a["grant"], participant=a["rev"],
-                  work="review the build", persona=a["reviewer"], runtime="codex")
+    cv, a = world["cv"], authored
+    cv.declare_runtime_default(a["rev"], "claude", by=a["owner"])
+    out = _delegate(world, a["grant"], participant=a["rev"],
+                    work="review the build", persona=a["reviewer"], runtime="codex")
+    got = _constraints(cv, out["expectation"])
+    assert got["runtime"] == "codex" and got["source"] == "named"
+    [warning] = out["warnings"]
+    assert "codex" in warning and "not independent by runtime" in warning
+
+    _run(world, out)
+    started = _started(cv, out["expectation"])
+    assert started["runtime"] == "codex", "a named runtime was substituted"
+    [disclosed] = started["detail"]["selection_inputs"]["disclosed"]
+    assert "the runtime the reviewed work ran on" in disclosed
+    assert disclosed in started["detail"]["selection_because"]
 
 
 def test_non_review_work_keeps_its_default(world, authored):

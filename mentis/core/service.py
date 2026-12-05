@@ -1683,9 +1683,9 @@ class MentisService:
                         + "; it is not run on an excluded model or an "
                           "implicit runtime default. Name a runtime and model, "
                           "or a coordinator may authorize a new execution")
-            # EXHAUSTION FIRST, BEFORE REVIEW SEPARATION: only an eligible,
-            # unexhausted runtime different from the author's may carry an
-            # independent review.
+            # EXHAUSTION FIRST, BEFORE REVIEW AVOIDANCE (Mark IV's order): a
+            # review whose only unexhausted runtime is the author's runs
+            # there, saying independence was not achievable.
             views = {b["id"]: self._view(self._reading(b["id"], report,
                                                        why_none),
                                          routes[b["id"]]["model"]
@@ -1726,12 +1726,16 @@ class MentisService:
                     passed_over[avoid] = ("review independence: the reviewed "
                                           "work ran on this runtime")
                 else:
-                    raise RuntimeNotPresent(
-                        f"independent review requires a runtime other than "
-                        f"{avoid}, which authored the reviewed work; no other "
-                        f"eligible, available, unexhausted runtime can take it"
+                    because.append(
+                        f"review: the reviewed work ran on {avoid} and no "
+                        f"other runtime is available and unexhausted"
                         + (f" ({named_only} run only when named)"
-                           if named_only else ""))
+                           if named_only else "")
+                        + "; independence by runtime was not achievable")
+                    inputs.setdefault("disclosed", []).append(
+                        f"this review runs on {avoid}, the runtime the reviewed "
+                        f"work ran on: nothing else could take it, so it is not "
+                        f"independent by runtime")
                 dims.append("review_independence")
             excluded = tuple(dict.fromkeys(named_only + out))
             # CONFIRMED BEFORE UNCONFIRMED, among what is left: a runtime known

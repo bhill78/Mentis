@@ -43,7 +43,7 @@ pub struct Request {
     /// a repository (`admission::WorkPlace::Ran`, distaccept E-15): only that node is offered, so a
     /// continuation runs where its earlier run's workspace is, never on a node without it.
     pub work_node: Option<WorkNode>,
-    /// Runtime that authored reviewed work. Independent review excludes it.
+    /// Runtime that authored reviewed work.  Avoided only when another eligible runtime exists.
     pub avoid_runtime: Option<String>,
     /// A Participant's standing default. It binds only when an eligible, non-exhausted placement
     /// can take this work now; otherwise ordinary automatic selection continues.
@@ -570,10 +570,6 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
                     offer.node
                 );
                 Some((why.clone(), why))
-            } else if request.review.is_some() && request.avoid_runtime.as_deref() == Some(runtime)
-            {
-                let why = "independent review excludes the runtime that authored the reviewed work";
-                Some((why.to_owned(), why.to_owned()))
             } else {
                 None
             };
@@ -1399,42 +1395,6 @@ mod tests {
         assert_eq!(got.placement.runtime, "codex");
         assert!(!got.preferred_used);
         assert!(got.because.iter().any(|why| why.contains("fell through")));
-    }
-
-    #[test]
-    fn independent_review_excludes_its_authors_runtime_or_refuses() {
-        let offers = vec![offer(
-            "node-a",
-            1,
-            json!([
-                {"id": "codex", "available": true},
-                {"id": "claude", "available": true}
-            ]),
-            json!({"codex": {"state": "available"}, "claude": {"state": "available"}}),
-        )];
-        let request = Request {
-            avoid_runtime: Some("codex".into()),
-            review: Some(Review {
-                author: Some("codex".into()),
-                ..Review::default()
-            }),
-            ..Request::default()
-        };
-        let got = select(&offers, &request).unwrap();
-        assert_eq!(got.placement.runtime, "claude");
-        assert!(got.considered.iter().any(|row| {
-            row.runtime == "codex"
-                && row.outcome == "excluded"
-                && row.why.contains("authored the reviewed work")
-        }));
-        let lone_author = vec![offer(
-            "node-a",
-            1,
-            json!([{"id": "codex", "available": true}]),
-            json!({"codex": {"state": "available"}}),
-        )];
-        let refused = select(&lone_author, &request).unwrap_err();
-        assert!(refused.contains("authored the reviewed work"), "{refused}");
     }
 
     #[test]

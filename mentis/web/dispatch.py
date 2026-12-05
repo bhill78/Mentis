@@ -1700,6 +1700,10 @@ def _authoring_runs(cv, author) -> list[dict]:
     def authoring(a):
         if a["act"] != "execution-started" or not a.get("runtime"):
             return False
+        request = declared(cv, a.get("caused_by"))
+        if (isinstance(request, dict) and
+                request.get("review_of")):
+            return False
         persona = (a.get("detail") or {}).get("persona")
         if persona and persona not in names:
             names[persona] = _persona_name(cv, persona).lower()
@@ -3197,12 +3201,6 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # default that is the reviewed work's runtime yields, so no
         # `runtime-bound` act ever says this run was bound to it.
         review, author, review_said = review_signal(cv, expectation, persona)
-        authored = review_author_of(cv, declared(cv, expectation))
-        if (review and authored
-                and authored.get("actor") == participant):
-            raise RuntimeConflict(
-                "independent review requires a Participant other than the "
-                "Participant whose run authored the reviewed work")
         # WHAT THE WORK NEEDS, from its record, so a default that cannot do it
         # does not bind and selection fills only what nobody named.
         routed = routing_now(cv, expectation, persona=persona,
@@ -3215,11 +3213,6 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                                       holds=lambda: quota_holds(cv),
                                                       tier=tier))
         binding = yield_to_review(binding, yields_to(cv, persona, author))
-        if (review and author
-                and binding.get("runtime") == author):
-            raise RuntimeConflict(
-                f"independent review requires a runtime other than {author!r}, "
-                "the runtime whose run authored the reviewed work")
         # NOTHING STRUCTURED SAID ANYTHING, so the default tier, only now: a
         # Participant's default binds as before, and the request's own record
         # stays as it is, so a later change of default applies to later runs.

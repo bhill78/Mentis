@@ -8212,10 +8212,6 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             raise NotPermitted(
                 "independent review must be delegated to a Participant other "
                 "than the Participant whose run authored the reviewed work")
-        if (is_review and author and constraints["runtime"] == author):
-            raise NotPermitted(
-                f"independent review must run on a runtime other than {author!r}, "
-                "the runtime whose run authored the reviewed work")
         # WHAT THE WORK NEEDS, stated structurally and recorded on the request
         # (a pick-up's assignment for discovered work), which every run of it
         # reads. Advice from whoever delegates: any run may give it, it fills

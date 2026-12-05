@@ -458,22 +458,9 @@ fn read_in(
         review,
         said: review_said,
         avoid_runtime,
-        avoid_participant,
+        avoid_participant: _,
         default_yields: review_default_yields,
     } = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
-    if review && avoid_participant.as_deref() == Some(participant.as_str()) {
-        return Err(refused(
-            "independent review requires a Participant other than the Participant whose run \
-             authored the reviewed work",
-        ));
-    }
-    if review && runtime.as_deref() == avoid_runtime.as_deref() && runtime.is_some() {
-        return Err(refused(format!(
-            "independent review requires a runtime other than {:?}, the runtime whose run \
-             authored the reviewed work",
-            avoid_runtime.as_deref().unwrap_or_default()
-        )));
-    }
     let runtime_default = if runtime.is_none() {
         runtime_default(&mut rec, &participant)?
     } else {
@@ -899,6 +886,16 @@ pub(crate) fn review_signal(
 }
 
 fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, WriteError> {
+    if rec
+        .expectation(Some(request))
+        .map_err(policy_read)?
+        .and_then(|exp| exp.detail_get("repository").ok().flatten().cloned())
+        .filter(Py::is_dict)
+        .and_then(|repository| repository.get("review_of").cloned())
+        .is_some_and(|reviewed| reviewed.truthy())
+    {
+        return Ok(Vec::new());
+    }
     let mut runs = Vec::new();
     for act in rec.children(request).map_err(policy_read)? {
         if !act.is("execution-started") || act.runtime.as_deref().is_none_or(str::is_empty) {

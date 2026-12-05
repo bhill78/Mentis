@@ -269,10 +269,12 @@ def test_review_avoids_the_authors_runtime(tmp_path):
     sel = _select(svc, forced=["review"], avoid="claude")
     assert (sel.runtime, sel.model, sel.requested_effort) == \
         ("codex", "gpt-6.1-sol", "high")
-    with pytest.raises(RuntimeNotPresent, match="independent review requires"):
-        _select(MentisService(str(tmp_path / "i2"),
-                              execution=FakeExecution([claude()])),
-                forced=["review"], avoid="claude")
+    alone = _select(MentisService(str(tmp_path / "i2"),
+                                  execution=FakeExecution([claude()])),
+                    forced=["review"], avoid="claude")
+    assert alone.runtime == "claude"
+    assert any("not independent by runtime" in d
+               for d in alone.inputs["disclosed"])
 
 
 # -- unknown effort support -------------------------------------------------------------

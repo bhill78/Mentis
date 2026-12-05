@@ -1699,12 +1699,12 @@ pub(crate) fn delegate(
     let mut source: Option<(&'static str, Option<String>)> = None;
     if let Some(named_runtime) = named.runtime.clone() {
         source = Some(("named", None));
-        // Independent review may never be fixed to the author's runtime.
+        // A named runtime stays as named; if it is the reviewed work's, the carrier is told.
         if author.as_deref() == Some(named_runtime.as_str()) {
-            return Ok(plain_refusal(format!(
-                "independent review must run on a runtime other than '{named_runtime}', the \
-                 runtime whose run authored the reviewed work"
-            )));
+            warnings.push(format!(
+                "runtime {named_runtime} is fixed (named) and is the runtime the reviewed work \
+                 ran on, so this review is not independent by runtime"
+            ));
         }
         let Some(offers) = world.offers else {
             return fwd(crate::turns::NEEDS_OFFERS);
