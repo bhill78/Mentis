@@ -151,6 +151,11 @@ mentis-server node --server <url> --token-file <file> \
   the job sent for that name, and a step's argument may name it as `${NAME}`. Example (a Linux
   node with the oracle): `--job-env MENTIS_PARITY_PYTHON=/home/dev/venv/bin/python
   --job-env MENTIS_R1_FIXTURES=/home/dev/r1-fixtures`.
+  A variable says only that the place is named, not what it holds: a node whose fixtures include
+  R1's Brain data (`brain-copy-master`, `erasure`; Brain data never goes to a laptop) also declares
+  `--capability fixtures:brain-data`, which the release qualification gate requires
+  (`tools/env/environments.json` `qualification.job.requires`, B7a): the workspace's Brain-data
+  tests pass only there.
 
 Each slot keeps its workspace and build cache and reuses them: `slot-<k>/ws/<repo>` (cloned once,
 then fetched, checked out detached at the job's commit and cleaned), `slot-<k>/target/<repo>`
