@@ -73,6 +73,18 @@ name: the `--label` given there is not a name a request can use. Expect, in the 
 stops it: it must show as running, and Stop must end it. Pulling the network or `node.ps1 stop`
 during such a run must record it interrupted, not finished.
 
+**Where work goes without a node named.** A run is placed only on a node that holds the
+directories it names: its `repository` and its consent's workspaces (a path inside a workspace the
+node declared with `--workspace`). A request that names neither a node nor a repository and
+continues earlier work (a reply to the Work's carrier, a request `caused_by` another) is placed
+where that Work is: the nearest request it continues that declared a repository gives it that
+repository; else, the latest run of it by the same participant gives its workspace and node, and
+the continuation runs there, in that workspace (distaccept E-15). If that node is not linked, the
+continuation is refused before it starts, saying so; name a node or a repository to run it
+elsewhere. Delegated work to another participant inherits a declared repository, never another
+participant's workspace, so it can still go to any node that holds the repository: a Work whose
+checkout exists on Legion or the devbox (under that node's `--workspace`) can run there.
+
 ## A Linux node (a Linux machine, or WSL on the laptop)
 
 The same three binaries built for Linux (`mentis-server`, `mentis-mcp`, `mars`), together in one

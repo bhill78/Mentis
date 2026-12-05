@@ -420,3 +420,147 @@ fn a_node_of_another_release_takes_no_job() {
         decided.unplaceable
     );
 }
+
+fn on(platform: &str, env: &[&str]) -> NodeJobs {
+    NodeJobs::of(
+        &format!("n-{platform}"),
+        &json!({"jobs": {"slots": 1, "cpus": 4, "memoryMb": 0, "repos": ["mentis"], "platform": platform,
+                         "env": env},
+                "commit": crate::mars::build_commit()}),
+    )
+    .unwrap()
+}
+
+/// distaccept E-9: a job whose env names a path of one kind of machine goes only to that kind of
+/// node; the variables a node gives its jobs itself are its own, whatever the job sent.
+#[test]
+fn a_job_with_paths_in_its_env_goes_only_where_they_are_paths() {
+    let windows = on("windows-x86_64", &[]);
+    let linux = on("linux-x86_64", &[]);
+    let with_windows_path = job(json!({"env": {"MENTIS_R1_FIXTURES": r"C:\Work\fixtures"}}));
+    assert!(windows.could_take(&with_windows_path).is_ok());
+    assert_eq!(
+        linux.could_take(&with_windows_path).unwrap_err(),
+        "n-linux-x86_64 is linux-x86_64, and the job's env MENTIS_R1_FIXTURES is a Windows path"
+    );
+    let with_posix_path = job(json!({"env": {"MENTIS_R1_FIXTURES": "/srv/fixtures"}}));
+    assert!(linux.could_take(&with_posix_path).is_ok());
+    assert!(windows.could_take(&with_posix_path).is_err());
+    let plain = job(json!({"env": {"RUSTFLAGS": "-Dwarnings", "URL": "https://x/y"}}));
+    assert!(windows.could_take(&plain).is_ok() && linux.could_take(&plain).is_ok());
+    // The node's own variable: the job's value for it never decides.
+    let own = on("linux-x86_64", &["MENTIS_R1_FIXTURES"]);
+    assert!(own.could_take(&with_windows_path).is_ok());
+    // Nor does a place the node writes itself: its job places always, the build cache with a
+    // checkout (without one the job's own CARGO_TARGET_DIR stands, so it is judged).
+    let places = job(json!({"env": {"MENTIS_JOB_CACHE": r"C:\x", "CARGO_TARGET_DIR": r"C:\t"},
+                            "workspace": {"repo": "mentis", "commit": "abcdef1"}}));
+    assert!(linux.could_take(&places).is_ok());
+    let no_checkout = job(json!({"env": {"CARGO_TARGET_DIR": r"C:\t"}}));
+    assert!(linux.could_take(&no_checkout).is_err());
+    // A node that declares no platform takes no job with a path in its env.
+    let silent = node("old", 1, 4, 0, &[], &[]);
+    assert!(silent.could_take(&with_posix_path).is_err());
+    // The scheduler places it where it fits.
+    let jobs = Jobs::default();
+    jobs.enqueue("j", with_windows_path);
+    let decided = jobs.decide(&[linux, windows]);
+    assert_eq!(decided.start[0].1, "n-windows-x86_64");
+}
+
+/// distaccept E-11: a variable a node gives its jobs is its capability `env:NAME`, so a job that
+/// needs the oracle is placed only where the node provides it.
+#[test]
+fn a_job_needing_a_nodes_variable_goes_only_where_it_is_given() {
+    let oracle = on("linux-x86_64", &["MENTIS_PARITY_PYTHON"]);
+    let bare = on("windows-x86_64", &[]);
+    let needs = job(json!({"requires": ["env:MENTIS_PARITY_PYTHON"]}));
+    assert!(oracle.could_take(&needs).is_ok());
+    assert_eq!(
+        bare.could_take(&needs).unwrap_err(),
+        "n-windows-x86_64 does not declare env:MENTIS_PARITY_PYTHON"
+    );
+    let jobs = Jobs::default();
+    jobs.enqueue("j", needs);
+    assert_eq!(jobs.decide(&[bare, oracle]).start[0].1, "n-linux-x86_64");
+}
+
+/// distaccept E-9: a node whose source lacks the job's commit is not tried again for it; the job
+/// goes to another node that declares the repository, or is reported with every node's reason.
+#[test]
+fn a_job_whose_commit_a_node_lacks_is_placed_elsewhere_or_reported() {
+    let pinned = job(json!({"workspace": {"repo": "mentis", "commit": "abcdef1"}}));
+    let failed_at = |step: &str| {
+        json!({"outcome": "failed", "steps": [
+            {"name": "workspace: fetch", "exitCode": 0},
+            {"name": step, "exitCode": 128}]})
+    };
+    assert_eq!(
+        unreached("n-a", &pinned, &failed_at(crate::mars::node_jobs::REACH_STEP)).unwrap(),
+        "n-a's source of mentis does not have commit abcdef1 (fetched; push it where that node \
+         fetches)"
+    );
+    assert_eq!(unreached("n-a", &pinned, &failed_at("test")), None);
+    assert_eq!(
+        unreached("n-a", &pinned, &json!({"outcome": "succeeded", "steps": []})),
+        None
+    );
+
+    let a = NodeJobs::of(
+        "n-a",
+        &json!({"jobs": {"slots": 2, "cpus": 4, "memoryMb": 0, "repos": ["mentis"]},
+                "commit": crate::mars::build_commit()}),
+    )
+    .unwrap();
+    let b = node("n-b", 1, 4, 0, &["mentis"], &[]);
+    let jobs = Jobs::default();
+    jobs.enqueue("j", pinned.clone());
+    let first = jobs.decide(&[a.clone(), b.clone()]);
+    assert_eq!(first.start[0].1, "n-a", "the most free slots first");
+    let why = unreached("n-a", &pinned, &failed_at(crate::mars::node_jobs::REACH_STEP)).unwrap();
+    jobs.not_on("j", "n-a", why.clone(), first.start[0].2.clone());
+    let second = jobs.decide(&[a.clone(), b.clone()]);
+    assert_eq!(second.start[0].1, "n-b", "never the node that lacks it again");
+    let why_b = "n-b's source of mentis does not have commit abcdef1".to_owned();
+    jobs.not_on("j", "n-b", why_b.clone(), second.start[0].2.clone());
+    let last = jobs.decide(&[a, b]);
+    assert!(last.start.is_empty());
+    assert_eq!(
+        last.unplaceable,
+        vec![(
+            "j".to_owned(),
+            format!("no linked node can take it: {why}; {why_b}")
+        )]
+    );
+}
+
+/// distaccept E-10: a node whose link has ended is listed with that reason, so a job that needs it
+/// is reported at once saying the node went (never left waiting), and other jobs go elsewhere.
+#[test]
+fn a_job_needing_a_node_that_went_is_reported_saying_so() {
+    assert_eq!(
+        gone_words("node-legion", Some(1000.0), 1000.0 + 7.0 * 60.0),
+        "node-legion is not linked now: its link ended 7 minutes ago, and it takes nothing \
+         until it links again (restart the node there)"
+    );
+    assert!(gone_words("n", Some(10.0), 20.0).contains("ended under a minute ago"));
+    let gone = NodeJobs::unlinked("node-legion", gone_words("node-legion", Some(0.0), 120.0));
+    let here = node("node-devbox", 1, 4, 0, &["mentis"], &[]);
+    let jobs = Jobs::default();
+    jobs.enqueue("pinned", job(json!({"node": "node-legion"})));
+    jobs.enqueue("free", job(json!({})));
+    let decided = jobs.decide(&[here, gone]);
+    assert_eq!(
+        decided.unplaceable,
+        vec![(
+            "pinned".to_owned(),
+            "no linked node can take it: node-devbox is not the node asked for (node-legion); \
+             node-legion is not linked now: its link ended 2 minutes ago, and it takes nothing \
+             until it links again (restart the node there)"
+                .to_owned()
+        )]
+    );
+    assert_eq!(decided.start.len(), 1);
+    assert_eq!(decided.start[0].0, "free");
+    assert_eq!(decided.start[0].1, "node-devbox");
+}

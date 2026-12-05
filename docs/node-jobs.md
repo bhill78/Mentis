@@ -35,7 +35,12 @@ A run calls `submit_job` (MCP tool) with:
 - `platform` (optional): `<os>-<arch>` the node must declare (`windows-x86_64`,
   `linux-x86_64`, `macos-aarch64`), for a check that is required on one platform;
 - `requires`, `node`, `cpus` (default 1), `memory_mb` (default 0): where it may run and what it
-  needs; `env` (optional): variables for its steps.
+  needs; `env` (optional): variables for its steps. A value that is an absolute path is a path of
+  one kind of machine: a Windows path (`C:\...`, `\\server\...`) goes only to a node declaring a
+  `windows-*` platform, a POSIX one (`/...`) only to another, and neither to a node that declares
+  no platform. A path of the submitting machine is seldom right on another: where the job needs
+  a place of the node (an oracle interpreter, fixtures), it `requires` the node's own variable
+  (`env:NAME`, below) instead of sending one.
 
 **Authority (rev2 F1).** A job runs commands on a node, so nothing about it may widen what the
 submitting run may do. Two checks, both required:
@@ -91,10 +96,11 @@ or running: the request resumes and may submit it again).
 ## Placement and the queue
 
 A node takes jobs only when started with `--job-root`; its hello then declares `jobs`:
-`{slots, cpus, memoryMb, diskFloorGb, repos, platform}` (repository names, never a path;
-`platform` is the node build's own `<os>-<arch>`, never configured). The scheduler
+`{slots, cpus, memoryMb, diskFloorGb, repos, env, platform}` (repository and variable names,
+never a path or a value; `platform` is the node build's own `<os>-<arch>`, never configured). Each
+name in `env` is also the node's capability `env:NAME`. The scheduler
 places each job, in submission order, on a linked node that could ever take it (its repository,
-its `platform`, its `requires` among the node's capabilities, its cpus and memory within what the node declares,
+its `platform`, the paths in its `env`, its `requires` among the node's capabilities, its cpus and memory within what the node declares,
 the `node` asked for, and the node's binaries of this server's own release: a node whose hello
 carries another `commit`, or none, takes no job, and a job only it could take is reported with
 "update the node's binaries with this release", as for runs) and has room now (fewer jobs than its slots, their cpus and memory within
@@ -104,6 +110,19 @@ could ever take is reported `failed` at once with each node's reason. A job a no
 room (`busy`, `disk_floor`) goes back to the head of the queue and is tried again after 60 s, at
 most 30 times.
 
+**A commit a node's source lacks (distaccept E-9).** A node's checkout first fetches and then
+checks that its source has the job's commit (`workspace: commit reachable`). Where it has not (a
+local mirror the commit was never pushed to), the job is not reported failed: it goes back to the
+head of the queue, never to be placed on that node again, and runs on another node that declares
+the repository; where none is left it is reported `failed` with every node's reason, including
+"`<node>`'s source of `<repo>` does not have commit `<commit>`".
+
+**A node that went (distaccept E-10).** A node this server linked before whose link has ended is
+listed with that reason ("not linked now: its link ended N minutes ago ... restart the node
+there"): a job that only it could take (one naming it in `node`, say) is reported `failed` at once
+saying so, and the Work it belongs to resumes with that report; other jobs go to the nodes that
+are linked. A job running on a node when its link ends is reported `unknown` (below).
+
 The queue is the server process's own. After a restart, every job armed among the latest 200
 detached operations and not reported is reported `unknown` (a bounded read on the act index).
 
@@ -112,7 +131,7 @@ detached operations and not reported is reported `unknown` (a bounded read on th
 ```
 mentis-server node --server <url> --token-file <file> \
     --job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] \
-    [--job-disk-floor-gb N] [--job-repo <name>=<source>]...
+    [--job-disk-floor-gb N] [--job-repo <name>=<source>]... [--job-env <NAME>=<value>]...
 ```
 
 - `--job-root`: where jobs run on this machine (absolute). Without it the node takes no jobs and
@@ -123,6 +142,15 @@ mentis-server node --server <url> --token-file <file> \
 - `--job-repo name=source` (repeatable): the repositories it checks out and where it fetches them
   from (a URL or a path of this machine). Checking out needs `git` on this node: a development
   node's tool, declared here, never a requirement of a Mentis installation.
+- `--job-env NAME=value` (repeatable, at most 32; an upper-case name, not one of the node's own
+  places below): a variable every job here gets, whose value is a place of this machine — the
+  Python oracle Mentis's integration tests read (`MENTIS_PARITY_PYTHON`), R1's fixtures
+  (`MENTIS_R1_FIXTURES`). The hello declares the name only; the server reads it as the capability
+  `env:NAME`, so a job that `requires: ["env:MENTIS_PARITY_PYTHON"]` is placed only on a node that
+  provides the oracle (distaccept E-11). The node's value is the one the job gets, over any value
+  the job sent for that name, and a step's argument may name it as `${NAME}`. Example (a Linux
+  node with the oracle): `--job-env MENTIS_PARITY_PYTHON=/home/dev/venv/bin/python
+  --job-env MENTIS_R1_FIXTURES=/home/dev/r1-fixtures`.
 
 Each slot keeps its workspace and build cache and reuses them: `slot-<k>/ws/<repo>` (cloned once,
 then fetched, checked out detached at the job's commit and cleaned), `slot-<k>/target/<repo>`
@@ -131,8 +159,8 @@ that its `git clean` leaves alone, for what a verification keeps between jobs, e
 environment), `slot-<k>/scratch` for a job with no repository (its cache folder is
 `slot-<k>/cache/scratch`); each job's whole log is `logs/<operation>.log`. A step's argument may
 name the node's places for the job, `${CARGO_TARGET_DIR}`, `${MENTIS_JOB_CACHE}`,
-`${MENTIS_JOB_WORKSPACE}`, `${MENTIS_JOB_ID}`: the node writes its own values in (never a value
-from the job's `env`, never any other variable; a job with no repository has no
+`${MENTIS_JOB_WORKSPACE}`, `${MENTIS_JOB_ID}`, and each `--job-env` name: the node writes its own
+values in (never a value from the job's `env`, never any other variable; a job with no repository has no
 `${CARGO_TARGET_DIR}`), so a script taking its places as arguments needs no shell and the job
 names no path of the machine. Before a job starts, free space must be at least the floor: below it
 the build caches and cache folders of idle slots are removed, oldest first, and never an active

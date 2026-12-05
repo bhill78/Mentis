@@ -153,7 +153,7 @@ pub fn compose_with_objects(
     let run = fresh_id("opr")?;
     let execution = crate::session_grant::uuid4()
         .map_err(|error| format!("a native execution id could not be made: {error}"))?;
-    let declared_workspace = declared_workspace(authored.repository.as_ref())?;
+    let (declared_workspace, work_node) = placed_where(&authored)?;
     let grant = authored
         .managed
         .clone()
@@ -286,6 +286,7 @@ pub fn compose_with_objects(
             ),
             repository: declared_workspace.clone(),
             consent_workspaces: authored.consent_workspaces.clone(),
+            work_node,
             model: authored.model.clone(),
             effort: authored.effort.clone(),
             need: Some(need),
@@ -688,6 +689,36 @@ fn serving_brain(authored: &Authored, writer: &Writer) -> Result<String, String>
             .ok_or_else(|| "the managed request does not name its serving Brain".into()),
         None => Ok(writer.corpus_id().to_owned()),
     }
+}
+
+/// The repository directory the run is placed by, and the node it is kept on: the request's own
+/// repository; else where the Work it continues is (`admission::WorkPlace`, distaccept E-15).
+fn placed_where(
+    authored: &admission::Authored,
+) -> Result<(Option<String>, Option<selection::WorkNode>), String> {
+    if let Some(own) = declared_workspace(authored.repository.as_ref())? {
+        return Ok((Some(own), None));
+    }
+    Ok(match &authored.inherited {
+        None => (None, None),
+        Some(admission::WorkPlace::Declared { repository, .. }) => {
+            (declared_workspace(Some(repository))?, None)
+        }
+        Some(admission::WorkPlace::Ran {
+            workspace,
+            node,
+            run,
+        }) => (
+            Some(workspace.clone()),
+            Some(selection::WorkNode {
+                node: node.clone(),
+                why: format!(
+                    "the Work this continues last ran in {workspace:?} on execution node {node} \
+                     (run {run}): its continuation runs there"
+                ),
+            }),
+        ),
+    })
 }
 
 fn declared_workspace(repository: Option<&Py>) -> Result<Option<String>, String> {

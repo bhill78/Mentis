@@ -27,6 +27,12 @@
 //! SHA-256 of each artifact the job declared (the bytes stay in the slot's workspace), and the text
 //! of each small record it declared (a verification's result file: carried back whole).
 //!
+//! - **The node's own environment:** `--job-env NAME=<value>` (repeated) gives every job here a
+//!   variable whose value is a place of this machine (an oracle interpreter, a fixture folder). The
+//!   hello declares its NAME only, and the server reads it as the capability `env:NAME`, so a job
+//!   that `requires` it is placed only where it is (distaccept E-11); here the node's value is the
+//!   one the job gets, over any the job sent, and an argument may name it as `${NAME}`.
+//!
 //! The hello declares the node's `platform` (`<os>-<arch>` of this build, e.g. `windows-x86_64`),
 //! so a job that must run on one platform (a required Windows check) is placed only there.
 
@@ -60,6 +66,23 @@ pub struct JobsConfig {
     pub disk_floor_gb: u64,
     /// Repository name -> where this node fetches it from (a URL or a path of this machine).
     pub repos: BTreeMap<String, String>,
+    /// Variable -> its value on this machine, given to every job here (`--job-env`).
+    pub env: BTreeMap<String, String>,
+}
+
+/// The most variables a node gives its jobs.
+pub const ENV_MOST: usize = 32;
+
+/// Whether `name` is a variable a node may give its jobs: a plain upper-case name, not one of the
+/// places the node sets itself ([`ARGV_PLACES`]).
+fn env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !ARGV_PLACES.contains(&name)
 }
 
 /// Whether `name` is a plain name: a job id, a repository name.
@@ -122,6 +145,23 @@ impl JobsConfig {
             }
             repos.insert(name.to_owned(), source.to_owned());
         }
+        let mut env = BTreeMap::new();
+        for given in named.get("--job-env").into_iter().flatten() {
+            let Some((name, value)) = given.split_once('=') else {
+                return Err(format!("--job-env {given} is not <NAME>=<value>"));
+            };
+            if !env_name(name) || value.is_empty() || value.contains('\0') {
+                return Err(format!(
+                    "--job-env {given}: an upper-case variable name (not one the node sets \
+                     itself: {}) and a value are needed",
+                    ARGV_PLACES.join(", ")
+                ));
+            }
+            env.insert(name.to_owned(), value.to_owned());
+        }
+        if env.len() > ENV_MOST {
+            return Err(format!("a node gives its jobs at most {ENV_MOST} variables"));
+        }
         Ok(Some(JobsConfig {
             root,
             slots,
@@ -129,6 +169,7 @@ impl JobsConfig {
             memory_mb: number("--job-memory-mb", one("--job-memory-mb"), 0)?,
             disk_floor_gb: number("--job-disk-floor-gb", one("--job-disk-floor-gb"), 10)?,
             repos,
+            env,
         }))
     }
 
@@ -140,6 +181,7 @@ impl JobsConfig {
             "memoryMb": self.memory_mb,
             "diskFloorGb": self.disk_floor_gb,
             "repos": self.repos.keys().collect::<Vec<_>>(),
+            "env": self.env.keys().collect::<Vec<_>>(),
             "platform": platform(),
         })
     }
@@ -221,11 +263,16 @@ pub const ARGV_PLACES: [&str; 4] = [
     "MENTIS_JOB_ID",
 ];
 
-/// `arg` with each `${NAME}` of [`ARGV_PLACES`] replaced by the node's value; anything else as it is.
+/// The step that says whether the node's source holds the job's commit (distaccept E-9): the job
+/// failing there was never run on its own steps, and the server places it on another node.
+pub const REACH_STEP: &str = "workspace: commit reachable";
+
+/// `arg` with each `${NAME}` of `places` (the node's own places, [`ARGV_PLACES`], and the variables
+/// it gives its jobs) replaced by the node's value; anything else as it is.
 fn placed_arg(arg: &str, places: &Map<String, Value>) -> String {
     let mut out = arg.to_owned();
-    for name in ARGV_PLACES {
-        if let Some(value) = places.get(name).and_then(Value::as_str) {
+    for (name, value) in places {
+        if let Some(value) = value.as_str() {
             out = out.replace(&format!("${{{name}}}"), value);
         }
     }
@@ -466,6 +513,11 @@ impl Placer {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        // The node's own variables (`--job-env`): places of this machine, over whatever the job
+        // sent for the same name (a server's path is never right here; distaccept E-11).
+        for (name, value) in &self.config.env {
+            env.insert(name.clone(), json!(value));
+        }
         let work = match &repo {
             Some((name, source, commit)) => {
                 let checkouts = base.join("ws");
@@ -498,6 +550,10 @@ impl Placer {
                     &["git", "fetch", "--quiet", "--force", "--tags", "origin"],
                     &ws,
                 ));
+                // Whether this node's source has the commit at all: when it has not, the server
+                // places the job on another node that declares the repository (distaccept E-9).
+                let wanted = format!("{commit}^{{commit}}");
+                steps.push(step(REACH_STEP, &["git", "cat-file", "-e", &wanted], &ws));
                 steps.push(step(
                     "workspace: checkout",
                     &[
@@ -559,7 +615,9 @@ impl Placer {
         let places: Map<String, Value> = ARGV_PLACES
             .iter()
             .filter(|name| repo.is_some() || **name != "CARGO_TARGET_DIR")
-            .filter_map(|name| env.get(*name).map(|v| ((*name).to_owned(), v.clone())))
+            .map(|name| (*name).to_owned())
+            .chain(self.config.env.keys().cloned())
+            .filter_map(|name| env.get(&name).cloned().map(|v| (name, v)))
             .collect();
         let given = params
             .get("steps")

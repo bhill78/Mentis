@@ -265,12 +265,41 @@ def seed(root: str) -> None:
             "persona": reviewer,
             "repository": {"review_of": reviewed_request},
         })
+    continued = None
+    if mode in {"continues-ran-elsewhere", "continues-ran-here"}:
+        # THE WORK THIS CONTINUES RAN BEFORE (distaccept E-15): the agent's run of the earlier
+        # request started in a workspace, on a linked node that is gone now or on this machine.
+        earlier_turn = cv.say(
+            conversation,
+            owner,
+            [text("Start the work in its checkout.")],
+            addressed_to=[agent],
+            written_by=owner,
+        )
+        continued = cv.expect(earlier_turn, of=agent, kind="result", by=owner)
+        if mode == "continues-ran-elsewhere":
+            ran = {"workspace": "/srv/work/checkout", "node": "node-gone"}
+        else:
+            here = Path(root) / "earlier-checkout"
+            here.mkdir()
+            ran = {"workspace": str(here)}
+        cv.record_act(
+            actor=agent,
+            act="execution-started",
+            conversation=conversation,
+            turn=earlier_turn,
+            execution="exe-earlier-run",
+            runtime="native-stand-in",
+            caused_by=continued,
+            detail=ran,
+        )
     request = cv.expect(
         turn,
         of=agent,
         kind="result",
         by=owner,
         detail=request_detail or None,
+        caused_by=continued,
     )
     if mode and mode.startswith("plain"):
         # An ordinary request, not a managed exchange: one a later post can resume.

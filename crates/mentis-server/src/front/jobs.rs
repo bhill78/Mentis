@@ -37,6 +37,46 @@ const ANSWER_GRACE: Duration = Duration::from_secs(300);
 /// queue allowance of its detached deadline, `jobs.rs`).
 pub const OWNER_WAIT: Duration = Duration::from_secs(3600);
 
+/// The capability a variable a node gives its jobs is, before its name (`env:MENTIS_PARITY_PYTHON`).
+pub const ENV_CAPABILITY: &str = "env:";
+/// Where a queued job keeps the nodes it could not run on and why (E-9); never sent to a node.
+const NOT_ON: &str = "not_on";
+
+/// `"Windows"` or `"POSIX"` where `value` is an absolute path of that kind of machine.
+fn path_kind(value: &str) -> Option<&'static str> {
+    let bytes = value.as_bytes();
+    if (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || value.starts_with("\\\\")
+    {
+        Some("Windows")
+    } else if value.starts_with('/') {
+        Some("POSIX")
+    } else {
+        None
+    }
+}
+
+/// Why `node` could not run a job whose answer is `result`, where that is its source lacking the
+/// job's commit (`node_jobs::REACH_STEP` failed): a reason the node keeps, so the job is placed
+/// elsewhere (distaccept E-9).
+fn unreached(node: &str, job: &Value, result: &Value) -> Option<String> {
+    let last = result.get("steps").and_then(Value::as_array)?.last()?;
+    let failed = result.get("outcome").and_then(Value::as_str) == Some("failed")
+        && last.get("name").and_then(Value::as_str) == Some(crate::mars::node_jobs::REACH_STEP)
+        && last.get("exitCode").and_then(Value::as_i64) != Some(0);
+    failed.then(|| {
+        let text = |key: &str| job.pointer(key).and_then(Value::as_str).unwrap_or("?");
+        format!(
+            "{node}'s source of {} does not have commit {} (fetched; push it where that node fetches)",
+            text("/workspace/repo"),
+            text("/workspace/commit")
+        )
+    })
+}
+
 /// What a node's hello says it takes (`node_jobs::JobsConfig::facts`), and its capabilities.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeJobs {
@@ -45,15 +85,38 @@ pub struct NodeJobs {
     pub cpus: u64,
     pub memory_mb: u64,
     pub repos: Vec<String>,
+    /// What the node declares (`--capability`), and `env:NAME` for each variable it gives its jobs
+    /// (`--job-env`, distaccept E-11): a job `requires` either.
     pub capabilities: Vec<String>,
+    /// The variables the node gives its jobs itself (their values are its own, never sent).
+    pub env: Vec<String>,
     /// `<os>-<arch>` the node's hello declares; `None` from a node that does not say.
     pub platform: Option<String>,
     /// Why the node's binaries cannot take this server's work (`mars::build_differs`: another
     /// release, or one too old to say its commit); `None` when they are this server's own.
     pub build_differs: Option<String>,
+    /// Why a node that linked before takes nothing now: its link ended (distaccept E-10). Such a
+    /// node is listed so a job that needs it is reported with that reason, never left waiting.
+    pub gone: Option<String>,
 }
 
 impl NodeJobs {
+    /// A node this server linked before whose link has ended: it can take nothing, and says why.
+    pub fn unlinked(node: &str, why: String) -> NodeJobs {
+        NodeJobs {
+            node: node.to_owned(),
+            slots: 0,
+            cpus: 0,
+            memory_mb: 0,
+            repos: Vec::new(),
+            capabilities: Vec::new(),
+            env: Vec::new(),
+            platform: None,
+            build_differs: None,
+            gone: Some(why),
+        }
+    }
+
     /// What node `node`'s hello `facts` declare of jobs; `None` where it takes none.
     pub fn of(node: &str, facts: &Value) -> Option<NodeJobs> {
         Self::of_server(crate::mars::build_commit(), node, facts)
@@ -71,18 +134,23 @@ impl NodeJobs {
                 })
                 .unwrap_or_default()
         };
+        let env = names(jobs.get("env"));
+        let mut capabilities = names(facts.get("capabilities"));
+        capabilities.extend(env.iter().map(|name| format!("{ENV_CAPABILITY}{name}")));
         Some(NodeJobs {
             node: node.to_owned(),
             slots: jobs.get("slots").and_then(Value::as_u64).unwrap_or(0),
             cpus: jobs.get("cpus").and_then(Value::as_u64).unwrap_or(0),
             memory_mb: jobs.get("memoryMb").and_then(Value::as_u64).unwrap_or(0),
             repos: names(jobs.get("repos")),
-            capabilities: names(facts.get("capabilities")),
+            capabilities,
+            env,
             platform: jobs
                 .get("platform")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             build_differs: crate::mars::build_differs_from(server, node, Some(facts)),
+            gone: None,
         })
         .filter(|n| n.slots > 0)
     }
@@ -95,14 +163,61 @@ impl NodeJobs {
         {
             return Err(format!("{node} is not the node asked for ({asked})"));
         }
+        if let Some(why) = &self.gone {
+            return Err(why.clone());
+        }
         // accept6 D8, as for runs: a node of another release is given nothing, and says why.
         if let Some(why) = &self.build_differs {
             return Err(why.clone());
+        }
+        // A node this job already found it could not run on (its commit not there, E-9).
+        if let Some(why) = job
+            .get(NOT_ON)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|tried| tried.get("node").and_then(Value::as_str) == Some(node))
+            .and_then(|tried| tried.get("why").and_then(Value::as_str))
+        {
+            return Err(why.to_owned());
         }
         if let Some(repo) = job.pointer("/workspace/repo").and_then(Value::as_str)
             && !self.repos.iter().any(|r| r == repo)
         {
             return Err(format!("{node} declares no repository {repo}"));
+        }
+        // A path in the job's env is a path of one kind of machine (distaccept E-9): a Windows
+        // path is never given to a Linux node, nor a POSIX one to a Windows node. The variables the
+        // node gives its jobs itself are its own values, whatever the job sent.
+        if let Some(env) = job.get("env").and_then(Value::as_object) {
+            let windows = self
+                .platform
+                .as_deref()
+                .map(|platform| platform.starts_with("windows-"));
+            let checkout = job.pointer("/workspace/repo").is_some_and(Value::is_string);
+            for (name, value) in env {
+                // What the node writes itself: its places for the job, and its own variables.
+                let overwritten = crate::mars::node_jobs::ARGV_PLACES.contains(&name.as_str())
+                    && (checkout || name != "CARGO_TARGET_DIR");
+                if overwritten || self.env.iter().any(|own| own == name) {
+                    continue;
+                }
+                let Some(kind) = value.as_str().and_then(path_kind) else {
+                    continue;
+                };
+                let fits = match windows {
+                    Some(windows) => windows == (kind == "Windows"),
+                    None => false,
+                };
+                if !fits {
+                    return Err(format!(
+                        "{node} is {}, and the job's env {name} is a {kind} path",
+                        self.platform
+                            .as_deref()
+                            .unwrap_or("of no declared platform")
+                    ));
+                }
+            }
         }
         if let Some(asked) = job.get("platform").and_then(Value::as_str) {
             match self.platform.as_deref() {
@@ -209,15 +324,48 @@ pub(crate) fn unplaceable_reason(nodes: &[NodeJobs], job: &Value) -> Option<Stri
     })
 }
 
-/// The nodes `mars` links now that take jobs.
+/// The nodes `mars` links now that take jobs, then each node it linked before whose link has
+/// ended ([`NodeJobs::unlinked`]): a job that needs one is reported saying so (distaccept E-10).
 fn nodes_of(mars: &Mars) -> Vec<NodeJobs> {
-    mars.linked()
+    let mut nodes: Vec<NodeJobs> = mars
+        .linked()
         .iter()
         .filter_map(|id| {
             let facts = mars.remote(id)?.facts()?;
             NodeJobs::of(id, &facts)
         })
-        .collect()
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |s| s.as_secs_f64());
+    for (id, known) in mars.known() {
+        if id == crate::mars::LOCAL || known.links == 0 || mars.remote(&id).is_some() {
+            continue;
+        }
+        nodes.push(NodeJobs::unlinked(&id, gone_words(&id, known.gone_at, now)));
+    }
+    nodes
+}
+
+/// Why node `node` takes nothing now: its link ended `gone_at` (seconds since the epoch).
+pub(crate) fn gone_words(node: &str, gone_at: Option<f64>, now: f64) -> String {
+    match gone_at {
+        Some(at) => {
+            let minutes = ((now - at).max(0.0) / 60.0).round() as u64;
+            format!(
+                "{node} is not linked now: its link ended {} ago, and it takes nothing until it \
+                 links again (restart the node there)",
+                if minutes == 0 {
+                    "under a minute".to_owned()
+                } else if minutes == 1 {
+                    "1 minute".to_owned()
+                } else {
+                    format!("{minutes} minutes")
+                }
+            )
+        }
+        None => format!("{node} is not linked now, and it takes nothing until it links again"),
+    }
 }
 
 /// The nodes `shared`'s linked MARS catalogue declares for jobs now, computed synchronously (no
@@ -415,6 +563,30 @@ impl Jobs {
         true
     }
 
+    /// `operation` could not run on its node for a reason that node keeps (its commit is not there,
+    /// E-9): back to the queue's head with `job` naming that node and why, so it is placed on
+    /// another node that can take it, or reported with every node's reason. Each node is tried
+    /// once, so this ends.
+    pub fn not_on(&self, operation: &str, node: &str, why: String, mut job: Value) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let expectation = state.running.remove(operation).and_then(|r| r.expectation);
+        if let Some(object) = job.as_object_mut() {
+            let tried = object
+                .entry(NOT_ON)
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(tried) = tried.as_array_mut() {
+                tried.push(json!({"node": node, "why": why}));
+            }
+        }
+        state.queued.push_front(Queued {
+            operation: operation.to_owned(),
+            expectation,
+            job,
+            tries: 0,
+            forced_unplaceable: None,
+        });
+    }
+
     /// (queued, running) operation ids now, for the owner's view.
     pub fn view(&self) -> Value {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -494,6 +666,14 @@ impl Runner {
             .mars
             .ask_job(&node, params, Duration::from_secs(wall) + ANSWER_GRACE)
             .await;
+        if let Ok(Ok(result)) = &asked
+            && let Some(why) = unreached(&node, &job, result)
+        {
+            say(&format!("job {operation}: {why}; placed again"));
+            self.jobs.not_on(&operation, &node, why, job);
+            self.pump();
+            return;
+        }
         let end = match asked {
             Ok(Ok(result)) => ended(&node, wall, result),
             Ok(Err(error)) => {
