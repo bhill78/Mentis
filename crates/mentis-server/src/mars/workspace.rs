@@ -23,15 +23,35 @@ pub fn resolve(
             .map(PathBuf::from)
             .or_else(|| local_default.map(Path::to_path_buf))
             .ok_or_else(|| "the local execution node has no workspace".to_owned())?;
-        if !path.is_absolute() || !path.is_dir() {
-            return Err(format!(
-                "this request declares the repository directory {:?}, which is not an existing absolute directory on this machine",
-                path.to_string_lossy()
-            ));
-        }
-        return Ok(normalize_local(&path).to_string_lossy().into_owned());
+        return local(&path);
     }
+    remote(offer, declared)
+}
 
+/// Whether `offer`'s node holds the repository directory `declared`, by the same checks
+/// [`resolve`] applies once that node is selected: here, an existing absolute directory; on a
+/// linked node, a path within a workspace root the node declared. Selection uses it so a request
+/// that declares its repository is placed only on a node that holds it (accept6 D5), never on one
+/// where the start is then refused.
+pub fn holds(offer: &NodeOffer, declared: &str) -> Result<(), String> {
+    if offer.node == LOCAL {
+        local(Path::new(declared)).map(|_| ())
+    } else {
+        remote(offer, Some(declared)).map(|_| ())
+    }
+}
+
+fn local(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(format!(
+            "this request declares the repository directory {:?}, which is not an existing absolute directory on this machine",
+            path.to_string_lossy()
+        ));
+    }
+    Ok(normalize_local(path).to_string_lossy().into_owned())
+}
+
+fn remote(offer: &NodeOffer, declared: Option<&str>) -> Result<String, String> {
     let facts = offer
         .facts
         .as_ref()

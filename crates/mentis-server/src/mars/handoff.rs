@@ -280,6 +280,7 @@ pub fn compose_with_objects(
                 .map(|(_, declaration, _)| declaration.clone()),
             preference_existing_binding: preference.and_then(|(_, _, binding)| binding),
             requires: authored.requires.clone(),
+            repository: declared_workspace.clone(),
             model: authored.model.clone(),
             effort: authored.effort.clone(),
             need: Some(need),
