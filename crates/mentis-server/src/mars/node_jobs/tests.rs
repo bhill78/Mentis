@@ -575,3 +575,51 @@ async fn the_disk_floor_removes_idle_cache_folders_too() {
         "the idle slot's cache folder is removed for the floor"
     );
 }
+
+#[tokio::test]
+async fn below_the_floor_finished_jobs_logs_go_and_never_a_running_jobs() {
+    // Live on TEST (12-04): `logs/` was never pruned (a 40 s `git log -p` job left 144 MB), so
+    // finished logs alone could hold a node under its floor and refuse every job.
+    let root = Root::new("logfloor");
+    let tight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let logs = root.0.join("logs");
+    let tightened = tight.clone();
+    let seen = logs.clone();
+    let free = move |_: &Path| {
+        if !tightened.load(Ordering::Relaxed) {
+            return Ok(1 << 50);
+        }
+        let finished = std::fs::read_dir(&seen)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name() != "busy.log")
+            .count() as u64;
+        Ok(if finished == 0 { 20 * GIB } else { 5 * GIB })
+    };
+    let placer = Placer::new(config(&root, 2)).with_free(free);
+    let first = forwarded(
+        placer
+            .apply(asked(1, "busy", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(first["params"]["logFile"].as_str().unwrap().ends_with("busy.log"));
+    std::fs::create_dir_all(&logs).unwrap();
+    for name in ["busy.log", "older.log", "old.log"] {
+        std::fs::write(logs.join(name), b"output").unwrap();
+    }
+    tight.store(true, Ordering::Relaxed);
+    let second = forwarded(
+        placer
+            .apply(asked(2, "next", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        second["params"]["steps"][0]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-1")
+    );
+    assert!(logs.join("busy.log").exists(), "a running job's log was removed");
+    assert!(!logs.join("older.log").exists() && !logs.join("old.log").exists());
+}
