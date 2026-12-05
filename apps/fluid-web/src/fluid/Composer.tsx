@@ -792,12 +792,12 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
     const whose = askPerm ? 'ask-mentis' : who?.dispatch ? who.participant : null
     if (!replyTo || !whose || !operations) return
     let live = true
-    void read<{ candidates: { number: number; coordinate: boolean; consent: { mode: Inherited['consentMode'] };
+    void read<{ candidates: { number: number; coordinate: boolean; authority?: string[]; consent: { mode: Inherited['consentMode'] };
       follow_up: 'ask' | 'unrestricted' | { depth: number }; live: boolean }[] }>(
       `/api/continuation?replies_to=${encodeURIComponent(replyTo)}&participant=${encodeURIComponent(whose)}`)
       .then((got) => {
         const c = got.candidates.length === 1 ? got.candidates[0] : null
-        if (live && c) setInherited({ number: c.number, coordinate: c.coordinate, consentMode: c.consent.mode, live: c.live,
+        if (live && c) setInherited({ number: c.number, coordinate: c.coordinate, authority: c.authority, consentMode: c.consent.mode, live: c.live,
           followUp: c.follow_up === 'ask' ? undefined : c.follow_up === 'unrestricted' ? 'unrestricted' : c.follow_up.depth })
       }).catch(() => { /* nothing shown is the old behaviour: the server still decides */ })
     return () => { live = false }

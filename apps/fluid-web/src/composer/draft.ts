@@ -60,6 +60,24 @@ export interface Addressee {
    *  unless granted again or explicitly continuing work that was. No
    *  operations are chosen here; the server records which ones it contained. */
   coordinate?: boolean
+  /** GOVERNED OPERATIONS THE OWNER GRANTED THIS WORK (batch E, E-1): those
+   *  the server holds only when the Work's authority names them -- jobs on
+   *  linked machines, deploying a release to TEST (`GET /api/authority`).
+   *  Absent is nothing said: new Work holds none, a reply's work keeps what
+   *  it has. A list (empty included, on a reply) is the owner's whole choice,
+   *  and sends the Work's explicit `authority` (fluid/composer/grants.ts). */
+  grants?: string[]
+  /** The organising set "May coordinate this work" stands for, as the server
+   *  said it when the grants were chosen: an explicit authority must name it. */
+  organising?: string[]
+  /** WHERE THIS RUN IS PLACED (E-16): `local` for this machine, else a
+   *  linked execution node's id. The server places it there or refuses; it
+   *  never substitutes another. Absent is Mentis placing it. */
+  node?: string
+  /** THE WORK'S REPOSITORY (E-2): an absolute directory. The run works there,
+   *  is placed only where it exists, and the approved workspaces of its
+   *  Permission Mode always include it. */
+  repository?: string
   /** FOLLOW-UP PERMISSION, the owner's, on this request: may discovered side
    *  work be pursued without asking again? Absent is "ask afterward";
    *  a number is how many generations of independently pursued discovery;
@@ -105,6 +123,14 @@ export interface Addressee {
  *  decided is therefore kept beside them, and a decided field is never
  *  populated (`populate`) and never taken back out (`onlyDecided`). */
 export type PermissionField = 'consent' | 'coordinate' | 'followUp'
+
+/** The dispatch spec's explicit `authority` where the owner chose governed
+ *  operations (`grants`): the organising set when the work may coordinate,
+ *  then those operations. Undefined is nothing said about them. */
+export function grantedAuthority(a: Pick<Addressee, 'grants' | 'organising' | 'coordinate'>): string[] | undefined {
+  if (a.grants === undefined) return undefined
+  return [...(a.coordinate ? a.organising ?? [] : []), ...a.grants]
+}
 
 /** The dispatch spec's `execution_mode` (+ `execution_mode_ack`): ONLY WHEN
  *  CHOSEN, and Unrestricted Host only with the notice it was accepted under.
@@ -556,7 +582,11 @@ export const bodyOf = (
               /* TAKING COORDINATION AWAY FROM WORK BEING CONTINUED is said, as
                  an explicit empty authority: `coordinate: false` alone means
                  "nothing said", which a continuation reads as inheriting. */
-              ...(seam.continuing && a.decided?.includes('coordinate') && !a.coordinate ? { authority: [] as string[] } : {}),
+              /* GOVERNED OPERATIONS CHOSEN send the whole authority (E-1). */
+              ...(grantedAuthority(a) !== undefined ? { authority: grantedAuthority(a) }
+                : seam.continuing && a.decided?.includes('coordinate') && !a.coordinate ? { authority: [] as string[] } : {}),
+              ...(a.node ? { node: a.node } : {}),
+              ...(a.repository ? { repository: { path: a.repository } } : {}),
               ...governed,
               ...(a.followUp === undefined
                 ? saidAsk(a, 'followUp', !!seam.continuing) ? { follow_up: 'ask' } : {}

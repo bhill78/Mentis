@@ -23,7 +23,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { OPTIONAL, executionSpec, type Addressee, type PermissionField } from '../../composer/draft'
 import { EXECUTION_MODES, capacityMeters, capacityWords, modelFacts, modelSays, partialNotice, runnable,
   type ExecutionInfo, type ExecutionMode, type RuntimeCapacity } from '../../composer/execution'
-import type { Id } from '../../api'
+import { useApi, type Id } from '../../api'
+import { LOCAL_NODE, grantsWords, heldGoverned, keepGrants, nodeNote, nodeWords, repositoryOf, toggleGrant,
+  useAuthorityCatalogue, type NodeChoice } from './grants'
 import { whereOf, type Declared } from './words'
 import { GRAVITY_TIP, followUpOf, gravityWords } from '../runs/gravity'
 import { APPROVE_ALL_RISK, CONSENT_MODES, CONSENT_TIP, notAbsolute, workspacesOf } from '../runs/consent'
@@ -35,6 +37,9 @@ import { DEFAULT_LIMITS, DEFAULT_SCOPE_WHY, decidedOn, withDecision } from './pe
 import './operations.css'
 
 const AUTHORITY_TIP = 'Grants this request authority to coordinate: summon, open places, propose, answer. It does not carry over to their next request.'
+const GOVERNED_TIP = 'Operations this Work holds only when you grant them by name. Each says what it allows. On a reply, the work keeps what it holds unless you change it here: untick one to take it back.'
+const NODE_TIP = 'Where this run is placed: this machine or one of your linked execution nodes. Mentis places it there or says why it cannot; it never moves it elsewhere.'
+const REPOSITORY_TIP = "The Work's directory. The run works there, is placed only on a machine that holds it, and Permission Mode always approves it, so routine operations in it are not asked one by one."
 /* ASK MENTIS'S AUTHORITY IS THREE-VALUED, and each value is said as what it
    is: what Ask Mentis has always done (Mentis organises the work it assigns),
    that said explicitly, and the owner narrowing it to the work alone. */
@@ -56,6 +61,7 @@ export function pillWarnings(a: Addressee): string[] {
   if (!a.dispatch) return []
   const out: string[] = []
   if (a.coordinate) out.push('coordinates')
+  if (a.grants?.length) out.push(...a.grants)
   if (a.consent) out.push(permissionShort(a.consent.mode))
   const chosen = executionSpec(a).execution_mode
   if (chosen) out.push(EXECUTION_SHORT[chosen])
@@ -65,7 +71,7 @@ export function pillWarnings(a: Addressee): string[] {
 /* -- the list ------------------------------------------------------------- */
 
 type RowKey = 'dispatch' | 'persona' | 'runtime' | 'model' | 'effort' | 'instance' | 'authority'
-  | 'consent' | 'within' | 'also' | 'gravity' | 'execution' | 'default'
+  | 'governed' | 'node' | 'repository' | 'consent' | 'within' | 'also' | 'gravity' | 'execution' | 'default'
 
 /** THE SAVED PERMISSION DEFAULT, as the composer offers it here: what is
  *  saved now, whether it is what is chosen in this panel, and the two acts.
@@ -136,6 +142,8 @@ export interface Inherited {
   consentMode: 'ask' | 'task' | 'deny' | 'all'
   followUp: number | 'unrestricted' | undefined
   live: boolean
+  /** what the work may do now, by operation: governed ones among it are shown and kept (E-1) */
+  authority?: string[]
 }
 
 /** The value a row shows: what the owner chose here, else what is inherited,
@@ -189,6 +197,15 @@ export default function Operations({ who, declared, execution, capacity, onChang
   const [execWhy, setExecWhy] = useState<string | null>(null)
   const [open, setOpen] = useState<RowKey | null>(stale ? 'execution' : null)
   const [q, setQ] = useState('')
+  /* WHAT A WORK MAY BE GRANTED, WHERE IT RUNS (E-1, E-16): read only for
+     somebody this send starts work for. */
+  const named = who.dispatch && !ask
+  const catalogue = useAuthorityCatalogue(named)
+  const cat = catalogue.data
+  const security = useApi<{ nodes: NodeChoice[] }>(named ? '/api/owner/security' : null, { live: false })
+  const nodes = (security.data?.nodes ?? []).filter((n) => n.node)
+  const inheritedGoverned = heldGoverned(inherited?.authority, cat)
+  const [repoTyped, setRepoTyped] = useState(who.repository ?? '')
 
   const list = useRef<HTMLUListElement>(null)
   const flyBox = useRef<HTMLElement>(null)
@@ -355,10 +372,63 @@ export default function Operations({ who, declared, execution, capacity, onChang
       value: auth.says, title: AUTHORITY_TIP,
       fly: () => ({
         title: 'Authority', opts: [
-          { key: 'only', name: 'Does this work only', on: !auth.value, pick: () => choose(decided({ ...who, coordinate: false }, 'coordinate')) },
+          { key: 'only', name: 'Does this work only', on: !auth.value, pick: () => choose(keepGrants(decided({ ...who, coordinate: false }, 'coordinate'), cat, inheritedGoverned)) },
           { key: 'coordinate', name: 'May coordinate this work', note: inherited ? 'this work from now on' : 'this request only', title: AUTHORITY_TIP, on: auth.value,
-            pick: () => choose(decided({ ...who, coordinate: true }, 'coordinate')) },
+            pick: () => choose(keepGrants(decided({ ...who, coordinate: true }, 'coordinate'), cat, inheritedGoverned)) },
         ],
+      }),
+    })
+    /* GOVERNED OPERATIONS (E-1): each one the server offers, with what it
+       allows; ticking grants it to this Work, unticking takes it back. */
+    const granted = who.grants ?? inheritedGoverned
+    const grantsSaid = who.grants === undefined && inherited ? `${grantsWords(granted, cat)} · as #${inherited.number} has it` : grantsWords(granted, cat)
+    rows.push({
+      key: 'governed', label: 'Governed', title: GOVERNED_TIP, changed: granted.length ? 'warn' : undefined,
+      value: grantsSaid,
+      fly: () => ({
+        title: 'Governed operations',
+        why: catalogue.loading && !cat ? 'asking the server what may be granted' : catalogue.error && !cat ? 'could not ask the server: ' + catalogue.error
+          : cat && cat.governed.length === 0 ? 'this server offers no governed operations' : null,
+        opts: (cat?.governed ?? []).map((g) => ({ key: g.operation, name: g.name, note: g.allows, stack: true, title: g.allows,
+          on: granted.includes(g.operation), warn: true,
+          pick: () => onChange(toggleGrant(who, g.operation, cat!, inherited
+            ? { governed: inheritedGoverned, coordinate: inherited.coordinate, coordinateDecided: decidedOn(who, 'coordinate') } : null)) })),
+        extra: <p className="fc-ops-why fc-ops-pad">{GOVERNED_TIP}</p>,
+      }),
+    })
+    /* WHERE IT RUNS (E-16). */
+    rows.push({
+      key: 'node', label: 'Runs on', title: NODE_TIP, changed: who.node ? 'yes' : undefined,
+      value: nodeWords(who.node, nodes),
+      fly: () => ({
+        title: 'Runs on',
+        notice: security.error ? { text: 'Linked nodes could not be read', why: security.error } : null,
+        opts: [
+          { key: '', name: 'Where Mentis places it', note: 'nothing chosen', on: !who.node, pick: () => choose({ ...who, node: undefined }) },
+          { key: LOCAL_NODE, name: 'This machine', note: "the server's own", on: who.node === LOCAL_NODE, pick: () => choose({ ...who, node: LOCAL_NODE }) },
+          ...nodes.map((n) => {
+            const said = nodeNote(n)
+            return { key: n.node!, name: n.label || n.node!, note: said.note, off: said.off, title: `${n.label} (${n.node})`,
+              on: who.node === n.node, pick: () => choose({ ...who, node: n.node! }) }
+          }),
+        ],
+        extra: <p className="fc-ops-why fc-ops-pad">{NODE_TIP}</p>,
+      }),
+    })
+    /* THE WORK'S REPOSITORY (E-2). */
+    const repoBad = repoTyped.trim() !== '' && repositoryOf(repoTyped) === null
+    rows.push({
+      key: 'repository', label: 'Repository', title: who.repository ?? REPOSITORY_TIP, changed: who.repository ? 'yes' : undefined,
+      value: who.repository ?? 'Not said',
+      fly: () => ({
+        title: 'Repository', opts: [],
+        extra: <div className="fc-ops-within">
+          <input type="text" className="fc-sarea" value={repoTyped} aria-label="the Work's repository, an absolute directory" autoFocus spellCheck={false}
+            placeholder="An absolute directory, e.g. C:\Work\project"
+            onChange={(ev) => { setRepoTyped(ev.target.value); onChange({ ...who, repository: repositoryOf(ev.target.value) ?? undefined }) }} />
+          {repoBad && <p className="fc-ops-why">Not an absolute directory: nothing is sent until it is one.</p>}
+          <p className="fc-ops-why">{REPOSITORY_TIP}</p>
+        </div>,
       }),
     })
   }
@@ -394,7 +464,8 @@ export default function Operations({ who, declared, execution, capacity, onChang
       const bad = notAbsolute(c.workspaces)
       rows.push({
         key: 'within', label: 'Within', changed: dirs ? 'yes' : undefined,
-        value: dirs ? `${dirs} director${dirs === 1 ? 'y' : 'ies'}` : "the request's repository", title: c.workspaces.join('\n') || undefined,
+        value: dirs ? `${dirs} director${dirs === 1 ? 'y' : 'ies'}` : ask ? "the request's repository" : who.repository ? 'the repository only' : 'no directory yet',
+        title: c.workspaces.join('\n') || (!ask && !who.repository ? 'No directory is approved: set the Repository, or add directories here, or every operation in one is asked.' : undefined),
         fly: () => ({
           title: 'Within', opts: [],
           extra: <div className="fc-ops-within">
@@ -664,7 +735,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
                     {/* THE DEFAULT ROW'S OPTIONS ARE ACTS, NOT A CHOICE
                         BETWEEN STATES: saving and clearing do something, so
                         they are plain menu items and claim no checked state. */}
-                    <button type="button" role={shownRow.key === 'default' ? 'menuitem' : shownRow.key === 'also' ? 'menuitemcheckbox' : 'menuitemradio'}
+                    <button type="button" role={shownRow.key === 'default' ? 'menuitem' : shownRow.key === 'also' || shownRow.key === 'governed' ? 'menuitemcheckbox' : 'menuitemradio'}
                       aria-checked={shownRow.key === 'default' ? undefined : o.on}
                       className={'fc-ops-o' + (o.on ? ' on' : '') + (o.off ? ' off' : '') + (o.warn ? ' warn' : '') + (o.stack ? ' stack' : '')}
                       title={o.title ?? o.note} onClick={o.pick}>
