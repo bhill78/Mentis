@@ -416,11 +416,21 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
         }
         // THE REPOSITORY IS WHERE THE WORK RUNS: a node without the declared directory takes
         // none of it, so a named runtime goes to a node that has the repository.
-        if let Some(why) = request
+        // So are the workspaces its consent approves: each is sent to the node's MARS, which
+        // refuses a session naming a directory the node does not have (distaccept F9).
+        let missing = request
             .repository
             .as_deref()
-            .and_then(|repository| super::workspace::holds(offer, repository).err())
-        {
+            .map(|repository| (repository, super::workspace::REPOSITORY))
+            .into_iter()
+            .chain(
+                request
+                    .consent_workspaces
+                    .iter()
+                    .map(|workspace| (workspace.as_str(), super::workspace::CONSENT_WORKSPACE)),
+            )
+            .find_map(|(directory, what)| super::workspace::holds(offer, directory, what).err());
+        if let Some(why) = missing {
             considered.push(Considered {
                 node: offer.node.clone(),
                 runtime: "(node)".into(),
