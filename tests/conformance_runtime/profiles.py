@@ -99,6 +99,18 @@ PROFILES = {
     },
 }
 
+#: MARS (R1.1 + N3, `backends::unasked_report`): what each audited runtime runs with no
+#: permission request, `[]` where it runs none. Mentis treats a contract without the report as
+#: not known to enforce a consent that asks or refuses, so every profile reports it as MARS does.
+UNASKED_TOOLS = {"claude": (), "codex": (), "local": (),
+                 "antigravity": (("search_web", "searches the web"),),
+                 "kimi-k3": (("WebSearch", "searches the web"), ("FetchURL", "fetches a URL"),
+                             ("Read, Grep, Glob",
+                              "reads files, not limited to the session's workspace by an ask"))}
+for _rt, _unasked in UNASKED_TOOLS.items():
+    PROFILES[_rt]["backend"]["contract"]["capabilities"]["permission_enforcement"]["unasked"] = [
+        {"tool": t, "does": d, "evidence": "profile: unasked"} for t, d in _unasked]
+
 #: MARS (round 2 E, `consent::client_review`): how a client becomes the reviewer of a
 #: consented codex session's requests to leave its sandbox, declared in the contract.
 PROFILES["codex"]["backend"]["contract"]["capabilities"]["permission_enforcement"]["client_review"] = {
