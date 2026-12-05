@@ -275,6 +275,19 @@ def ended_cleanly(seen: list[dict]) -> bool:
     return any(a["act"] in ("result-returned", "expectation-met", "outcome-claimed") for a in seen)
 
 
+def open_folds_and_look(page) -> None:
+    """Open the replies and scroll to each picture, as a reader would: Quiet loads a picture only once it is near
+    the screen, so one further down has no size until then."""
+    for fold in page.locator(".q2-fold-toggle").filter(visible=True).all()[:4]:
+        fold.click()
+    page.wait_for_timeout(3000)
+    for picture in page.locator("img").all()[:60]:
+        with contextlib.suppress(Exception):  # redrawn or hidden since it was listed
+            picture.scroll_into_view_if_needed(timeout=2000)
+            page.wait_for_timeout(200)
+    page.wait_for_timeout(2000)
+
+
 def last_turn_number(t: Test, conversation: str) -> int:
     turns = t.turns(conversation)
     return max((x["number"] for x in turns), default=0)
@@ -414,15 +427,19 @@ def _r1(t: Test, holder: dict) -> str:
         request, _ = t.ask(c, HUEY, text, "claude")
         seen = t.finish(request, 480)
         t.save("R1-acts.json", seen)
-        reply = t.said_since(c, before)
+        # only the asked request's own reply and files count: whoever else the posts reached may answer too
+        reply = "\n".join(a["detail"].get("collected_text") or "" for a in seen if a["act"] == "result-returned")
         t.save("R1-reply.txt", reply)
+        t.save("R1-all-said.txt", t.said_since(c, before))
         low = reply.lower()
         if "14" not in reply or "9" not in reply:
             raise Fail(f"the reply does not read the picture's counts (14 herons, 9 egrets): {reply[:400]!r}")
         if not re.search(r"uncertain|cannot read|can't read|unable to read|not legible|illegible|smudge", low):
             raise Fail(f"the reply states no uncertainty about the smudged figure: {reply[:400]!r}")
-        made = t.made_parts(c, before)
-        t.save("R1-made-parts.json", made)
+        every = t.made_parts(c, before)
+        t.save("R1-made-parts.json", every)
+        own = {a["detail"].get("digest") for a in seen if a["act"] == "artifact-returned"}
+        made = [m for m in every if m.get("digest") in own]
         where = t.where_run(seen)
         if not made:
             raise Fail(f"the run (on node {where}) returned no generated artifact: its return_artifact failed. "
@@ -430,14 +447,15 @@ def _r1(t: Test, holder: dict) -> str:
         page.goto(f"{t.base}/?c={c}")
         expect(page.get_by_role("toolbar", name="Mentis")).to_be_visible()
         page.wait_for_timeout(4000)
-        for fold in page.locator(".q2-fold-toggle").filter(visible=True).all()[:4]:
-            fold.click()
-        page.wait_for_timeout(3000)
+        open_folds_and_look(page)
         # the generated chart itself must be drawn: by its reference, or (drawn from a fetched blob) by the reply's
         # alternative text for it; the owner's own picture and the avatars do not count
         refs = [m["ref"] for m in made if m.get("ref")]
         alts = [a for ref in refs for a in re.findall(r"!\[([^\]]+)\]\(" + re.escape(ref) + r"\)", reply)]
         alts += [m["name"] for m in made if m.get("name")]
+        # a name another run's file also carries cannot tell the two charts apart: then only the reference does
+        theirs = {m.get("name") for m in every if m.get("digest") not in own}
+        alts = [a for a in alts if a not in theirs]
         drawn = page.eval_on_selector_all(
             "img", "(els, want) => els.filter(e => want.refs.some(r => (e.getAttribute('src') || '').includes(r)) "
                    "|| want.alts.includes(e.alt)).map(e => ({alt: e.alt, src: (e.getAttribute('src') || '').slice(0, 80), "
@@ -699,9 +717,7 @@ def r7(t: Test) -> str:
         page.goto(f"{t.base}/?c={c}")
         expect(page.get_by_role("toolbar", name="Mentis")).to_be_visible()
         page.wait_for_timeout(4000)
-        for fold in page.locator(".q2-fold-toggle").filter(visible=True).all()[:4]:
-            fold.click()
-        page.wait_for_timeout(3000)
+        open_folds_and_look(page)
         drawn = page.eval_on_selector_all(
             "img", "(els, ref) => els.filter(e => (e.getAttribute('src') || '').includes(ref)).map(e => "
                    "({alt: e.alt, width: e.naturalWidth, shown: e.getBoundingClientRect().width}))", ref)
