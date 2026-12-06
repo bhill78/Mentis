@@ -342,6 +342,10 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         json!({"runtime": "codex", "constraint_basis": ids["c1"]}),
     );
     call(&ok, json!({"constraint_basis": owner_turn}));
+    // A named execution node: recorded on the child's request alone, or with a runtime.
+    call(&ok, json!({"node": "node-0a1b2c3d4e5f"}));
+    call(&ok, json!({"runtime": "codex", "node": "node-0a1b2c3d4e5f"}));
+    call(&ok, json!({"node": "  "}));
     // A stated execution mode: only `sandboxed` from an agent.
     call(&ok, json!({"execution_mode": "sandboxed"}));
     call(&ok, json!({"execution_mode": "unrestricted-host"}));
@@ -616,6 +620,8 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     for said in [
         r#"\"picked_up_under\": "#,
         r#"\"picked_up\": true"#,
+        r#"\"node\": \"node-0a1b2c3d4e5f\""#,
+        r#"\"node\": \"named\""#,
         r#"\"execution_mode\": {\"ack\": null, \"mode\": \"sandboxed\""#,
         r#"\"source\": \"named\""#,
         r#"\"source\": \"participant-default\""#,

@@ -1365,6 +1365,10 @@ pub(crate) fn delegate(
         model: Some(stripped(args, "model")?).filter(|v| !v.is_empty()),
         effort: Some(stripped(args, "effort")?).filter(|v| !v.is_empty()),
     };
+    // THE EXECUTION NODE this delegation names: recorded on the child's request as a post records
+    // it (`agent_post::constraints`), so its run is placed on that node or refused, never moved
+    // to another (`admission`, `selection`). Distributed execution, 2026-12-06.
+    let node = Some(stripped(args, "node")?).filter(|v| !v.is_empty());
     let basis = Some(stripped(args, "constraint_basis")?).filter(|v| !v.is_empty());
     let mut bases: Vec<(String, String)> = Vec::new();
     match args.get("constraint_bases") {
@@ -1825,8 +1829,12 @@ pub(crate) fn delegate(
              thinking it needs, not its size) if the work needs more"
         ));
     }
-    // `constraint_of`: what the request records of its runtime, model and effort.
-    let constrained = if runtime.is_some() || named.model.is_some() || named.effort.is_some() {
+    // `constraint_of`: what the request records of its runtime, model, effort and node.
+    let constrained = if runtime.is_some()
+        || named.model.is_some()
+        || named.effort.is_some()
+        || node.is_some()
+    {
         let mut out = pyjson::dict([
             ("runtime", Py::opt_str(runtime.as_deref())),
             ("model", Py::opt_str(named.model.as_deref())),
@@ -1847,6 +1855,10 @@ pub(crate) fn delegate(
         }
         if named.effort.is_some() {
             fields.set("effort", Py::str("named"));
+        }
+        if let Some(node) = &node {
+            fields.set("node", Py::str("named"));
+            out.set("node", Py::str(node));
         }
         out.set("field_sources", fields);
         if !bases.is_empty() {
