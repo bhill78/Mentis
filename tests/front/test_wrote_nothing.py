@@ -121,6 +121,9 @@ FILE_DOORS = {
            "`current`/`previous`/`rejected` read, written and (current, previous) removed for a "
            "rollback, downloaded files written into "
            "`.incoming-<commit>` and read back for their SHA-256 and embedded commit"),
+    "mentis-server/src/mars/machine.rs": (
+        1, "an execution node's own machine measurement reads `/proc/meminfo` (Linux only) for its "
+           "total and available memory; a fixed kernel path, never a caller path or the Brain"),
     "mentis-server/build.rs": (
         5, "build-time only: the checkout's `.git` indirection, HEAD, loose ref and packed refs "
            "are read to embed the exact build commit; build scripts cannot receive a Brain path"),
