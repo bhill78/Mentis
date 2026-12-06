@@ -1269,7 +1269,10 @@ pub(crate) fn delegate(
             let kind = named_act.as_ref().map(|a| a.act.clone()).unwrap_or_default();
             if kind != "expectation-recorded" {
                 let handed = match named_act.as_ref() {
-                    Some(a) if a.act == "work-delegated" => a.about.first().cloned(),
+                    Some(a) if a.act == "work-delegated" => match &a.about {
+                        Py::List(items) => items.first().and_then(Py::as_str).map(str::to_owned),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 let handed = match handed {
