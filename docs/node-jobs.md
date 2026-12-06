@@ -218,8 +218,11 @@ node started with `--binaries-root <dir>` takes them by itself, over the link it
 4. `mentis-server node-supervise --binaries-root <dir> -- <node arguments>` runs the node from
    `current` (its own folder until an update made one), starts it again after an update, and
    replaces `{bin}` in an argument with that folder (`--mars "{bin}/mars --log-level INFO stdio"`).
-   A freshly installed build that ends otherwise within a minute is rolled back to `previous`
-   once. A rolled-back server offers its own, older build, and the node follows it the same way.
+   A freshly installed build that ends otherwise within a minute is rolled back once, to
+   `previous` (or, after a node's first update, to the supervisor's own folder), and listed in
+   `<dir>/rejected`: the node never takes that build again, and stays on its own, refused work,
+   until the server offers another. A rolled-back server offers its own, older build, and the node
+   follows it the same way.
 
 Nothing widens: the node already trusts this server and its token with the work it runs, and the
 files are the release the owner deployed. Releases carry digests, not signatures; a signature

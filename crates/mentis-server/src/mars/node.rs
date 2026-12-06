@@ -533,6 +533,11 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
             let Some(root) = &config.binaries_root else {
                 continue;
             };
+            // A build rolled back here is not taken again (nor is the node drained for it).
+            if let Err(why) = super::node_update::admissible(root, &update) {
+                say(&format!("node: the server's release binaries are not taken: {why}"));
+                continue;
+            }
             say(&format!(
                 "node: taking the server's release binaries (build {}); no new job from now",
                 &update.commit[..12]

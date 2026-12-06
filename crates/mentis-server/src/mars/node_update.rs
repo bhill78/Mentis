@@ -399,6 +399,33 @@ pub async fn says_commit(server: &Path, commit: &str) -> Result<(), String> {
     }
 }
 
+/// The file in a binaries root listing the builds rolled back after they failed to run here
+/// (`bin-<commit12>`, one a line): never installed again by this node.
+pub const REJECTED: &str = "rejected";
+
+fn rejected_list(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join(REJECTED))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// Whether this node may take `update`: not a build it rolled back. Asked before the node drains.
+pub fn admissible(root: &Path, update: &Update) -> Result<(), String> {
+    if rejected_list(root).contains(&update.folder()) {
+        return Err(format!(
+            "build {} was rolled back here after it failed to run (listed in {}); it is not \
+             installed again: the node stays on its build, refused work, until the server offers \
+             another",
+            &update.commit[..12],
+            root.join(REJECTED).display()
+        ));
+    }
+    Ok(())
+}
+
 /// Download `update` into `root` with `fetch(name, to)`, check it, and make it `current`. Returns
 /// the folder it is in. Nothing becomes current unless every file and the commit checked.
 pub async fn install<F, Fut>(root: &Path, update: &Update, fetch: F) -> Result<PathBuf, String>
@@ -406,6 +433,7 @@ where
     F: Fn(String, PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
+    admissible(root, update)?;
     std::fs::create_dir_all(root)
         .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
     let incoming = root.join(format!(".incoming-{}", &update.commit[..12]));
@@ -452,10 +480,15 @@ where
     }
     std::fs::rename(&incoming, &folder)
         .map_err(|e| format!("cannot move the update into {}: {e}", folder.display()))?;
-    if let Some(before) = &before
-        && let Some(name) = before.file_name().and_then(|n| n.to_str())
-    {
-        write_atomically(&root.join(PREVIOUS), name)?;
+    match before.as_ref().and_then(|b| b.file_name()).and_then(|n| n.to_str()) {
+        Some(name) => write_atomically(&root.join(PREVIOUS), name)?,
+        // It ran from the supervisor's own folder (no `current`): that is what a rollback goes
+        // back to, so no older `previous` may stand in for it.
+        None => match std::fs::remove_file(root.join(PREVIOUS)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot clear {}: {e}", root.join(PREVIOUS).display())),
+        },
     }
     write_atomically(&root.join(CURRENT), &update.folder())?;
     prune(root);
@@ -571,7 +604,8 @@ const SUPERVISE_USAGE: &str = "mentis-server node-supervise --binaries-root <dir
      Runs `<dir>/<current>/mentis-server node <arguments> --binaries-root <dir>` (this binary's own folder\n\
      until an update made one current), starting it again from `current` each time it ends having\n\
      installed an update. `{bin}` in an argument is the folder it runs from (for `--mars \"{bin}/mars ...\"`).\n\
-     A freshly installed build that ends otherwise within a minute is rolled back to `previous` once.";
+     A freshly installed build that ends otherwise within a minute is rolled back once (to `previous`,\n\
+     or to this binary's own folder after a first update) and listed in `<dir>/rejected`: never installed again.";
 
 /// How long a freshly installed build must run before its ending is its own, not a bad update.
 const SETTLED_S: u64 = 60;
@@ -608,16 +642,9 @@ pub fn supervise(args: &[String]) -> std::process::ExitCode {
     else {
         return refused("cannot tell where this binary is");
     };
-    let mut fresh = false;
-    loop {
-        let (program, args) = supervised_start(&root, &seed, &given);
-        crate::front::say(&format!(
-            "node-supervise: starting {}",
-            program.display()
-        ));
+    let code = supervise_with(&root, &seed, &given, |program, args| {
         let began = std::time::Instant::now();
-        let status = std::process::Command::new(&program).args(&args).status();
-        let code = match status {
+        let code = match std::process::Command::new(program).args(args).status() {
             Ok(status) => status.code(),
             Err(e) => {
                 crate::front::say(&format!(
@@ -627,25 +654,75 @@ pub fn supervise(args: &[String]) -> std::process::ExitCode {
                 None
             }
         };
+        (code, began.elapsed())
+    });
+    std::process::ExitCode::from(code.and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
+}
+
+/// The supervisor's loop, with `run(program, args) -> (exit code, how long it ran)` starting one
+/// node: again from `current` after each update it installed; a freshly installed build that ends
+/// otherwise within [`SETTLED_S`] is rolled back once (to `previous`, or to `seed` when the update
+/// was the first) and listed in [`REJECTED`], so the node never installs it again. Returns the exit
+/// code it ends with.
+pub fn supervise_with(
+    root: &Path,
+    seed: &Path,
+    given: &[String],
+    mut run: impl FnMut(&Path, &[String]) -> (Option<i32>, Duration),
+) -> Option<i32> {
+    let mut fresh = false;
+    loop {
+        let (program, args) = supervised_start(root, seed, given);
+        crate::front::say(&format!(
+            "node-supervise: starting {}",
+            program.display()
+        ));
+        let (code, ran) = run(&program, &args);
         if code == Some(i32::from(EXIT_UPDATED)) {
             crate::front::say("node-supervise: the node installed an update; starting it from current");
             fresh = true;
             continue;
         }
-        if fresh
-            && began.elapsed() < Duration::from_secs(SETTLED_S)
-            && let Some(previous) = named(&root, PREVIOUS)
-            && let Some(name) = previous.file_name().and_then(|n| n.to_str())
-        {
-            crate::front::say(&format!(
-                "node-supervise: the updated node ended ({code:?}) within {SETTLED_S} s; rolling back to {name}"
-            ));
-            if write_atomically(&root.join(CURRENT), name).is_ok() {
-                fresh = false;
-                continue;
+        if fresh && ran < Duration::from_secs(SETTLED_S) {
+            fresh = false;
+            match roll_back(root) {
+                Ok(to) => {
+                    crate::front::say(&format!(
+                        "node-supervise: the updated node ended ({code:?}) within {SETTLED_S} s; \
+                         rolled back to {to}"
+                    ));
+                    continue;
+                }
+                Err(why) => crate::front::say(&format!("node-supervise: no rollback: {why}")),
             }
         }
-        return std::process::ExitCode::from(code.and_then(|c| u8::try_from(c).ok()).unwrap_or(1));
+        return code;
+    }
+}
+
+/// Undo the last update: list `current` in [`REJECTED`], and make `previous` current (or none, so
+/// the supervisor's own folder runs). Says what it went back to.
+fn roll_back(root: &Path) -> Result<String, String> {
+    let failed = current(root)
+        .and_then(|dir| dir.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .ok_or("no installed build is current")?;
+    let mut rejected = rejected_list(root);
+    if !rejected.contains(&failed) {
+        rejected.push(failed);
+    }
+    write_atomically(&root.join(REJECTED), &(rejected.join("\n") + "\n"))?;
+    match named(root, PREVIOUS)
+        .and_then(|dir| dir.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+    {
+        Some(previous) => {
+            write_atomically(&root.join(CURRENT), &previous)?;
+            Ok(previous)
+        }
+        None => {
+            std::fs::remove_file(root.join(CURRENT))
+                .map_err(|e| format!("cannot clear {}: {e}", root.join(CURRENT).display()))?;
+            Ok("the supervisor's own binaries".into())
+        }
     }
 }
 
@@ -863,5 +940,108 @@ mod tests {
         // `current` naming something that is not a bin- folder under the root is not followed.
         std::fs::write(root.join(CURRENT), "../elsewhere").unwrap();
         assert!(supervised_start(&root, &seed, &given).0.starts_with(&seed));
+    }
+
+    /// An update built for these tests: a server binary embedding `commit`, and MARS.
+    fn built(commit: &str) -> (Update, BTreeMap<String, Vec<u8>>) {
+        let server = server_file(&super::super::node_jobs::platform());
+        let mut files = BTreeMap::new();
+        files.insert(server.to_owned(), fake_server(commit));
+        files.insert("mars".to_owned(), format!("mars {commit}").into_bytes());
+        let listed: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        (parse_offer(&offer_line(commit, &listed)).unwrap().unwrap(), files)
+    }
+
+    /// One supervised node, as a test plays it: the build it runs from is offered `offered`
+    /// (installed if it may be: exit 4) unless it is `bad`, which ends at once with 1; a node
+    /// refused the offer ends with `refused_code` after a long run.
+    fn play(
+        root: &Path,
+        seed: &Path,
+        offered: (Update, BTreeMap<String, Vec<u8>>),
+        bad: &str,
+        refused_code: i32,
+        refused_ran: Duration,
+    ) -> (Option<i32>, Vec<String>, Vec<String>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut ran = Vec::new();
+        let mut refusals = Vec::new();
+        let code = supervise_with(root, seed, &[], |program, _args| {
+            let from = program.parent().unwrap().to_path_buf();
+            let name = if from == seed {
+                "seed".to_owned()
+            } else {
+                from.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            ran.push(name.clone());
+            assert!(ran.len() < 10, "the supervisor loops: {ran:?}");
+            if name == bad {
+                return (Some(1), Duration::from_secs(2));
+            }
+            match runtime.block_on(install_from(root, &offered.0, &offered.1)) {
+                Ok(_) => (Some(i32::from(EXIT_UPDATED)), Duration::from_secs(5)),
+                Err(why) => {
+                    refusals.push(why);
+                    (Some(refused_code), refused_ran)
+                }
+            }
+        });
+        (code, ran, refusals)
+    }
+
+    #[test]
+    fn a_first_update_that_fails_goes_back_to_the_supervisors_own_folder_and_is_never_installed_again() {
+        let root = scratch("first-fails");
+        let seed = root.join("seed");
+        // An older `previous` left from before must not be taken for the rollback target.
+        std::fs::create_dir_all(root.join("bin-999999999999")).unwrap();
+        std::fs::write(root.join(PREVIOUS), "bin-999999999999").unwrap();
+        let (code, ran, refusals) = play(
+            &root,
+            &seed,
+            built(C1),
+            "bin-111111111111",
+            0,
+            Duration::from_secs(600),
+        );
+        assert_eq!(ran, ["seed", "bin-111111111111", "seed"]);
+        assert_eq!(code, Some(0));
+        assert_eq!(refusals.len(), 1);
+        assert!(refusals[0].contains("rolled back"), "{}", refusals[0]);
+        assert_eq!(current(&root), None);
+        assert_eq!(rejected_list(&root), ["bin-111111111111"]);
+    }
+
+    #[test]
+    fn a_bad_later_update_is_rolled_back_once_to_previous_and_never_reinstalled() {
+        let root = scratch("second-fails");
+        let seed = root.join("seed");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (first, files) = built(C1);
+        runtime.block_on(install_from(&root, &first, &files)).unwrap();
+        // The good build, refused the bad one again, itself ends at once: no second rollback.
+        let (code, ran, refusals) = play(
+            &root,
+            &seed,
+            built(C2),
+            "bin-222222222222",
+            7,
+            Duration::from_secs(1),
+        );
+        assert_eq!(ran, ["bin-111111111111", "bin-222222222222", "bin-111111111111"]);
+        assert_eq!(code, Some(7));
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(current(&root), Some(root.join("bin-111111111111")));
+        assert_eq!(rejected_list(&root), ["bin-222222222222"]);
+        // A later, different build is still taken.
+        let (third, files) = built("3333333333333333333333333333333333333333");
+        assert!(admissible(&root, &third).is_ok());
+        runtime.block_on(install_from(&root, &third, &files)).unwrap();
     }
 }

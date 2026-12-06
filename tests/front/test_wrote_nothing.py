@@ -116,9 +116,10 @@ FILE_DOORS = {
            "its RELEASE.json `nodes` lists, inside the release folder, `mars/node_update.rs`) "
            "opened read-only for a node token's download"),
     "mentis-server/src/mars/node_update.rs": (
-        8, "the serving release's own RELEASE.json read and its listed node binaries' metadata "
+        11, "the serving release's own RELEASE.json read and its listed node binaries' metadata "
            "(inside the release folder); on a node, only under its own `--binaries-root`: "
-           "`current`/`previous` read and written, downloaded files written into "
+           "`current`/`previous`/`rejected` read, written and (current, previous) removed for a "
+           "rollback, downloaded files written into "
            "`.incoming-<commit>` and read back for their SHA-256 and embedded commit"),
     "mentis-server/build.rs": (
         5, "build-time only: the checkout's `.git` indirection, HEAD, loose ref and packed refs "

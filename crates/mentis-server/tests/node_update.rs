@@ -185,6 +185,8 @@ async fn a_node_of_another_build_is_offered_the_releases_binaries_and_downloads_
         &server_commit,
         &[("mentis-server", binary.clone()), ("mars", b"mars".to_vec())],
     );
+    // A file in the platform's folder that RELEASE.json does not list is never served.
+    std::fs::write(release_root.join("nodes").join(platform).join("unlisted"), b"x").unwrap();
     node_update::serve_from(Some(release_root.clone()));
 
     let links = Links::new(front.dir.join("brain.owner-auth.json"));
@@ -251,7 +253,7 @@ async fn a_node_of_another_build_is_offered_the_releases_binaries_and_downloads_
     // Without a token, with another, a file not listed, a path out of the release: refused.
     assert_eq!(http(front.address, get(&path, None)).await.0, 401);
     assert_eq!(http(front.address, get(&path, Some("not-a-token"))).await.0, 401);
-    for other in ["linux-x86_64/RELEASE.json", "linux-x86_64/..%2FRELEASE.json", "windows-x86_64/mentis-server.exe"] {
+    for other in ["linux-x86_64/unlisted", "linux-x86_64/RELEASE.json", "linux-x86_64/..%2FRELEASE.json", "windows-x86_64/mentis-server.exe"] {
         let path = format!("{}{other}", node_update::BINARIES_PREFIX);
         assert_eq!(http(front.address, get(&path, Some(&token))).await.0, 404, "{other}");
     }
