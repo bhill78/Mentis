@@ -1,7 +1,10 @@
 """Acceptance is a mechanical precondition of integration and deployment (owner, 2026-12-04).
 
     python tools/env/acceptance.py record --head SHA --lane LANE --reviewer REV --verdict ACCEPT|"CHANGES NEEDED" \
-        --evidence PATH [--note TEXT] [--supersedes SHA]        a reviewer's verdict, appended to the record
+        --evidence PATH [--note TEXT] [--supersedes SHA] [--scope SLICE] [--needs-slice SLICE]...
+                                                                a reviewer's verdict, appended to the record
+    python tools/env/acceptance.py request-slice --head SHA --lane LANE --scope SLICE [--by WHO] [--note TEXT]
+                                                                declare a required slice review for SHA
     python tools/env/acceptance.py check COMMIT [--exclude REF]... [--ci]   is COMMIT covered by current ACCEPTs? (exit 0/2)
     python tools/env/acceptance.py ci COMMIT                          its local CI results; do they satisfy the gate?
     python tools/env/acceptance.py verdicts [--head SHA]              the current verdict per head
@@ -17,23 +20,33 @@ section says where the record is:
 
 THE RECORD. `verdicts.jsonl` is append-only, one JSON object per line: time, head (the full
 sha), lane (whose work), reviewer, verdict (ACCEPT or CHANGES NEEDED), supersedes, evidence,
-note. The LAST verdict for a head is its current verdict: a later CHANGES NEEDED withdraws an
-earlier ACCEPT. A STATUS line alone does not count. Only a reviewer assigned to the lane
-(`reviewers`, "*" for every lane) counts, and never a lane reviewing itself.
+note, and optional `scope` (a slice name) or `needs_slices` (slices required alongside a lane
+verdict). Slice requests (`request-slice`) append `verdict: "REQUESTED"` with `lane` and `scope`.
+The LAST verdict for a head (lane verdict, no scope) is its current lane verdict: a later CHANGES
+NEEDED withdraws an earlier ACCEPT. Slice verdicts (`--scope`/`--slice`, or `<lane>-slice` as a
+shorthand for scope `"slice"` on `<lane>`) are tracked separately per `(head, lane, scope)`: a slice
+verdict NEVER supersedes the lane reviewer's verdict, a lane verdict NEVER supersedes a slice
+verdict, and two different slice scopes never supersede each other. A STATUS line alone does not
+count. Only a reviewer assigned to the lane (`reviewers`, "*" for every lane) counts, and never a
+lane reviewing itself.
 
 WHAT "COVERED" MEANS for a commit C, with the commits already accepted excluded (the remote's
 old head on a push; the configured `baseline` always — the line as it stood when this gate was
 installed, one commit per repository: Mentis and MARS are both gated, a repository with no
-baseline commit is refused):
-  1. every commit in C's history that is not excluded is an ancestor-or-equal of a head whose
-     current verdict is ACCEPT (an accepted lane head covers its branch; a batch head accepted
-     as a whole covers the batch), OR is a clean merge: two parents, and re-merging them gives
-     exactly its tree with no conflict (the integration's own `git merge --no-ff`). A resolved
-     conflict, an amended merge or a fix commit made during integration is NOT clean: it needs a
-     verdict on it or on a head containing it.
-  2. no commit anywhere in C's history (excluded or not) has a current CHANGES NEEDED, unless a
-     LATER ACCEPT was recorded for a head that contains it and is in C's history, by the same
-     lane or naming the rejected head in --supersedes (the correction, reviewed as such).
+baseline commit is refused). A head counts as accepted ONLY when its current lane verdict is ACCEPT
+AND every requested or recorded slice verdict on that head is ACCEPT (a slice ACCEPT alone never
+covers a head):
+  1. every commit in C's history that is not excluded is an ancestor-or-equal of a head that is
+     currently accepted (lane ACCEPT + all its requested/recorded slices ACCEPT; an accepted lane
+     head covers its branch; a batch head accepted as a whole covers the batch), OR is a clean
+     merge: two parents, and re-merging them gives exactly its tree with no conflict (the
+     integration's own `git merge --no-ff`). A resolved conflict, an amended merge or a fix commit
+     made during integration is NOT clean: it needs a verdict on it or on a head containing it.
+  2. no commit anywhere in C's history (excluded or not) has a current lane CHANGES NEEDED, a
+     current slice CHANGES NEEDED, or an unanswered requested slice, unless answered by a LATER
+     accepted head containing it in C's history (lane ACCEPT for a lane rejection; slice ACCEPT of
+     the SAME scope for a slice rejection or requested slice — same lane, or naming the head in
+     --supersedes by a reviewer assigned to the slice's lane).
 Unknown or unreadable means refused.
 
 WHERE IT IS ENFORCED. The pre-push hook (installed into the repository's common hooks folder,
@@ -111,6 +124,8 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 VERDICTS = ("ACCEPT", "CHANGES NEEDED")
+SLICE_REQUEST = "REQUESTED"
+SLICE_SUFFIX = "-slice"
 ZERO = "0" * 40
 HOOK_MARK = "mentis-acceptance"
 
@@ -229,9 +244,24 @@ def _clean_merge(repo, sha: str) -> bool:
 
 # -- the record ---------------------------------------------------------------------------
 
+def _lane_scope(lane, scope) -> tuple:
+    """Normalize `(lane, scope)`. Non-empty `scope` is a slice verdict on `lane`; a lane ending in
+    `-slice` (e.g. `nodejobs-slice`) normalizes to `(base, scope or 'slice')`, so it keeps the base
+    lane's reviewer assignment and never acts as a whole-head lane verdict."""
+    ln = str(lane or "").strip()
+    sc = None if scope is None else str(scope).strip()
+    if sc == "":
+        sc = None
+    if ln.endswith(SLICE_SUFFIX) and len(ln) > len(SLICE_SUFFIX):
+        ln = ln[:-len(SLICE_SUFFIX)]
+        if sc is None:
+            sc = "slice"
+    return ln, sc
+
+
 def read_verdicts(s: Settings) -> list:
-    """Every recorded verdict, in the order written. An unreadable line refuses everything:
-    a damaged record cannot say what is accepted."""
+    """Every recorded verdict (and slice request), in the order written. An unreadable line refuses
+    everything: a damaged record cannot say what is accepted."""
     if not s.verdicts.exists():
         return []
     out = []
@@ -242,7 +272,20 @@ def read_verdicts(s: Settings) -> list:
             v = json.loads(line)
         except ValueError:
             raise NotCovered(f"{s.verdicts} line {n} is not JSON: the record cannot be read")
-        if not isinstance(v, dict) or v.get("verdict") not in VERDICTS or len(str(v.get("head", ""))) != 40:
+        if not isinstance(v, dict) or len(str(v.get("head", ""))) != 40:
+            raise NotCovered(f"{s.verdicts} line {n} is not a verdict (head, verdict): the record cannot be read")
+        if "scope" in v and v["scope"] is not None and not isinstance(v["scope"], str):
+            raise NotCovered(f"{s.verdicts} line {n} has a non-string scope: the record cannot be read")
+        if "needs_slices" in v and v["needs_slices"] is not None:
+            ns = v["needs_slices"]
+            if not isinstance(ns, list) or not all(isinstance(x, str) and x.strip() for x in ns):
+                raise NotCovered(f"{s.verdicts} line {n} has an invalid needs_slices list: the record cannot be read")
+        verdict = v.get("verdict")
+        if verdict == SLICE_REQUEST:
+            ln, sc = _lane_scope(v.get("lane"), v.get("scope"))
+            if not ln or not sc:
+                raise NotCovered(f"{s.verdicts} line {n} is a slice request without lane and scope: the record cannot be read")
+        elif verdict not in VERDICTS:
             raise NotCovered(f"{s.verdicts} line {n} is not a verdict (head, verdict): the record cannot be read")
         v.pop(BRAIN_MARK, None)          # only read_brain_verdicts makes a Brain verdict
         v["_n"] = n
@@ -448,68 +491,180 @@ def is_mentis_name(reviewer) -> bool:
 
 
 def current(s: Settings, verdicts: list) -> dict:
-    """{head: its current verdict}: the last one written by a reviewer assigned to that lane.
-    Verdicts by anyone else (or by the lane itself) do not count either way. A Brain verdict counts
-    only where the lane's assignment names "mentis", never decides a head the file attributes to a
-    lane not assigned to mentis (except to refuse), and never supersedes another lane's CHANGES
-    NEEDED (module docstring, rev2 run 61)."""
-    return counting(s, verdicts)[0]
+    """{head: its current lane verdict}: the last whole-head verdict written by a reviewer assigned
+    to that lane. Slice verdicts are tracked separately (`current_slices`) and never supersede the
+    lane verdict. Verdicts by anyone else (or by the lane itself) do not count either way. A Brain
+    verdict counts only where the lane's assignment names "mentis", never decides a head the file
+    attributes to a lane not assigned to mentis (except to refuse), and never supersedes another
+    lane's CHANGES NEEDED (module docstring, rev2 run 61)."""
+    return scoped_counting(s, verdicts)[0]
+
+
+def current_slices(s: Settings, verdicts: list) -> dict:
+    """{(head, lane, scope): its current slice verdict}: the last slice verdict written by a
+    reviewer assigned to `lane` for that `scope`."""
+    return scoped_counting(s, verdicts)[1]
 
 
 def counting(s: Settings, verdicts: list) -> tuple:
-    """(current, counted): `current` as above, and every verdict that counted when it was recorded
-    (became its head's current verdict), oldest first."""
-    claimed: dict = {}                   # head -> lanes the verdicts file names for it
+    """(current, counted): `current` lane verdicts as above, and every lane or slice verdict that
+    counted when it was recorded, oldest first."""
+    lane_cur, _, _, counted = scoped_counting(s, verdicts)
+    return lane_cur, counted
+
+
+def scoped_counting(s: Settings, verdicts: list) -> tuple:
+    """(lane_cur, slice_cur, requested, counted):
+      - `lane_cur`: `{head: current lane verdict}` (scope is None);
+      - `slice_cur`: `{(head, lane, scope): current slice verdict}` (scope is non-empty);
+      - `requested`: `{(head, lane, scope): request record}` from `REQUESTED` lines;
+      - `counted`: every lane or slice verdict that counted when recorded, oldest first."""
+    claimed: dict = {}                   # head -> base lanes the verdicts file names for it
     counted = []
     for v in verdicts:
         if not v.get(BRAIN_MARK):
-            claimed.setdefault(v["head"], set()).add(str(v.get("lane", "")))
-    cur = {}
+            ln, _ = _lane_scope(v.get("lane"), v.get("scope"))
+            if ln:
+                claimed.setdefault(v["head"], set()).add(ln)
+    lane_cur = {}
+    slice_cur = {}
+    requested = {}
     for v in verdicts:
-        rev, lane, head = str(v.get("reviewer", "")), str(v.get("lane", "")), v["head"]
+        head = v["head"]
         if not v.get(BRAIN_MARK):
-            if rev and rev != lane and not is_mentis_name(rev) and rev in s.assigned(lane):
-                cur[head] = v
-                counted.append(v)
+            raw_lane = str(v.get("lane", "")).strip()
+            lane, scope = _lane_scope(raw_lane, v.get("scope"))
+            if v.get("verdict") == SLICE_REQUEST:
+                if lane and scope:
+                    requested[(head, lane, scope)] = {**v, "lane": lane, "scope": scope}
+                continue
+            rev = str(v.get("reviewer", "")).strip()
+            if rev and rev != lane and rev != raw_lane and not is_mentis_name(rev) and rev in s.assigned(lane):
+                nv = {**v, "lane": lane, "scope": scope} if (lane != raw_lane or v.get("scope") != scope) else v
+                if scope is None:
+                    lane_cur[head] = nv
+                else:
+                    slice_cur[(head, lane, scope)] = nv
+                counted.append(nv)
             continue
+        lane = str(v.get("lane", ""))
         if MENTIS_REVIEWER not in s.assigned(lane):
             continue                     # the owner's assignment does not let Mentis review here
         refuses = v["verdict"] == "CHANGES NEEDED"
         if not refuses and any(MENTIS_REVIEWER not in s.assigned(x) for x in claimed.get(head, ())):
             continue                     # another lane's head, assigned to its named reviewers
-        prior = cur.get(head)
+        prior = lane_cur.get(head)
         if prior is not None and prior["verdict"] == "CHANGES NEEDED" and str(prior.get("lane", "")) != lane:
             continue                     # a rejection answered only by its own lane (a block of
                                          # another lane does not replace it: its pass would answer it)
-        cur[head] = v
+        lane_cur[head] = v
         counted.append(v)
-    return cur, counted
+    return lane_cur, slice_cur, requested, counted
+
+
+def _required_slices(lane_cur: dict, requested: dict) -> dict:
+    """{(head, lane, scope): request info} from explicit `request-slice` records AND `needs_slices`
+    declared on each head's current lane verdict."""
+    out = dict(requested)
+    for head, v in lane_cur.items():
+        lane = str(v.get("lane", ""))
+        for raw_sc in v.get("needs_slices") or ():
+            sc = raw_sc.strip()
+            if sc:
+                out.setdefault((head, lane, sc), {
+                    "head": head, "lane": lane, "scope": sc, "by": v.get("reviewer"),
+                    "time": v.get("time"), "_n": v.get("_n", 0),
+                })
+    return out
+
+
+def _head_accepted(head: str, lane_cur: dict, slice_cur: dict, req_all: dict) -> bool:
+    """A head counts as accepted only when its current lane verdict is ACCEPT AND every requested or
+    recorded slice verdict on that head is ACCEPT."""
+    lv = lane_cur.get(head)
+    if not lv or lv["verdict"] != "ACCEPT":
+        return False
+    for (h, lane, sc) in req_all:
+        if h == head and slice_cur.get((h, lane, sc), {}).get("verdict") != "ACCEPT":
+            return False
+    for (h, _lane, _sc), sv in slice_cur.items():
+        if h == head and sv["verdict"] != "ACCEPT":
+            return False
+    return True
 
 
 def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str, evidence: str,
-           note: str = "", supersedes: "str | None" = None) -> dict:
+           note: str = "", supersedes: "str | None" = None, scope: "str | None" = None,
+           needs_slices=()) -> dict:
     if verdict not in VERDICTS:
         raise NotCovered(f"verdict is ACCEPT or CHANGES NEEDED, not {verdict!r}")
-    if not lane.strip() or not reviewer.strip():
+    raw_lane, rev = str(lane or "").strip(), str(reviewer or "").strip()
+    if not raw_lane or not rev:
         raise NotCovered("a verdict names the lane reviewed and the reviewer")
-    if reviewer == lane:
+    if raw_lane == SLICE_SUFFIX:
+        raise NotCovered("a slice lane names the lane it slices (use --lane <lane> --scope <slice>)")
+    if scope is not None and not str(scope).strip():
+        raise NotCovered("a slice scope cannot be blank")
+    norm_lane, norm_scope = _lane_scope(raw_lane, scope)
+    req_slices = []
+    for raw_sc in needs_slices or ():
+        sc = str(raw_sc or "").strip()
+        if not sc:
+            raise NotCovered("a requested slice name cannot be blank")
+        if sc not in req_slices:
+            req_slices.append(sc)
+    if req_slices and norm_scope is not None:
+        raise NotCovered("--needs-slice belongs on a lane verdict (not a slice verdict); use request-slice to request another slice")
+    if rev == norm_lane or rev == raw_lane:
         raise NotCovered("a lane does not review itself")
-    if is_mentis_name(reviewer):
+    if is_mentis_name(rev):
         raise NotCovered(f"{reviewer!r} is not a file reviewer: Mentis's reviews count only as the Brain's "
                          f"review-verdict acts of the reviewed Work's assigned Reviewer")
-    if reviewer not in s.assigned(lane):
-        raise NotCovered(f"{reviewer} is not a reviewer assigned to {lane} ({s.assigned(lane)}) in {s.source}")
+    if rev not in s.assigned(norm_lane):
+        raise NotCovered(f"{rev} is not a reviewer assigned to {norm_lane} ({s.assigned(norm_lane)}) in {s.source}")
     if not evidence.strip():
         raise NotCovered("a verdict names its evidence")
     full = _resolve(repo, head)
     if not full:
         raise NotCovered(f"{head} is not a commit in {repo} (fetch it first)")
-    prior = current(s, read_verdicts(s)).get(full)
+    lane_cur, slice_cur, _, _ = scoped_counting(s, read_verdicts(s))
+    prior = lane_cur.get(full) if norm_scope is None else slice_cur.get((full, norm_lane, norm_scope))
     top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
     doc = {"time": now(), "head": full, "repo": os.path.basename(top) or str(repo),
-           "lane": lane, "reviewer": reviewer, "verdict": verdict,
+           "lane": norm_lane, "reviewer": rev, "verdict": verdict,
            "supersedes": supersedes or (f"{prior['verdict']} of {prior['time']}" if prior else None),
            "evidence": evidence, "note": note}
+    if norm_scope is not None:
+        doc["scope"] = norm_scope
+    if req_slices:
+        doc["needs_slices"] = req_slices
+    s.verdicts.parent.mkdir(parents=True, exist_ok=True)
+    with open(s.verdicts, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    return doc
+
+
+def request_slice(s: Settings, repo, head: str, lane: str, scope: str, by: str = "", note: str = "") -> dict:
+    """Append a slice-review request for `(head, lane, scope)`. Requesting a slice never grants
+    acceptance and never displaces an existing verdict; `head` (and its descendants) cannot pass the
+    gate until `(head, lane, scope)` — or an accepted descendant for that scope — has a current
+    slice ACCEPT."""
+    raw_lane = str(lane or "").strip()
+    sc_in = str(scope or "").strip()
+    if not raw_lane or raw_lane == SLICE_SUFFIX:
+        raise NotCovered("a slice request names the lane")
+    if not sc_in:
+        raise NotCovered("a slice request names a non-empty scope")
+    norm_lane, norm_scope = _lane_scope(raw_lane, sc_in)
+    full = _resolve(repo, head)
+    if not full:
+        raise NotCovered(f"{head} is not a commit in {repo} (fetch it first)")
+    top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
+    who = str(by or "").strip() or os.environ.get("USERNAME") or os.environ.get("USER") or "coordinator"
+    doc = {"time": now(), "head": full, "repo": os.path.basename(top) or str(repo),
+           "lane": norm_lane, "scope": norm_scope, "verdict": SLICE_REQUEST, "by": who, "note": note}
     s.verdicts.parent.mkdir(parents=True, exist_ok=True)
     with open(s.verdicts, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(doc, ensure_ascii=False) + "\n")
@@ -546,7 +701,8 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
         verdicts = verdicts_for(s, repo)
     except NotCovered as exc:
         return [str(exc)]
-    cur, counted = counting(s, verdicts)
+    lane_cur, slice_cur, requested, counted = scoped_counting(s, verdicts)
+    req_all = _required_slices(lane_cur, requested)
     # `baseline` may name one commit per repository (Mentis, MARS): this repository's are those it has
     bases = [x for x in (_resolve(repo, b) for b in s.baseline) if x]
     if s.baseline and not bases:
@@ -554,39 +710,72 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
                 f"fetch, or add this repository's): nothing can be checked"]
     known = [x for x in (_resolve(repo, e) for e in exclude if e and e != ZERO) if x] + bases
     out = []
-    # 2. a current CHANGES NEEDED anywhere in the history, not answered by a later ACCEPT of a
-    #    head that contains it and is itself in this history
-    accepted = [v for v in cur.values() if v["verdict"] == "ACCEPT"]
+    # 2. a current lane CHANGES NEEDED, slice CHANGES NEEDED, or unanswered requested slice anywhere
+    #    in the history, not answered by a later accepted head containing it in this history
+    accepted_heads = {h for h in lane_cur if _head_accepted(h, lane_cur, slice_cur, req_all)}
     history = _history(repo, [tip])
-    # the answering ACCEPTs: any ACCEPT that counted, of a head whose current verdict is ACCEPT
+    # the answering lane ACCEPTs: any lane ACCEPT that counted, of a head currently fully accepted
     # (a later verdict of another assigned reviewer of that same head does not erase the answer)
-    answers = [a for a in counted if a["verdict"] == "ACCEPT" and a["head"] in history
-               and cur.get(a["head"], {}).get("verdict") == "ACCEPT"]
-    for v in cur.values():
+    lane_answers = [a for a in counted if a["verdict"] == "ACCEPT" and a.get("scope") is None
+                    and a["head"] in history and a["head"] in accepted_heads]
+    # the answering slice ACCEPTs: any slice ACCEPT that counted, of a fully-accepted head whose
+    # current verdict for that (head, lane, scope) is still ACCEPT
+    slice_answers = [a for a in counted if a["verdict"] == "ACCEPT" and a.get("scope") is not None
+                     and a["head"] in history and a["head"] in accepted_heads
+                     and slice_cur.get((a["head"], a.get("lane"), a.get("scope")), {}).get("verdict") == "ACCEPT"]
+    for v in lane_cur.values():
         if v["verdict"] != "CHANGES NEEDED" or v["head"] not in history:
             continue
         # the answer is the CORRECTION reviewed as such: the same lane's later accepted head, or
         # one whose verdict names the rejected head; another lane that merely branched later
         # does not launder a rejection it was never reviewed against
-        answered = [a for a in answers if a["_n"] > v["_n"]
+        answered = [a for a in lane_answers if a["_n"] > v["_n"]
                     and (a.get("lane") == v.get("lane") or v["head"][:12] in str(a.get("supersedes") or ""))
                     and _ancestor(repo, v["head"], a["head"])]
         if not answered:
             out.append(f"{v['head'][:12]} ({v.get('lane')}) has a current CHANGES NEEDED from "
                        f"{v.get('reviewer')} ({v.get('time')}) and no later ACCEPT of a head containing it")
+    for (h, lane, sc), v in slice_cur.items():
+        if v["verdict"] != "CHANGES NEEDED" or h not in history:
+            continue
+        answered = [a for a in slice_answers if a["_n"] > v["_n"]
+                    and a.get("scope") == sc
+                    and (a.get("lane") == lane
+                         or (h[:12] in str(a.get("supersedes") or "") and a.get("reviewer") in s.assigned(lane)))
+                    and _ancestor(repo, h, a["head"])]
+        if not answered:
+            out.append(f"{h[:12]} ({lane}, slice {sc!r}) has a current CHANGES NEEDED from "
+                       f"{v.get('reviewer')} ({v.get('time')}) and no later slice ACCEPT of a head containing it")
+    for (h, lane, sc) in req_all:
+        if h not in history:
+            continue
+        sv = slice_cur.get((h, lane, sc))
+        if sv is not None and sv["verdict"] in VERDICTS:
+            # ACCEPT satisfies it; CHANGES NEEDED is already reported above
+            continue
+        answered = [a for a in slice_answers
+                    if a.get("scope") == sc
+                    and (a.get("lane") == lane
+                         or (h[:12] in str(a.get("supersedes") or "") and a.get("reviewer") in s.assigned(lane)))
+                    and _ancestor(repo, h, a["head"])]
+        if not answered:
+            out.append(f"{h[:12]} ({lane}) requires slice {sc!r}, which has no current ACCEPT")
     # 1. every new commit lies under an accepted head, or is a clean merge
     r = _git(repo, "rev-list", tip, *[f"^{k}" for k in known], timeout=300)
     if r.returncode != 0:
         return out + [f"the history of {tip[:12]} could not be listed: {r.stderr.strip()[-200:]}"]
     new = r.stdout.split()
     covered: set = set()
-    for a in accepted:
-        if a["head"] in new and a["head"] not in covered:
-            covered.update(_git(repo, "rev-list", a["head"], *[f"^{k}" for k in known]).stdout.split())
+    for h in accepted_heads:
+        if h in new and h not in covered:
+            covered.update(_git(repo, "rev-list", h, *[f"^{k}" for k in known]).stdout.split())
     for c in new:
         if c not in covered and not _clean_merge(repo, c):
             subject = _git(repo, "log", "-1", "--format=%s", c).stdout.strip()[:80]
-            out.append(f"{c[:12]} \"{subject}\" has no current ACCEPT (on it or a head containing it) "
+            slices_only = sorted({sc for (h, _l, sc), sv in slice_cur.items() if h == c and sv["verdict"] == "ACCEPT"})
+            extra = (f" (only slice ACCEPT: {', '.join(slices_only)}; lane verdict required)"
+                     if slices_only and c not in lane_cur else "")
+            out.append(f"{c[:12]} \"{subject}\" has no current ACCEPT{extra} (on it or a head containing it) "
                        f"and is not a clean merge")
     return out
 
@@ -630,12 +819,15 @@ def ci_status(s: Settings, repo, commit: str) -> dict:
 
 def accepted_scripts(s: Settings, repo, path: str) -> dict:
     """{sha256 of `path` as it is at a head with a current ACCEPT in this repository: that head}.
-    The CI script that judges a commit must be one a reviewer accepted, never the candidate's own
-    (rev2 r33 F2): a commit that edits the script to skip a step gets no passing record from it."""
+    The CI script that judges a commit must be one a reviewer accepted (lane ACCEPT + all requested
+    and recorded slices ACCEPT), never the candidate's own (rev2 r33 F2): a commit that edits the
+    script to skip a step gets no passing record from it."""
     import hashlib
     out = {}
-    for head, v in current(s, verdicts_for(s, repo)).items():
-        if v["verdict"] != "ACCEPT" or not _resolve(repo, head):
+    lane_cur, slice_cur, requested, _ = scoped_counting(s, verdicts_for(s, repo))
+    req_all = _required_slices(lane_cur, requested)
+    for head in lane_cur:
+        if not _head_accepted(head, lane_cur, slice_cur, req_all) or not _resolve(repo, head):
             continue
         r = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{path}"], capture_output=True)
         if r.returncode == 0:
@@ -840,6 +1032,16 @@ def main(argv=None) -> int:
     r.add_argument("--evidence", required=True)
     r.add_argument("--note", default="")
     r.add_argument("--supersedes")
+    r.add_argument("--scope", "--slice", dest="scope", default=None,
+                   help="record a slice verdict for this scope (never supersedes the lane verdict)")
+    r.add_argument("--needs-slice", "--require-slice", dest="needs_slices", action="append", default=[],
+                   help="declare a required slice scope on this head alongside a lane verdict (repeatable)")
+    rs = sub.add_parser("request-slice", help="declare a required slice review for a head")
+    rs.add_argument("--head", required=True)
+    rs.add_argument("--lane", required=True)
+    rs.add_argument("--scope", "--slice", dest="scope", required=True)
+    rs.add_argument("--by", default="")
+    rs.add_argument("--note", default="")
     c = sub.add_parser("check")
     c.add_argument("commit")
     c.add_argument("--exclude", action="append", default=[])
@@ -868,7 +1070,10 @@ def main(argv=None) -> int:
             return pre_push(s, os.getcwd(), sys.stdin.read().splitlines())
         if a.cmd == "record":
             print(json.dumps(record(s, repo, a.head, a.lane, a.reviewer, a.verdict, a.evidence,
-                                    a.note, a.supersedes)))
+                                    a.note, a.supersedes, scope=a.scope, needs_slices=a.needs_slices)))
+            return 0
+        if a.cmd == "request-slice":
+            print(json.dumps(request_slice(s, repo, a.head, a.lane, a.scope, by=a.by, note=a.note)))
             return 0
         if a.cmd == "check":
             why = uncovered(s, repo, a.commit, a.exclude) + (ci_blockers(s, repo, a.commit) if a.ci else [])
@@ -887,9 +1092,27 @@ def main(argv=None) -> int:
                   + ("" if ci_rules(s, repo) else " (no local CI configured for this repository)"))
             return 2 if why else 0
         if a.cmd == "verdicts":
-            for head, v in current(s, verdicts_for(s, repo)).items():
-                if not a.head or head.startswith(a.head):
+            lane_cur, slice_cur, requested, _ = scoped_counting(s, verdicts_for(s, repo))
+            req_all = _required_slices(lane_cur, requested)
+            heads = list(dict.fromkeys(
+                list(lane_cur.keys())
+                + [h for (h, _l, _sc) in slice_cur]
+                + [h for (h, _l, _sc) in req_all]
+            ))
+            for head in heads:
+                if a.head and not head.startswith(a.head):
+                    continue
+                if head in lane_cur:
+                    v = lane_cur[head]
                     print(f"{head[:12]} {v['verdict']:<15} {v.get('lane')} by {v.get('reviewer')} {v.get('time')}")
+                shown = set()
+                for (h, lane, sc), sv in slice_cur.items():
+                    if h == head:
+                        shown.add((lane, sc))
+                        print(f"{head[:12]} {sv['verdict']:<15} {lane} [slice:{sc}] by {sv.get('reviewer')} {sv.get('time')}")
+                for (h, lane, sc), req in req_all.items():
+                    if h == head and (lane, sc) not in shown:
+                        print(f"{head[:12]} {SLICE_REQUEST:<15} {lane} [slice:{sc}] by {req.get('by') or '-'} {req.get('time')}")
             return 0
         if a.cmd == "install-hook":
             print(f"installed {install_hook(s, repo, a.python, a.owner_words)}")
