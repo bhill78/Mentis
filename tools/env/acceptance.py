@@ -92,6 +92,12 @@ later pass of a head containing it in the same Work), and ONLY WHERE `reviewers`
   - the commit is bound to the reviewed Work: a pass counts only when the checkout the review request
     declares (`repository.path`, a checkout of this repository) holds the commit in its history
     (full id or short). A block or incomplete with a full id counts without that (it only refuses).
+    A review placed on another node (demoE E2-3: its declared checkout is not on this machine, or it
+    declares none) is bound by the reviewed commit itself: a pass naming the FULL commit id of a
+    commit of this repository counts; a short id still needs a checkout here. A declared checkout
+    that IS on this machine keeps the binding above.
+  - a refusal names every Mentis review verdict of an uncovered commit that was not counted, and why
+    (demoE E2-4); a `review_of` naming the `work-delegated` act is read as the Work it handed out.
 "mentis" (or "mentis:<anything>") is never a verdicts-file reviewer: `record` refuses it and a
 hand-written line does not count; Mentis's reviews count only as Brain acts (rev2 run 62 H2).
 A re-install of the hook never drops, narrows or widens an installed lane's assignment, nor
@@ -503,18 +509,27 @@ def verdicts_for(s: Settings, repo, skipped: "list | None" = None) -> list:
         # bound to the reviewed Work: the review's declared checkout (this repository's) holds the
         # commit in its history. Required for a pass, and for any short id (another repository's
         # prefix could land here); a full-id block/incomplete only refuses, so it counts unbound.
+        # demoE E2-3: a review placed on another node (its checkout is not on this machine, or it
+        # declares none) is bound by the reviewed commit itself: its FULL id, a commit of this
+        # repository. A checkout that IS here keeps the binding above; a short id still needs it.
         bound = False
+        here = bool(checkout) and pathlib.Path(checkout).is_dir()
         if _same_repository(s, checkout, repo, seen):
             if checkout not in held:
                 held[checkout] = _history(checkout, ["HEAD"])
             bound = full in held[checkout]
+        elif not here and len(v["head"]) == 40:
+            bound = True
+            v = {**v, "evidence": f"{v['evidence']}; bound by its full commit id (the review's checkout "
+                                  f"{checkout or '(none declared)'} is not on this machine)"}
         if not bound and (v["verdict"] == "ACCEPT" or len(v["head"]) < 40):
             if skipped is not None:
                 where = (f"its review request's declared checkout {checkout!r} does not hold it"
                          if _same_repository(s, checkout, repo, seen) else
                          f"its review request's declared checkout {checkout!r} is not a checkout of this "
-                         f"repository on this machine" if checkout else
-                         "its review request declares no checkout (repository.path)")
+                         f"repository" if here else
+                         f"the commit is written short ({v['head']}) and its review's checkout "
+                         f"({checkout or 'none declared'}) is not on this machine: name the full commit id")
                 skipped.append({"id": v[BRAIN_MARK], "head": full, "verdict": v["verdict"],
                                 "reviewer": v["reviewer"],
                                 "why": f"the commit is not bound to the reviewed Work: {where}"})
