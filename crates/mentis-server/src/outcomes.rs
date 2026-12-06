@@ -250,9 +250,12 @@ pub(crate) fn says(a: &Act, key: &str) -> R<bool> {
 }
 
 /// `learning.verdicts_missing`: each adoption-effectiveness signal names an
-/// exact lesson, and a standing `outcome-of` that lesson must have been
-/// recorded no earlier than the evaluation request. Other learning
-/// evaluations have no verdict gate.
+/// exact lesson, and an `outcome-of` that lesson must have been recorded no
+/// earlier than the evaluation request and not superseded since
+/// (`ladder.outcomes_of`). An outcome is evidence, not governance: its Kind is
+/// not standing-apt, so it never "stands", and requiring that held every
+/// native evaluation pending for good. Other learning evaluations have no
+/// verdict gate.
 fn effectiveness_verdicts_missing(rec: &mut Rec<'_, '_>, evaluation: &Act) -> R<Vec<String>> {
     if !says(evaluation, MARK)? {
         return Ok(Vec::new());
@@ -285,7 +288,7 @@ fn effectiveness_verdicts_missing(rec: &mut Rec<'_, '_>, evaluation: &Act) -> R<
         let recorded = !outcomes.is_empty()
             && standings(rec, &outcomes)?
                 .values()
-                .any(|(stands, superseded)| *stands && !*superseded);
+                .any(|(_, superseded)| !*superseded);
         if !recorded {
             missing.push(lesson.to_owned());
         }

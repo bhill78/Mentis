@@ -449,7 +449,13 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
 
     let mut present = !satisfied_by.is_empty() || !replies_from_expected.is_empty();
     if detail.is_truthy("reconsideration")? {
-        present = withdrawn.is_some();
+        // The owner's choice or withdrawal closes it -- or its asker taking it back
+        // (`withdraw_decision`'s lapse, written by whoever asked). That answers and selects
+        // nothing; it only stops the question being owed. Anybody else's lapse does not.
+        present = withdrawn.is_some()
+            || lapsed
+                .as_ref()
+                .is_some_and(|l| l.by.is_some() && l.by == expectation.actor);
         for act in &mine {
             present = present
                 || (act.is("expectation-met")

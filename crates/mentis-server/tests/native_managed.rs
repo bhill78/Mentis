@@ -2066,6 +2066,20 @@ fn pending_claim_matches_python_over_seeded_shapes() {
 
 #[test]
 fn effectiveness_claim_waits_for_its_exact_verdict_then_reconciles() {
+    effectiveness_claim_held_then_reconciled("established");
+}
+
+/// DAY-TO-DAY 2026-12-06: every native effectiveness evaluation stayed pending for good, because
+/// the gate asked for an outcome that STANDS and an agent's recorded outcome never does (the Kind
+/// is not standing-apt). A claim already held pending by that reading is recovered by the
+/// ordinary pending sweep (`reconcile_pending`) once the verdict is read as Python reads it:
+/// any `outcome-of` the item since the evaluation opened that is not superseded.
+#[test]
+fn a_held_evaluation_reconciles_on_the_recorded_verdict_an_agent_leaves() {
+    effectiveness_claim_held_then_reconciled("recorded");
+}
+
+fn effectiveness_claim_held_then_reconciled(verdict: &str) {
     let (root, seeded) = seed_brain(Some("effectiveness"));
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let proposed = start(
@@ -2155,6 +2169,7 @@ fn effectiveness_claim_waits_for_its_exact_verdict_then_reconciles() {
         .arg(&root)
         .arg(&lesson)
         .arg(text(&seeded, "owner"))
+        .arg(verdict)
         .output()
         .unwrap();
     assert!(
