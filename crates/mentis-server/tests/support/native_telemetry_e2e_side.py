@@ -50,6 +50,14 @@ ACCEPTED = {
     "end.detail.reasoning_items": "native counts agent_thought_chunk updates; Python records null",
     "start.detail.dispatch_admission": "native admission projection, checked again in the start transaction",
     "start.detail.selection_because": "native node-then-runtime selection words (M4 contract)",
+    # Distributed execution (2026-12-06): native records the placed node (identity, declarations,
+    # machine measurement with its standing) and what the invocation asked the runtime to exclude;
+    # the run's end keeps MARS's runtime configuration report. Python's retired dispatcher records
+    # none of these.
+    "start.detail.selection_inputs.node": "native records the placed node and its measurement",
+    "start.detail.selection_inputs.exclude_config": "native records the invocation's requested exclusions",
+    "end.detail.runtime_evidence.runtime_config": "native keeps MARS's mars/runtime_config report",
+    "read.recorded_end.runtime_evidence.runtime_config": "native keeps MARS's mars/runtime_config report",
 }
 
 # `timing.steps` NAMES: each dispatcher's own steps, so a slow segment can be attributed. Python

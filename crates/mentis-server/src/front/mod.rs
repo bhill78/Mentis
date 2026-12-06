@@ -398,7 +398,33 @@ pub struct Running {
     pub address: SocketAddr,
     pub shared: Arc<Shared>,
     listener: TcpListener,
+    /// Where the node-only listener (`MENTIS_NODE_LISTEN`) binds, when node links are on.
+    pub node_listen: Option<SocketAddr>,
     drain_limit: Duration,
+}
+
+/// `MENTIS_NODE_LISTEN=<address>:<port>`: a second listener that serves execution nodes only
+/// (`connection::serve_nodes`), at an address a node may link from: a tailnet address (or
+/// loopback), never a LAN one, since a node link travels unencrypted (`mars/node.rs`). It exists
+/// so a server whose owner credential is trusted-local, and so may not be exposed (`owner.rs`),
+/// can still take execution nodes: nothing of the owner's interface or authority is reachable on
+/// it.
+pub const NODE_LISTEN_ENV: &str = "MENTIS_NODE_LISTEN";
+
+/// The node-only listener's address, checked; `None` when not asked for.
+pub fn node_listen_address(value: Option<&str>) -> Result<Option<SocketAddr>, String> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| format!("{NODE_LISTEN_ENV}={text} is not an <address>:<port>"))?;
+    if !crate::mars::node::loopback_or_tailnet(address.ip()) {
+        return Err(format!(
+            "{NODE_LISTEN_ENV}={text}: a node listener binds a tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48) or loopback address only; a node link is not encrypted"
+        ));
+    }
+    Ok(Some(address))
 }
 
 impl Running {
@@ -415,9 +441,53 @@ impl Running {
         let Running {
             shared,
             listener,
+            node_listen,
             drain_limit,
             ..
         } = self;
+        if let Some(at) = node_listen {
+            let nodes = shared.clone();
+            tokio::spawn(async move {
+                let mut stopping = nodes.stop_requested.subscribe();
+                // Bind, retrying every 30 s while the address is not up; said once per reason.
+                let mut said: Option<String> = None;
+                let node_listener = loop {
+                    match TcpListener::bind(at).await {
+                        Ok(bound) => {
+                            say(&format!("node listener: on {at}, serving execution nodes only"));
+                            break bound;
+                        }
+                        Err(error) => {
+                            let why = error.to_string();
+                            if said.as_deref() != Some(why.as_str()) {
+                                say(&format!(
+                                    "node listener: cannot listen on {at} yet ({why}); trying again every 30 s"
+                                ));
+                                said = Some(why);
+                            }
+                        }
+                    }
+                    tokio::select! {
+                        () = turned_on(&mut stopping) => return,
+                        () = tokio::time::sleep(Duration::from_secs(30)) => {}
+                    }
+                };
+                loop {
+                    tokio::select! {
+                        () = turned_on(&mut stopping) => break,
+                        accepted = node_listener.accept() => match accepted {
+                            Ok((client, peer)) => {
+                                tokio::spawn(connection::serve_nodes(client, peer, nodes.clone()));
+                            }
+                            Err(error) => {
+                                say(&format!("node listener: accepting failed: {error}"));
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        },
+                    }
+                }
+            });
+        }
         let log = spawn_latency_log(shared.clone());
         let mirror = shared.mirror.clone();
         let mirroring = tokio::spawn(async move { mirror.run().await });
@@ -763,10 +833,24 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     {
         say(&format!("owner setup: /owner/setup?code={code}"));
     }
+    // The node-only listener: only with node links on. It binds in `serve`, and keeps trying
+    // while its address is not up (a tailnet that starts after this server, say).
+    let node_listen = if shared.mars.links_enabled() {
+        match node_listen_address(std::env::var(NODE_LISTEN_ENV).ok().as_deref()) {
+            Ok(at) => at,
+            Err(why) => {
+                say(&format!("node listener: not started: {why}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
     Ok(Running {
         address,
         shared,
         listener,
+        node_listen,
         drain_limit: config.drain_limit,
     })
 }
@@ -905,5 +989,21 @@ mod tests {
         assert_eq!(dispatch_setting(Some("rust")), Ok(true));
         assert!(dispatch_setting(Some("python")).is_err());
         assert!(dispatch_setting(Some("native")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod node_listen_tests {
+    use super::node_listen_address;
+
+    #[test]
+    fn the_node_listener_binds_a_tailnet_or_loopback_address_only() {
+        assert_eq!(node_listen_address(None).unwrap(), None);
+        assert_eq!(node_listen_address(Some(" ")).unwrap(), None);
+        assert!(node_listen_address(Some("100.120.152.15:8761")).unwrap().is_some());
+        assert!(node_listen_address(Some("127.0.0.1:8761")).unwrap().is_some());
+        assert!(node_listen_address(Some("192.168.5.16:8761")).unwrap_err().contains("tailnet"));
+        assert!(node_listen_address(Some("0.0.0.0:8761")).is_err());
+        assert!(node_listen_address(Some("100.120.152.15")).is_err());
     }
 }

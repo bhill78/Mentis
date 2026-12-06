@@ -54,7 +54,27 @@ enum Next {
 
 /// Serve a connection until it ends or the front stops. A stopping front finishes what it has
 /// forwarded, and takes no new request even on a connection kept open from before.
-pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
+pub async fn serve(client: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
+    serve_on(client, peer, shared, false).await
+}
+
+/// A connection on the front's node-only listener (`MENTIS_NODE_LISTEN`, `front/mod.rs`): it
+/// answers only what an execution node and the runs placed on it use -- the node link, pairing,
+/// the release's node binaries, and the agent door `/api/worker` (a run's own grant) -- and
+/// refuses everything else, so the owner's interface and its trusted-local authority stay on the
+/// loopback listener alone.
+pub async fn serve_nodes(client: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
+    serve_on(client, peer, shared, true).await
+}
+
+/// Whether a request is one the node-only listener answers.
+pub fn node_route(method: &str, path: &str) -> bool {
+    (method == "POST" && (path == crate::mars::node::LINK_PATH || path == crate::mars::node::PAIR_PATH))
+        || (method == "GET" && path.starts_with(crate::mars::node_update::BINARIES_PREFIX))
+        || (method == "POST" && path == "/api/worker")
+}
+
+async fn serve_on(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>, nodes_only: bool) {
     let _ = client.set_nodelay(true);
     let mut stopping = shared.stop_requested.subscribe();
     let mut buffer = Vec::new();
@@ -78,6 +98,19 @@ pub async fn serve(mut client: TcpStream, peer: SocketAddr, shared: Arc<Shared>)
                 let started = Instant::now();
                 let head = head::parse(raw);
                 still_unread = head.declares_a_body();
+                if nodes_only && !match &head.line {
+                    Line::Plain { method, target, .. } => {
+                        node_route(method, target.split('?').next().unwrap_or(target))
+                    }
+                    _ => false,
+                } {
+                    let body = "{\"error\": \"this port serves execution nodes only (the node link, pairing, node binaries and the agent door)\"}";
+                    let answer = answers::send_json(404, body, still_unread, true);
+                    let _ = client.write_all(&answer.bytes).await;
+                    shared.latency.record("node-port:refused", started.elapsed());
+                    drop(in_flight);
+                    return;
+                }
                 let (next, route) = request(
                     &mut client,
                     peer,
@@ -2123,5 +2156,23 @@ mod watching {
         let mut seen = [0; 3];
         here.peek(&mut seen).await.unwrap();
         assert_eq!(&seen, b"GET");
+    }
+}
+
+#[cfg(test)]
+mod node_port_tests {
+    use super::node_route;
+
+    #[test]
+    fn the_node_port_answers_the_node_routes_and_the_agent_door_only() {
+        assert!(node_route("POST", "/api/node/link"));
+        assert!(node_route("POST", "/api/node/pair"));
+        assert!(node_route("GET", "/api/node/binaries/linux-x86_64/mars"));
+        assert!(node_route("POST", "/api/worker"));
+        for (method, path) in [("GET", "/"), ("GET", "/api/server"), ("POST", "/fluid/api/posts"),
+                               ("POST", "/private/stop"), ("GET", "/api/worker"),
+                               ("POST", "/api/worker/session"), ("POST", "/api/owner/login")] {
+            assert!(!node_route(method, path), "{method} {path}");
+        }
     }
 }

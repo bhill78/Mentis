@@ -136,6 +136,61 @@ pub struct Decision {
     /// and outcome, capacity, ranking and routing.
     #[serde(skip)]
     pub account: Py,
+    /// The selected node as it stood when it was chosen (`placed_node`): its identity, what it
+    /// declares, and its machine measurement with its standing.
+    #[serde(skip)]
+    pub node_facts: serde_json::Value,
+}
+
+/// The selected node as recorded with the run: what it said of itself (a remote node's hello,
+/// with `machine` marked measured, stale or unknown and its age), or for this server's own node
+/// its machine measured now. Nothing absent is filled in.
+pub fn placed_node(offers: &[NodeOffer], node: &str) -> serde_json::Value {
+    let facts = offers.iter().find(|offer| offer.node == node).and_then(|offer| offer.facts.clone());
+    // Only what identifies the node and what it offers: not its paths, MARS command or job
+    // sources, which every run's record would otherwise carry for good.
+    let mut out = serde_json::json!({});
+    if let Some(serde_json::Value::Object(map)) = facts {
+        for key in ["label", "flavour", "platform", "build", "commit", "capabilities", "received_at"] {
+            if let Some(value) = map.get(key) {
+                out[key] = value.clone();
+            }
+        }
+        if let Some(jobs) = map.get("jobs").and_then(serde_json::Value::as_object) {
+            let mut kept = serde_json::Map::new();
+            for key in ["slots", "cpus", "memoryMb", "diskFloorGb", "platform", "repos"] {
+                if let Some(value) = jobs.get(key) {
+                    // A job source is named by its repository name only, never its URL or path.
+                    let value = if key == "repos" {
+                        match value {
+                            serde_json::Value::Object(repos) => serde_json::json!(repos.keys().collect::<Vec<_>>()),
+                            serde_json::Value::Array(names) => serde_json::Value::Array(names.clone()),
+                            _ => continue,
+                        }
+                    } else {
+                        value.clone()
+                    };
+                    kept.insert(key.into(), value);
+                }
+            }
+            out["jobs"] = serde_json::Value::Object(kept);
+        }
+        if let Some(machine) = map.get("machine") {
+            // Free space is named by each place's role; a node sends no path.
+            out["machine"] = machine.clone();
+        }
+    }
+    out["id"] = serde_json::json!(node);
+    if node == super::LOCAL {
+        out["machine"] =
+            super::machine::standing(Some(&super::machine::measure(&[])), Some(epoch()), epoch());
+        if out.get("label").is_none() {
+            out["label"] = serde_json::json!(crate::session_grant::hostname());
+        }
+    } else if out.get("machine").is_none() {
+        out["machine"] = super::machine::standing(None, None, epoch());
+    }
+    out
 }
 
 /// What this process remembers between selections: the last-selected order and the missed
@@ -927,7 +982,9 @@ fn select_with(
     }
     because.extend(chosen.because.iter().cloned());
     let picked = chosen.picked.as_ref();
+    let node_facts = placed_node(offers, &selected.node);
     Ok(Decision {
+        node_facts,
         placement: Placement {
             node: selected.node.clone(),
             runtime: selected.runtime.clone(),
