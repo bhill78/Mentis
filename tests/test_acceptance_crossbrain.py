@@ -240,6 +240,47 @@ def test_a_waived_commit_on_the_reviewed_works_own_line_is_covered_by_its_review
     assert ac.uncovered(w.s, w.repo, m) == []
 
 
+def _release_override(w, candidate, words):
+    """The release tool's path: the refusal, the owner's words checked, then recorded (a waived
+    commit already pushed surfaces at a release, not at the next push)."""
+    why = ac.uncovered(w.s, w.repo, candidate)
+    assert ac.override_unmet(words, candidate, why) == [], why
+    ac.record_override(w.s, "deploy test", candidate, words, " | ".join(why),
+                       [c for c, _ in ac.refused_commits(why)])
+
+
+def _direct(w, name):
+    (w.repo / "b.txt").write_text(name)
+    _git(w.repo, "commit", "-qam", name)
+    return _git(w.repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_a_second_waiver_does_not_let_an_unrelated_review_cover_a_waived_commit(mworld):
+    """Review finding A': the owner names a waived commit again at the next release, whose
+    candidate merged an unrelated reviewed Work branched after the first override."""
+    w = _two_brains(mworld)
+    waived = _direct(w, "direct unreviewed")
+    assert w.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner lets {waived[:7]} through"}).returncode == 0
+    unrelated = _work_merging(w, w.lane("part", files=("b.txt",)))
+    w.dd.verdict("V1", unrelated)
+    m2 = w.merge(unrelated)
+    _release_override(w, m2, f"owner releases {m2[:7]}, again waiving {waived[:7]}")
+    why = ac.uncovered(w.s, w.repo, m2)
+    assert any(x.startswith(waived[:12]) for x in why), why
+
+
+def test_the_reviewed_works_own_commits_stay_covered_after_a_later_waiver(mworld):
+    w = _two_brains(mworld)
+    own = w.lane("work")
+    m = w.merge(own)
+    assert w.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner lets {m[:7]} {own[:7]} through"}).returncode == 0
+    w.dd.verdict("V1", own)
+    later = _direct(w, "a later unreviewed commit")
+    _release_override(w, later, f"owner releases {later[:7]}")
+    why = ac.uncovered(w.s, w.repo, later)
+    assert not any(x.startswith(own[:12]) for x in why), why
+
+
 def _hand_resolved_merge(world):
     """lane1 accepted and merged; lane2 (never reviewed) merged with a hand edit: not clean."""
     a = world.lane("lane1")

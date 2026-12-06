@@ -1059,8 +1059,14 @@ def _span(repo, a: dict, cache: dict, waived: "dict | None" = None) -> set:
     hidden = {c for c in waived if c in full and c != head}
     if hidden and a.get(BRAIN_MARK):
         line = _revs(repo, cache, "--first-parent", head)
+        # the review is of an overridden candidate (or below one) AND it holds no other candidate
+        # that waived the commit: a Work branched after an override holds that override's
+        # candidate, so a later re-waiver whose candidate merged that Work does not make it one
         hidden = {c for c in hidden
-                  if not (c in line and any(cand == head or _ancestor(repo, head, cand) for cand in waived[c]))}
+                  if not (c in line
+                          and any(cand == head or _ancestor(repo, head, cand) for cand in waived[c])
+                          and not any(cand and cand != head and _ancestor(repo, cand, head)
+                                      for cand in waived[c]))}
     return full - hidden if hidden else full
 
 
