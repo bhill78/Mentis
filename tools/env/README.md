@@ -298,17 +298,23 @@ A commit reaches `test/integration`, `main`, TEST or DAY-TO-DAY only when it is 
 current reviewer verdicts in the append-only record named by `environments.json` →
 `acceptance` (`tools/env/acceptance.py`, which says exactly what "covered" means):
 
-    acceptance.py record --head <sha> --lane <lane> --reviewer rev2 --verdict ACCEPT|"CHANGES NEEDED" --evidence <path>
+    acceptance.py record --head <sha> --lane <lane> --reviewer rev2 --verdict ACCEPT|"CHANGES NEEDED" --evidence <path> [--scope <slice>] [--needs-slice <slice>]...
+    acceptance.py request-slice --head <sha> --lane <lane> --scope <slice> [--by <who>] [--note "..."]
     acceptance.py check <commit> [--exclude <already accepted ref>]
     acceptance.py install-hook          the fixed pre-push hook, in the repository's common hooks folder
 
-The last verdict for a head is its current one, so a later CHANGES NEEDED withdraws an ACCEPT.
-Each lane head needs a current ACCEPT by its assigned reviewer; the integration's own clean
-merges are covered by the heads they merge; anything else (a resolved conflict, an amended
-merge, a fix made during integration) needs a verdict on it or on the batch head. The pre-push
-hook re-checks at the moment of the push; `deploy test`, `promote` and `production` refuse a
-release whose commit is not covered. The only exception is the owner's words, recorded first:
-`--acceptance-override "..."` here, `MENTIS_ACCEPTANCE_OVERRIDE="..."` for a push.
+The last lane verdict for a head is its current one, so a later CHANGES NEEDED withdraws an ACCEPT.
+Slice verdicts (`--scope`/`--slice`, or `<lane>-slice` for scope `"slice"` on `<lane>`) are tracked
+separately per `(head, lane, scope)`: a slice verdict never supersedes the lane reviewer's verdict,
+and a lane verdict never supersedes a slice verdict. A head counts as accepted only when its current
+lane verdict is ACCEPT AND every requested (`request-slice` or `--needs-slice`) or recorded slice
+verdict on it is ACCEPT (a slice ACCEPT alone never covers a head). Each lane head needs a current
+ACCEPT by its assigned reviewer; the integration's own clean merges are covered by the heads they
+merge; anything else (a resolved conflict, an amended merge, a fix made during integration) needs a
+verdict on it or on the batch head. The pre-push hook re-checks at the moment of the push; `deploy
+test`, `promote` and `production` refuse a release whose commit is not covered. The only exception
+is the owner's words, recorded first: `--acceptance-override "..."` here,
+`MENTIS_ACCEPTANCE_OVERRIDE="..."` for a push.
 
 **Local CI** (owner, 2026-12-04: no GitHub-hosted compute and no other CI service; coverage is
 preserved, never waived). MARS's `.github/workflows/ci.yml` is disabled and kept as the
