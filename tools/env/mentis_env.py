@@ -76,6 +76,9 @@ ENVIRONMENT_LOCAL_PATH_SETTINGS = frozenset({
     "MENTIS_PROTECTED_PATHS",
     "MENTIS_SOURCE_BINDINGS",
     "MENTIS_SOURCE_CACHE",
+    # Each environment's own node-only listener (its own port): environment-local like its
+    # state, so its presence is compared and its value is not (distributed execution, 2026-12-06).
+    "MENTIS_NODE_LISTEN",
 })
 # These isolation controls are meaningful by their presence as well as their local value. MARS
 # data paths are intentionally explicit in TEST and implicit in the desktop environment, so only
@@ -84,6 +87,9 @@ ENVIRONMENT_LOCAL_PRESENCE_SETTINGS = frozenset({
     "MENTIS_PROTECTED_PATHS",
     "MENTIS_SOURCE_BINDINGS",
     "MENTIS_SOURCE_CACHE",
+    # Each environment's own node-only listener (its own port): environment-local like its
+    # state, so its presence is compared and its value is not (distributed execution, 2026-12-06).
+    "MENTIS_NODE_LISTEN",
 })
 ENVIRONMENT_LOCAL_PATH = "<environment-local>"
 # Isolation fails safe the other way round: every env value that is one absolute path is taken to

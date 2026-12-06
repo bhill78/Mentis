@@ -71,6 +71,8 @@
       "start_script": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\start-mentis.ps1",
       "agents": true,
       "env": {
+        "MENTIS_NODE_LINKS": "1",
+        "MENTIS_NODE_LISTEN": "100.120.152.15:8761",
         "MENTIS_SOURCE_BINDINGS": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-bindings.json",
         "MENTIS_SOURCE_CACHE": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-cache",
         "MENTIS_WRITE_DOOR": "rust",
@@ -93,6 +95,8 @@
       "start_script": null,
       "agents": true,
       "env": {
+        "MENTIS_NODE_LINKS": "1",
+        "MENTIS_NODE_LISTEN": "100.120.152.15:8781",
         "MENTIS_SOURCE_BINDINGS": "C:\\Work\\Mentis-env\\test\\source-bindings.json",
         "MENTIS_SOURCE_CACHE": "C:\\Work\\Mentis-env\\test\\source-cache",
         "MARS_DATA_DIR": "C:\\Work\\Mentis-env\\test\\mars-data",
