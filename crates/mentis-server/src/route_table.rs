@@ -485,8 +485,6 @@ mod tests {
             ("latest", "GET", "/fluid/api/latest"),
             ("turns", "GET", "/api/turns"),
             ("thread-view", "GET", "/api/conversations/c-1/thread/t-1"),
-            ("needs-you-items", "GET", "/fluid/api/needs-you/items"),
-            ("fluid-conversations", "GET", "/fluid/api/conversations"),
             ("changes", "GET", "/fluid/api/changes"),
             ("anchors", "GET", "/fluid/api/anchors"),
             ("api-participants", "GET", "/api/participants"),

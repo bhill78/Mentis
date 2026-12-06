@@ -156,8 +156,6 @@ pub fn retired_route_answered_here(id: &str, here: &Natively<'_>) -> bool {
         | "latest"
         | "turns"
         | "thread-view"
-        | "needs-you-items"
-        | "fluid-conversations"
         | "changes"
         | "anchors"
         | "api-participants"
@@ -302,7 +300,7 @@ mod tests {
     /// the record-only reads are, and each gate opens exactly its own routes.
     #[test]
     fn a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are() {
-        const RETIRED: [&str; 22] = [
+        const RETIRED: [&str; 20] = [
             "pulse",
             "conversation-fields",
             "capacity",
@@ -311,8 +309,6 @@ mod tests {
             "latest",
             "turns",
             "thread-view",
-            "needs-you-items",
-            "fluid-conversations",
             "changes",
             "anchors",
             "api-participants",
@@ -326,7 +322,11 @@ mod tests {
             "presentation",
             "presentation-picture",
         ];
-        const KEPT_FOR_PYTHON: [&str; 17] = [
+        const KEPT_FOR_PYTHON: [&str; 19] = [
+            // Production 12-06 (R3): both declined a case on the owner's Brain (422 "case": the
+            // Conversation rail and Needs You items were empty); with Python attached it answers.
+            "fluid-conversations",
+            "needs-you-items",
             "posts",
             "fluid-conversation-open-compat",
             "artifact-stage-compat",
