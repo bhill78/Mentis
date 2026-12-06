@@ -3325,9 +3325,13 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
 # first-parent ancestor whose tree has a passing, intact qualification record (the base). What a step
 # covers is read from its words, never assumed: `cargo test` covers the directory of each package it
 # names (-p/--package, found by the package's name in the tree's Cargo.toml files), and with
-# --workspace/--all every package plus the workspace's own Cargo.toml/Cargo.lock; a pytest step
-# covers the files and directories it names. Nothing else covers anything (a build or a `cat` runs
-# no tests). Recorded with both references (the job and the base's record); a change the job did
+# --workspace/--all every package plus the workspace's own Cargo.toml/Cargo.lock (less each
+# --exclude'd package, and then not Cargo.toml/Cargo.lock); `--no-run`, `-- --list` and the like run
+# no test and cover nothing. A pytest step covers only the test files it runs: a named test file
+# (test_*.py, *_test.py) and the test files and conftest.py beneath a named directory, less
+# --ignore/--deselect; a named non-test module or a Rust crate is never covered by pytest (a Python
+# source change is not focusable: it needs the full gate). Nothing else covers anything (a build or
+# a `cat` runs no tests). Recorded with both references (the job and the base's record); a change the job did
 # not cover is refused, naming it. `requires` of the focused form is `qualification.focused.requires`.
 
 FOCUSED_BASE_DEPTH = 200
@@ -3362,8 +3366,33 @@ def _packages(repo: str, commit: str) -> dict:
     return out
 
 
-def _step_covers(argv: list, packages: dict, in_tree) -> tuple[list[str], str]:
-    """(paths a job step covers: a directory ends in "/"; what it is, in words)."""
+# Words that make a `cargo test` run no test: compile only, list, help (cargo's own flags) and the
+# test binary's list/ignored-only/help flags after `--`. A filter (`-- name`, `--lib`, `--test t`)
+# still runs the package's selected tests and counts (owner: "the targets/tests the change touches").
+CARGO_RUNS_NOTHING = {"--no-run", "--help", "-h", "--version", "-V"}
+CARGO_HARNESS_RUNS_NOTHING = {"--list", "--ignored", "--help", "-h"}
+# pytest options that run no test, read option values, or select tests by something the words cannot
+# be checked against (an import name, a glob): such a step covers nothing.
+PYTEST_RUNS_NOTHING = {"--collect-only", "--co", "--setup-plan", "--setup-only", "--fixtures", "--fixtures-per-test",
+                       "--markers", "--help", "-h", "--version", "-V", "--pyargs", "--ignore-glob", "--trace-config"}
+PYTEST_TAKES_VALUE = {"-k", "-m", "-p", "-c", "-o", "-n", "-W", "--rootdir", "--confcutdir", "--basetemp",
+                      "--junitxml", "--junit-xml", "--maxfail", "--dist", "--tb", "--durations", "--log-level",
+                      "--override-ini", "--ignore", "--deselect", "--import-mode", "--capture", "-r", "--timeout",
+                      "--maxprocesses", "--numprocesses", "--cov", "--cov-report", "--log-file", "--color"}
+
+
+def _pytest_test_file(path: str, under_dir: bool) -> bool:
+    """A file pytest collects tests from by its default patterns; a conftest.py counts only inside
+    a directory the step runs (pytest loads it for that directory's tests)."""
+    name = path.rsplit("/", 1)[-1]
+    if name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")):
+        return True
+    return under_dir and name == "conftest.py"
+
+
+def _step_covers(argv: list, packages: dict, files) -> tuple[list[str], str]:
+    """(paths a job step covers: a directory ends in "/"; what it is, in words). `files` is the set
+    of file paths of the tree the job ran on."""
     words = [str(a) for a in argv]
     prog = pathlib.PurePath(words[0]).name.lower() if words else ""
     if prog in ("cargo", "cargo.exe"):
@@ -3371,8 +3400,13 @@ def _step_covers(argv: list, packages: dict, in_tree) -> tuple[list[str], str]:
         sub = next((w for w in rest if not w.startswith("-")), "")
         if sub != "test":
             return [], f"cargo {sub or '(nothing)'} runs no tests"
+        harness = rest[rest.index("--") + 1:] if "--" in rest else []
         rest = rest[: rest.index("--")] if "--" in rest else rest
-        named, whole = [], False
+        stops = sorted({w.split("=", 1)[0] for w in rest} & CARGO_RUNS_NOTHING
+                       | {w for w in harness} & CARGO_HARNESS_RUNS_NOTHING)
+        if stops:
+            return [], f"cargo test with {' '.join(stops)} runs no tests"
+        named, excluded, whole = [], [], False
         for i, w in enumerate(rest):
             if w in ("-p", "--package") and i + 1 < len(rest):
                 named.append(rest[i + 1])
@@ -3380,9 +3414,16 @@ def _step_covers(argv: list, packages: dict, in_tree) -> tuple[list[str], str]:
                 named.append(w.split("=", 1)[1])
             elif w.startswith("-p") and len(w) > 2:
                 named.append(w[2:])
+            elif w == "--exclude" and i + 1 < len(rest):
+                excluded.append(rest[i + 1])
+            elif w.startswith("--exclude="):
+                excluded.append(w.split("=", 1)[1])
             elif w in ("--workspace", "--all"):
                 whole = True
         if whole:
+            if excluded:
+                kept = sorted(d for n, d in packages.items() if n not in excluded)
+                return kept, "cargo test --workspace --exclude " + " --exclude ".join(excluded)
             return sorted(packages.values()) + ["Cargo.toml", "Cargo.lock"], "cargo test --workspace"
         unknown = [n for n in named if n not in packages]
         if unknown:
@@ -3394,17 +3435,32 @@ def _step_covers(argv: list, packages: dict, in_tree) -> tuple[list[str], str]:
         prog.startswith(("python", "py")) and "-m" in words and words[words.index("-m") + 1:][:1] == ["pytest"])
     if not is_pytest:
         return [], f"{words[0] if words else '(empty)'} is not a test run the focused form reads"
-    paths = []
-    for w in words[1:]:
-        if w.startswith("-"):
+    args = words[words.index("-m") + 2:] if prog not in ("pytest", "pytest.exe", "py.test") else words[1:]
+    stops = sorted({w.split("=", 1)[0] for w in args} & PYTEST_RUNS_NOTHING)
+    if stops:
+        return [], f"pytest with {' '.join(stops)} runs no test the words can be checked against"
+    named, left_out, skip = [], [], False
+    for i, w in enumerate(args):
+        if skip:
+            skip = False
             continue
-        p = w.split("::", 1)[0].replace("\\", "/").strip("/")
-        kind = in_tree(p) if p else None
-        if kind == "tree":
-            paths.append(p + "/")
-        elif kind == "blob":
-            paths.append(p)
-    return paths, "pytest " + " ".join(paths)
+        if w.startswith("-"):
+            opt = w.split("=", 1)[0]
+            value = w.split("=", 1)[1] if "=" in w else (args[i + 1] if i + 1 < len(args) else "")
+            skip = "=" not in w and opt in PYTEST_TAKES_VALUE
+            if opt in ("--ignore", "--deselect"):
+                left_out.append(value.split("::", 1)[0].replace("\\", "/").strip("/"))
+            continue
+        named.append(w.split("::", 1)[0].replace("\\", "/").strip("/"))
+    paths = set()
+    for p in filter(None, named):
+        if p in files:
+            if _pytest_test_file(p, under_dir=False):
+                paths.add(p)
+        else:
+            paths.update(f for f in files if f.startswith(p + "/") and _pytest_test_file(f, under_dir=True))
+    paths = sorted(f for f in paths if not any(f == o or f.startswith(o + "/") for o in left_out if o))
+    return paths, "pytest " + " ".join(paths) if paths else "pytest names no test file of this tree"
 
 
 def _focused_basis(cfg: "Config", rid: str, job: dict) -> dict:
@@ -3429,19 +3485,13 @@ def _focused_basis(cfg: "Config", rid: str, job: dict) -> dict:
         raise Refused(f"the change from {base['commit']} to {commit} could not be listed")
     changed = sorted(p for p in diff.stdout.splitlines() if p.strip())
     packages = _packages(repo, commit)
-    kinds: dict = {}
-
-    def in_tree(p):
-        if p not in kinds:
-            r = _gitr(repo, "cat-file", "-t", f"{commit}:{p}")
-            kinds[p] = r.stdout.strip() if r.returncode == 0 else None
-        return kinds[p]
+    files = set(_gitr(repo, "ls-tree", "-r", "--name-only", commit).stdout.splitlines())
 
     covers, said = [], []
     for s in job.get("steps") or []:
         if not isinstance(s, dict) or not isinstance(s.get("argv"), list):
             continue
-        paths, words = _step_covers(s["argv"], packages, in_tree)
+        paths, words = _step_covers(s["argv"], packages, files)
         said.append(f"{s.get('name') or '?'}: {words}")
         covers += [(p, words) for p in paths]
     covered_by, uncovered = {}, []

@@ -217,3 +217,76 @@ def test_the_full_gate_without_its_requires_is_still_refused_when_focused_is_con
 def test_the_real_configuration_enables_the_focused_form():
     cfg = me.Config(pathlib.Path(me.__file__).parent / "environments.json")
     assert isinstance(cfg.qualification_doc.get("focused"), dict)
+
+
+# -- rev2 run 75 (F1/F2): words that run no test of the change must not cover it ----------------------
+
+def _probe(fq, capsys, name, argvs, change=None):
+    c = _integrate(fq, name, change or {"crates/alpha/src/lib.rs": f"pub fn a() {{ /* {name} */ }}\n"})
+    fq.job(f"opr-{name}", c, steps=_steps(*argvs), requires=())
+    code = fq.release_test(c, f"opr-{name}")
+    err = capsys.readouterr().err
+    return code, err, me.qualification_records(fq.cfg, _tree(fq, c))
+
+
+def test_p1_cargo_test_no_run_compiles_only(fq, capsys):
+    code, err, recs = _probe(fq, capsys, "norun", [["cargo", "test", "-p", "alpha", "--no-run"]])
+    assert code == 2 and recs == [] and "crates/alpha/src/lib.rs" in err and "--no-run" in err, err
+
+
+def test_p2_cargo_test_list_runs_no_test(fq, capsys):
+    for n, harness in enumerate((["--list"], ["--ignored"], ["--exact", "--list"])):
+        code, err, recs = _probe(fq, capsys, f"list{n}", [["cargo", "test", "-p", "alpha", "--", *harness]])
+        assert code == 2 and recs == [] and "runs no tests" in err, (harness, err)
+
+
+def test_p3_workspace_exclude_does_not_cover_the_excluded(fq, capsys):
+    code, err, recs = _probe(fq, capsys, "exclude", [["cargo", "test", "--workspace", "--exclude", "alpha"]])
+    assert code == 2 and recs == [] and "crates/alpha/src/lib.rs" in err, err
+    code, err, _ = _probe(fq, capsys, "exclude-eq", [["cargo", "test", "--workspace", "--exclude=alpha"]])
+    assert code == 2 and "crates/alpha/src/lib.rs" in err, err
+
+
+def test_an_exclusion_keeps_the_other_packages_but_not_the_workspace_files(fq, capsys):
+    code, err, _ = _probe(fq, capsys, "excl-other", [["cargo", "test", "--workspace", "--exclude", "beta-core"]])
+    assert code == 0, err
+    code, err, _ = _probe(fq, capsys, "excl-lock", [["cargo", "test", "--workspace", "--exclude", "beta-core"]],
+                          change={"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n'})
+    assert code == 2 and "Cargo.toml" in err, err
+
+
+def test_a_cargo_test_filter_still_runs_the_package_tests(fq, capsys):
+    code, err, _ = _probe(fq, capsys, "filter", [["cargo", "test", "-p", "alpha", "--", "some_test", "--exact"]])
+    assert code == 0, err
+
+
+def test_p4_pytest_naming_a_rust_crate_does_not_cover_it(fq, capsys):
+    code, err, recs = _probe(fq, capsys, "pyrust", [["python", "-m", "pytest", "tests/test_x.py", "crates/alpha/"]])
+    assert code == 2 and recs == [] and "crates/alpha/src/lib.rs" in err, err
+
+
+def test_p5_pytest_naming_a_source_file_runs_no_test_of_it(fq, capsys):
+    code, err, recs = _probe(fq, capsys, "pysrc", [["python", "-m", "pytest", "tests/test_x.py", "tools/x.py"]],
+                             change={"tools/x.py": "X = 99\n"})
+    assert code == 2 and recs == [] and "tools/x.py" in err, err
+
+
+def test_a_pytest_directory_covers_the_test_files_and_conftest_beneath_it(fq, capsys):
+    change = {"tests/test_y.py": "def test_y():\n    pass\n", "tests/conftest.py": "X = 1\n"}
+    code, err, _ = _probe(fq, capsys, "pydir", [["pytest", "-q", "tests"]], change=change)
+    assert code == 0, err
+    code, err, _ = _probe(fq, capsys, "pydir-data", [["pytest", "tests/"]],
+                          change={"tests/fixtures/data.json": "{}\n"})
+    assert code == 2 and "tests/fixtures/data.json" in err, err
+
+
+def test_pytest_ignore_deselect_and_option_values_cover_nothing(fq, capsys):
+    for n, argv in enumerate((["pytest", "tests", "--ignore", "tests/test_x.py"],
+                              ["pytest", "tests", "--ignore=tests/test_x.py"],
+                              ["pytest", "tests/test_x.py", "--deselect", "tests/test_x.py::test_x"],
+                              ["pytest", "-k", "tests/test_x.py", "tools"],
+                              ["pytest", "--collect-only", "tests/test_x.py"],
+                              ["pytest", "--pyargs", "tests.test_x"])):
+        change = {"tests/test_x.py": f"def test_x():\n    assert {n + 3}\n"}
+        code, err, recs = _probe(fq, capsys, f"pyopt{n}", [argv], change=change)
+        assert code == 2 and recs == [] and "tests/test_x.py" in err, (argv, err)

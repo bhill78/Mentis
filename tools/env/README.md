@@ -297,8 +297,15 @@ requiring it for the role, is not gated and says so on stderr every time.
 on exactly the release's tree, and its steps cover every path changed since the nearest
 first-parent ancestor whose tree has a passing, intact record (the base). `cargo test -p <package>`
 covers that package's directory (by package name), `--workspace` everything including
-`Cargo.toml`/`Cargo.lock`; a pytest step covers the files and directories it names; a build, check
-or any other program covers nothing. The record's `basis` names the job, its report, the base
+`Cargo.toml`/`Cargo.lock` (less each `--exclude`d package, and then not those two files); a
+`cargo test` that runs nothing (`--no-run`, `-- --list`, `-- --ignored`, help) covers nothing. A
+filter (`--lib`, `--test t`, `-- name`) still covers the whole package, and a package's tests do
+not cover its reverse dependencies: a focused job tests what the change touches, as directed. A
+pytest step covers only the test files it runs: a named `test_*.py`/`*_test.py` file, the test files
+and `conftest.py` beneath a named directory, less `--ignore`/`--deselect`; a named non-test module or
+a Rust crate is not covered, and `--collect-only`, `--pyargs`, `--ignore-glob` and the like cover
+nothing. So a Python source change is not focusable: it needs the full gate. A build, check or any
+other program covers nothing. The record's `basis` names the job, its report, the base
 commit/tree/record and what covers each changed path; a change the job did not cover is refused by
 name. So the integration entry points should keep recording each integrated tree they gate: an
 unrecorded tree cannot be a base.
