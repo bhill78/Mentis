@@ -73,6 +73,8 @@ ACCEPTED["end.detail.timing.steps.start_committed"] = (
 # runtime and why it was not eligible (owner, 2026-11-29); `refusal.failure_class` is compared.
 ACCEPTED["refusal.delivery-failed.because"] = (
     "native node-then-runtime refusal words (owner requirement: why, per runtime)")
+ACCEPTED["refusal.delivery-failed.detail.reason"] = (
+    "the same refusal words as `because` (B3b copies them into detail.reason)")
 ACCEPTED["refusal.delivery-failed.detail.traceback"] = "a Python traceback; native has none to give"
 
 #: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect M4
