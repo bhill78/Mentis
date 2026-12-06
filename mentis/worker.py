@@ -8122,15 +8122,17 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             # (the gate reads it so too); any other act of this lineage is
             # refused in words, never recorded as a review nothing can count.
             if reviewed != parent and named_act.get("act") != "expectation-recorded":
-                handed = (named_act.get("about") or [None])[0]                     if named_act.get("act") == "work-delegated" else None
-                if not (handed and (cv._act(handed) or {}).get("act")
+                delegated_work = ((named_act.get("about") or [None])[0]
+                                  if named_act.get("act") == "work-delegated"
+                                  else None)
+                if not (delegated_work and (cv._act(delegated_work) or {}).get("act")
                         == "expectation-recorded"):
                     raise NotPermitted(
                         f"{reviewed!r} is a {named_act.get('act')} act, not a "
                         "Work: review_of names the request of the work it "
                         "reviews (this work, or the `expectation` delegate "
                         "returned for work it delegated)")
-                reviewed = handed
+                reviewed = delegated_work
             # WHERE A REVIEW WORKS (owner, 2026-11-25): a review needs reliable
             # evidence of the exact candidate, not a duplicate of its
             # environment. An unnamed review works where the reviewed work
