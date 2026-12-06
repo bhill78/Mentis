@@ -47,6 +47,7 @@ pub mod failure;
 pub mod handoff;
 pub mod holds;
 pub mod links;
+pub mod machine;
 pub mod managed;
 pub mod mode;
 pub mod model;
@@ -1044,6 +1045,11 @@ impl Mars {
             .lock()
             .expect("no panic is held across this")
             .clone()
+    }
+
+    /// Whether node links are on (`MENTIS_NODE_LINKS=1`).
+    pub fn links_enabled(&self) -> bool {
+        self.node_links().is_some()
     }
 
     /// Accept node links and pairing, checked against `links`.
@@ -2064,6 +2070,8 @@ struct State {
     dead: bool,
     /// A remote node's hello.
     facts: Option<Value>,
+    /// When the server last received it (this server's clock).
+    facts_at: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -2357,9 +2365,20 @@ impl Link {
         self.cut.send_replace(true);
     }
 
-    /// What a remote node said of itself when it linked.
+    /// What a remote node said of itself, as last received (it says hello on linking and again
+    /// every `machine::REFRESH`), its `machine` measurement marked `measured`, `stale` or
+    /// `unknown` with its age (`machine::standing`).
     pub fn facts(&self) -> Option<Value> {
-        self.lock().facts.clone()
+        let state = self.lock();
+        let mut facts = state.facts.clone()?;
+        if facts.is_object() {
+            let standing = machine::standing(facts.get("machine"), state.facts_at, now());
+            facts["machine"] = standing;
+            if let Some(at) = state.facts_at {
+                facts["received_at"] = json!(at);
+            }
+        }
+        Some(facts)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -2622,6 +2641,7 @@ impl Link {
             if method == NODE_METHOD && self.remote() {
                 // The node's hello: what it is, from its own side.
                 state.facts = message.get("params").cloned();
+                state.facts_at = Some(now());
                 // A node of another build that takes updates is offered this release's binaries
                 // for its platform (`node_update.rs`); until it comes back on this build, no work
                 // is placed on it (`build_differs`).

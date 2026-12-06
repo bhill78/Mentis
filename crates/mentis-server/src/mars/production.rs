@@ -1102,6 +1102,12 @@ pub fn compose_decided(
     {
         options.insert("effort".into(), Value::String(effort.clone()));
     }
+    // Per-invocation exclusion of the runtime's external behavioural configuration (MARS
+    // `mars/options.exclude`): what the request names, else this server's default.
+    let exclude = exclusions(request.provenance.constraints.as_ref())?;
+    if !exclude.is_empty() {
+        options.insert("exclude".into(), serde_json::json!(exclude));
+    }
     request
         .meta
         .insert("mars/options".into(), Value::Object(options));
@@ -1172,6 +1178,51 @@ pub fn compose_decided(
     })
 }
 
+/// What a runtime may be asked to leave out for one invocation (MARS `mars/options.exclude`).
+pub const EXCLUDABLE: [&str; 7] = [
+    "memory",
+    "hooks",
+    "goals",
+    "account_connectors",
+    "user_skills",
+    "bundled_skills",
+    "project_instructions",
+];
+
+/// What a Mentis-launched run leaves out when its request says nothing (`constraints.exclude_config`
+/// absent): the user's persistent and user-level behavioural configuration -- a runtime's own
+/// memory, hooks, goals, account-provided connectors and user skills -- which Mentis's own
+/// record, governance and tools stand in for. Repository instructions and a runtime's bundled
+/// skills are kept unless named.
+pub const DEFAULT_EXCLUDE: [&str; 5] = ["memory", "hooks", "goals", "account_connectors", "user_skills"];
+
+/// The exclusions for one invocation: `constraints.exclude_config` (a list of [`EXCLUDABLE`]
+/// names; an empty list excludes nothing), else [`DEFAULT_EXCLUDE`]. Anything else refuses.
+pub fn exclusions(constraints: Option<&Py>) -> Result<Vec<String>, String> {
+    let Some(given) = constraints.and_then(|said| said.get("exclude_config")) else {
+        return Ok(DEFAULT_EXCLUDE.iter().map(|name| (*name).to_owned()).collect());
+    };
+    let Py::List(items) = given else {
+        return Err("constraints.exclude_config is a list of names".into());
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let name = item
+            .as_str()
+            .ok_or("constraints.exclude_config holds names only")?;
+        if !EXCLUDABLE.contains(&name) {
+            return Err(format!(
+                "constraints.exclude_config: {name:?} is not one of {}",
+                EXCLUDABLE.join(", ")
+            ));
+        }
+        if !out.iter().any(|seen| seen == name) {
+            out.push(name.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 /// `selection_inputs`: the selector's account (`Selection.inputs`) under Python's names, with the
 /// node placement beside it under its own (`placement`, `placements`).
 fn selection_inputs(selected: &selection::Decision) -> Result<Py, String> {
@@ -1185,6 +1236,10 @@ fn selection_inputs(selected: &selection::Decision) -> Result<Py, String> {
         ("preferred_used", "preferred_used"),
     ] {
         inputs.set(name, native.get(from).cloned().unwrap_or(Py::None));
+    }
+    // The node it was placed on, as it stood (distributed execution, 2026-12-06).
+    if selected.node_facts.is_object() {
+        inputs.set("node", super::evidence::json_to_py(&selected.node_facts));
     }
     Ok(inputs)
 }
@@ -1413,7 +1468,8 @@ mod tests {
         assert_eq!(prepared.run.placement, prepared.placement);
         assert_eq!(prepared.run.cwd, prepared.workspace);
         assert_eq!(prepared.run.mcp_servers.len(), 1);
-        assert_eq!(prepared.run.meta["mars/options"], json!({}));
+        // A request that says nothing about it carries the default exclusions (DEFAULT_EXCLUDE).
+        assert_eq!(prepared.run.meta["mars/options"], json!({"exclude": DEFAULT_EXCLUDE}));
         assert!(prepared.run.meta["mars/mcp"].is_object());
         assert_eq!(
             active_from(&prepared.start).unwrap().persona.as_deref(),
@@ -1545,5 +1601,31 @@ mod tests {
                 "deadline_s {deadline:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod exclusion_tests {
+    use super::*;
+    use mentis_record::pyjson::Py;
+
+    fn said(value: Py) -> Py {
+        Py::Dict(vec![("exclude_config".into(), value)])
+    }
+
+    #[test]
+    fn a_request_that_says_nothing_gets_the_default_and_one_that_names_gets_exactly_that() {
+        assert_eq!(exclusions(None).unwrap(), DEFAULT_EXCLUDE.map(String::from).to_vec());
+        assert_eq!(exclusions(Some(&Py::Dict(vec![]))).unwrap().len(), DEFAULT_EXCLUDE.len());
+        assert!(exclusions(Some(&said(Py::List(vec![])))).unwrap().is_empty());
+        let named = said(Py::List(vec![Py::str("project_instructions"), Py::str("memory"), Py::str("memory")]));
+        assert_eq!(exclusions(Some(&named)).unwrap(), vec!["project_instructions", "memory"]);
+    }
+
+    #[test]
+    fn an_unknown_name_or_a_non_list_is_refused() {
+        assert!(exclusions(Some(&said(Py::str("memory")))).is_err());
+        let wrong = said(Py::List(vec![Py::str("plugins")]));
+        assert!(exclusions(Some(&wrong)).unwrap_err().contains("plugins"));
     }
 }

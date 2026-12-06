@@ -398,7 +398,34 @@ pub struct Running {
     pub address: SocketAddr,
     pub shared: Arc<Shared>,
     listener: TcpListener,
+    /// The node-only listener (`MENTIS_NODE_LISTEN`), when node links are on and it could bind.
+    pub node_address: Option<SocketAddr>,
+    node_listener: Option<TcpListener>,
     drain_limit: Duration,
+}
+
+/// `MENTIS_NODE_LISTEN=<address>:<port>`: a second listener that serves execution nodes only
+/// (`connection::serve_nodes`), at an address a node may link from: a tailnet address (or
+/// loopback), never a LAN one, since a node link travels unencrypted (`mars/node.rs`). It exists
+/// so a server whose owner credential is trusted-local, and so may not be exposed (`owner.rs`),
+/// can still take execution nodes: nothing of the owner's interface or authority is reachable on
+/// it.
+pub const NODE_LISTEN_ENV: &str = "MENTIS_NODE_LISTEN";
+
+/// The node-only listener's address, checked; `None` when not asked for.
+pub fn node_listen_address(value: Option<&str>) -> Result<Option<SocketAddr>, String> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| format!("{NODE_LISTEN_ENV}={text} is not an <address>:<port>"))?;
+    if !crate::mars::node::loopback_or_tailnet(address.ip()) {
+        return Err(format!(
+            "{NODE_LISTEN_ENV}={text}: a node listener binds a tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48) or loopback address only; a node link is not encrypted"
+        ));
+    }
+    Ok(Some(address))
 }
 
 impl Running {
@@ -415,9 +442,30 @@ impl Running {
         let Running {
             shared,
             listener,
+            node_listener,
             drain_limit,
             ..
         } = self;
+        if let Some(node_listener) = node_listener {
+            let nodes = shared.clone();
+            tokio::spawn(async move {
+                let mut stopping = nodes.stop_requested.subscribe();
+                loop {
+                    tokio::select! {
+                        () = turned_on(&mut stopping) => break,
+                        accepted = node_listener.accept() => match accepted {
+                            Ok((client, peer)) => {
+                                tokio::spawn(connection::serve_nodes(client, peer, nodes.clone()));
+                            }
+                            Err(error) => {
+                                say(&format!("node listener: accepting failed: {error}"));
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        },
+                    }
+                }
+            });
+        }
         let log = spawn_latency_log(shared.clone());
         let mirror = shared.mirror.clone();
         let mirroring = tokio::spawn(async move { mirror.run().await });
@@ -763,10 +811,31 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     {
         say(&format!("owner setup: /owner/setup?code={code}"));
     }
+    // The node-only listener: only with node links on. A failure to bind leaves the server
+    // serving as before, and says why (a tailnet address that is not up yet, say).
+    let mut node_listener = None;
+    if shared.mars.links_enabled() {
+        match node_listen_address(std::env::var(NODE_LISTEN_ENV).ok().as_deref()) {
+            Ok(Some(at)) => match TcpListener::bind(at).await {
+                Ok(bound) => {
+                    say(&format!("node listener: on {at}, serving execution nodes only"));
+                    node_listener = Some(bound);
+                }
+                Err(error) => say(&format!(
+                    "node listener: could not listen on {at} ({error}); nodes can link only on this server's own address"
+                )),
+            },
+            Ok(None) => {}
+            Err(why) => say(&format!("node listener: not started: {why}")),
+        }
+    }
+    let node_address = node_listener.as_ref().and_then(|bound| bound.local_addr().ok());
     Ok(Running {
         address,
         shared,
         listener,
+        node_address,
+        node_listener,
         drain_limit: config.drain_limit,
     })
 }
@@ -905,5 +974,21 @@ mod tests {
         assert_eq!(dispatch_setting(Some("rust")), Ok(true));
         assert!(dispatch_setting(Some("python")).is_err());
         assert!(dispatch_setting(Some("native")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod node_listen_tests {
+    use super::node_listen_address;
+
+    #[test]
+    fn the_node_listener_binds_a_tailnet_or_loopback_address_only() {
+        assert_eq!(node_listen_address(None).unwrap(), None);
+        assert_eq!(node_listen_address(Some(" ")).unwrap(), None);
+        assert!(node_listen_address(Some("100.120.152.15:8761")).unwrap().is_some());
+        assert!(node_listen_address(Some("127.0.0.1:8761")).unwrap().is_some());
+        assert!(node_listen_address(Some("192.168.5.16:8761")).unwrap_err().contains("tailnet"));
+        assert!(node_listen_address(Some("0.0.0.0:8761")).is_err());
+        assert!(node_listen_address(Some("100.120.152.15")).is_err());
     }
 }

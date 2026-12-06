@@ -136,6 +136,32 @@ pub struct Decision {
     /// and outcome, capacity, ranking and routing.
     #[serde(skip)]
     pub account: Py,
+    /// The selected node as it stood when it was chosen (`placed_node`): its identity, what it
+    /// declares, and its machine measurement with its standing.
+    #[serde(skip)]
+    pub node_facts: serde_json::Value,
+}
+
+/// The selected node as recorded with the run: what it said of itself (a remote node's hello,
+/// with `machine` marked measured, stale or unknown and its age), or for this server's own node
+/// its machine measured now. Nothing absent is filled in.
+pub fn placed_node(offers: &[NodeOffer], node: &str) -> serde_json::Value {
+    let facts = offers.iter().find(|offer| offer.node == node).and_then(|offer| offer.facts.clone());
+    let mut out = match facts {
+        Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+        _ => serde_json::json!({}),
+    };
+    out["id"] = serde_json::json!(node);
+    if node == super::LOCAL {
+        out["machine"] =
+            super::machine::standing(Some(&super::machine::measure(&[])), Some(epoch()), epoch());
+        if out.get("label").is_none() {
+            out["label"] = serde_json::json!(crate::session_grant::hostname());
+        }
+    } else if out.get("machine").is_none() {
+        out["machine"] = super::machine::standing(None, None, epoch());
+    }
+    out
 }
 
 /// What this process remembers between selections: the last-selected order and the missed
@@ -927,7 +953,9 @@ fn select_with(
     }
     because.extend(chosen.because.iter().cloned());
     let picked = chosen.picked.as_ref();
+    let node_facts = placed_node(offers, &selected.node);
     Ok(Decision {
+        node_facts,
         placement: Placement {
             node: selected.node.clone(),
             runtime: selected.runtime.clone(),

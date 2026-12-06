@@ -609,6 +609,9 @@ impl EndIdentity {
         if let Some(tooling) = tooling {
             evidence.push(("tooling".into(), tooling));
         }
+        if let Some(config) = runtime_config_facts(outcome) {
+            evidence.push(("runtime_config".into(), config));
+        }
         if let Some(bg) = background_of(outcome) {
             evidence.push(("background".into(), bg));
         }
@@ -1092,6 +1095,20 @@ fn workspace_of(outcome: &NativeOutcome) -> Option<Py> {
 /// Mentis's own tooling record for the run (`result.tooling`): absent until its session opened.
 fn tooling_summary(outcome: &NativeOutcome) -> Option<Py> {
     outcome.tooling.as_ref().map(json_to_py)
+}
+
+/// MARS's report of the session's runtime configuration (`_meta["mars/runtime_config"]` on the
+/// session's opening answer): the profile, what was applied, what the runtime could not isolate,
+/// and any per-invocation exclusions asked for. A session that opened with no report says so.
+fn runtime_config_facts(outcome: &NativeOutcome) -> Option<Py> {
+    outcome.opened.as_ref()?;
+    match get_meta(&outcome.opened).and_then(|meta| meta.get("mars/runtime_config")) {
+        Some(report) if report.is_object() => Some(json_to_py(report)),
+        _ => Some(dict([
+            ("reported", Py::Bool(false)),
+            ("why", Py::str("this MARS did not report the session's runtime configuration")),
+        ])),
+    }
 }
 
 fn mcp_summary(outcome: &NativeOutcome) -> Option<Py> {

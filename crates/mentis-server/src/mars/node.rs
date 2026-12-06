@@ -384,9 +384,20 @@ fn hello(config: &NodeConfig) -> String {
         // Whether it takes the server's release binaries for its platform (`node_update.rs`).
         "platform": super::node_jobs::platform(),
         "updates": config.binaries_root.is_some(),
+        // This machine as measured now (`machine.rs`): re-sent every `machine::REFRESH`.
+        "machine": super::machine::measure(&measured_places(config)),
         super::tooling::NODE_DENY_FACT: true,
     }})
     .to_string()
+}
+
+/// Where this node's free disk space is measured: its workspaces and its job root.
+fn measured_places(config: &NodeConfig) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = config.workspaces.iter().map(PathBuf::from).collect();
+    if let Some(jobs) = &config.jobs {
+        places.push(jobs.root.clone());
+    }
+    places
 }
 
 /// One link: `mars stdio` for it, the hello, and bytes both ways until either end goes. Says how it
@@ -441,6 +452,20 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
     // answers to a job it refused.
     let (to_server, mut for_server) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let refusals = to_server.clone();
+    // The hello again, with a fresh measurement, while the link lasts (`machine.rs`): one whole
+    // line through the one writer, so it never splits a MARS message.
+    let rehello = to_server.clone();
+    let hello_config = config.clone();
+    let refreshing = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(super::machine::REFRESH).await;
+            let mut line = hello(&hello_config).into_bytes();
+            line.push(b'\n');
+            if rehello.send(line).is_err() {
+                break;
+            }
+        }
+    });
     // The server's offer of its release binaries (`node_update.rs`), never handed to MARS.
     let (offers, mut offered) = tokio::sync::mpsc::unbounded_channel::<super::node_update::Update>();
     let taking_updates = config.binaries_root.is_some();
@@ -585,6 +610,7 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
             "the node installed its server's release"
         }
     };
+    refreshing.abort();
     match tokio::time::timeout(Duration::from_secs(MARS_ENDS_S), child.wait()).await {
         Ok(status) => say(&format!("node: MARS exited ({status:?})")),
         Err(_) => {
