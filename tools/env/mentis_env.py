@@ -3422,6 +3422,13 @@ def _step_covers(argv: list, packages: dict, files) -> tuple[list[str], str]:
                 whole = True
         if whole:
             if excluded:
+                # cargo also excludes by glob (`al*`) and by spec (`name@ver`); only an exact package
+                # name is known to remove exactly that package, anything else fails closed.
+                odd = [x for x in excluded if x not in packages]
+                if odd:
+                    return [], ("cargo test --exclude " + ", ".join(odd)
+                                + " is not exactly a package name of this tree (cargo also reads globs and "
+                                "name@version specs), so what it leaves out cannot be told")
                 kept = sorted(d for n, d in packages.items() if n not in excluded)
                 return kept, "cargo test --workspace --exclude " + " --exclude ".join(excluded)
             return sorted(packages.values()) + ["Cargo.toml", "Cargo.lock"], "cargo test --workspace"

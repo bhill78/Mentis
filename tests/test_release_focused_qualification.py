@@ -247,6 +247,18 @@ def test_p3_workspace_exclude_does_not_cover_the_excluded(fq, capsys):
     assert code == 2 and "crates/alpha/src/lib.rs" in err, err
 
 
+def test_p7_p9_exclude_glob_or_spec_fails_closed(fq, capsys):
+    # real cargo excludes by glob and by name@version spec (exit 0, the package not run)
+    for i, argv in enumerate([
+            ["cargo", "test", "--workspace", "--exclude", "al*"],
+            ["cargo", "test", "--workspace", "--exclude=alpha@0.1.0"],
+            ["cargo", "test", "--all", "--exclude", "a?pha"],
+            ["cargo", "test", "--workspace", "--exclude", "al[p]ha"],
+            ["cargo", "test", "--workspace", "--exclude", "no-such-pkg"]]):
+        code, err, recs = _probe(fq, capsys, f"exodd{i}", [argv])
+        assert code == 2 and recs == [] and "not exactly a package name" in err, (argv, err)
+
+
 def test_an_exclusion_keeps_the_other_packages_but_not_the_workspace_files(fq, capsys):
     code, err, _ = _probe(fq, capsys, "excl-other", [["cargo", "test", "--workspace", "--exclude", "beta-core"]])
     assert code == 0, err

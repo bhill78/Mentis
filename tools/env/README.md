@@ -297,7 +297,7 @@ requiring it for the role, is not gated and says so on stderr every time.
 on exactly the release's tree, and its steps cover every path changed since the nearest
 first-parent ancestor whose tree has a passing, intact record (the base). `cargo test -p <package>`
 covers that package's directory (by package name), `--workspace` everything including
-`Cargo.toml`/`Cargo.lock` (less each `--exclude`d package, and then not those two files); a
+`Cargo.toml`/`Cargo.lock` (less each `--exclude`d package named exactly, and then not those two files; an `--exclude` that is a glob or `name@version` covers nothing); a
 `cargo test` that runs nothing (`--no-run`, `-- --list`, `-- --ignored`, help) covers nothing. A
 filter (`--lib`, `--test t`, `-- name`) still covers the whole package, and a package's tests do
 not cover its reverse dependencies: a focused job tests what the change touches, as directed. A
