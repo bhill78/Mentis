@@ -58,8 +58,9 @@ fn memory() -> Result<(u64, u64), String> {
 }
 
 /// This machine, measured now: logical CPUs, memory, and free disk space at each of `places`
-/// (the node's workspaces and job root). `measured_at` is this machine's clock.
-pub fn measure(places: &[PathBuf]) -> Value {
+/// (the node's workspaces and job root), each named by its role, never its path (a node's hello
+/// carries no path of its machine). `measured_at` is this machine's clock.
+pub fn measure(places: &[(String, PathBuf)]) -> Value {
     let mut facts = Map::new();
     let mut unavailable = Map::new();
     facts.insert("measured_at".into(), json!(now()));
@@ -81,13 +82,13 @@ pub fn measure(places: &[PathBuf]) -> Value {
         }
     }
     let mut disks = Vec::new();
-    for place in places {
+    for (role, place) in places {
         match crate::source_service::free_space(place) {
             Ok(bytes) => disks.push(json!({
-                "path": place.to_string_lossy(),
+                "place": role,
                 "free_gb": (bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0,
             })),
-            Err(why) => disks.push(json!({"path": place.to_string_lossy(), "unavailable": why})),
+            Err(why) => disks.push(json!({"place": role, "unavailable": why})),
         }
     }
     facts.insert("disk".into(), Value::Array(disks));
@@ -120,7 +121,7 @@ mod tests {
     fn a_measurement_names_what_it_could_not_measure_and_never_says_zero() {
         let here = std::env::temp_dir();
         let gone = here.join("no-such-place-for-machine-facts");
-        let facts = measure(&[here.clone(), gone]);
+        let facts = measure(&[("here".into(), here.clone()), ("gone".into(), gone)]);
         assert!(facts["measured_at"].as_f64().unwrap() > 0.0);
         assert!(facts["cpus"].as_u64().unwrap() >= 1);
         if let Some(total) = facts.get("memory_total_mb") {
@@ -131,6 +132,7 @@ mod tests {
         let disks = facts["disk"].as_array().unwrap();
         assert!(disks[0]["free_gb"].is_number());
         assert!(disks[1]["unavailable"].is_string() && disks[1].get("free_gb").is_none());
+        assert!(!facts.to_string().contains(&*here.to_string_lossy()), "no path in a measurement");
     }
 
     #[test]

@@ -57,6 +57,7 @@ ACCEPTED = {
     "start.detail.selection_inputs.node": "native records the placed node and its measurement",
     "start.detail.selection_inputs.exclude_config": "native records the invocation's requested exclusions",
     "end.detail.runtime_evidence.runtime_config": "native keeps MARS's mars/runtime_config report",
+    "read.recorded_end.runtime_evidence.runtime_config": "native keeps MARS's mars/runtime_config report",
 }
 
 # `timing.steps` NAMES: each dispatcher's own steps, so a slow segment can be attributed. Python

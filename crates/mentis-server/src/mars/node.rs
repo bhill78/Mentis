@@ -392,10 +392,15 @@ fn hello(config: &NodeConfig) -> String {
 }
 
 /// Where this node's free disk space is measured: its workspaces and its job root.
-fn measured_places(config: &NodeConfig) -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = config.workspaces.iter().map(PathBuf::from).collect();
+fn measured_places(config: &NodeConfig) -> Vec<(String, PathBuf)> {
+    let mut places: Vec<(String, PathBuf)> = config
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(n, place)| (format!("workspace {}", n + 1), PathBuf::from(place)))
+        .collect();
     if let Some(jobs) = &config.jobs {
-        places.push(jobs.root.clone());
+        places.push(("job root".into(), jobs.root.clone()));
     }
     places
 }

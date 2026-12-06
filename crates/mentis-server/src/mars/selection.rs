@@ -176,17 +176,8 @@ pub fn placed_node(offers: &[NodeOffer], node: &str) -> serde_json::Value {
             out["jobs"] = serde_json::Value::Object(kept);
         }
         if let Some(machine) = map.get("machine") {
-            let mut machine = machine.clone();
-            // Free space by place, without the place's path.
-            if let Some(disks) = machine.get_mut("disk").and_then(serde_json::Value::as_array_mut) {
-                for (n, disk) in disks.iter_mut().enumerate() {
-                    if let Some(row) = disk.as_object_mut() {
-                        row.remove("path");
-                        row.insert("place".into(), serde_json::json!(n));
-                    }
-                }
-            }
-            out["machine"] = machine;
+            // Free space is named by each place's role; a node sends no path.
+            out["machine"] = machine.clone();
         }
     }
     out["id"] = serde_json::json!(node);
