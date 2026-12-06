@@ -147,6 +147,15 @@ def test_a_path_named_by_a_step_that_runs_no_tests_covers_nothing(fq, capsys):
     assert "tools/x.py" in capsys.readouterr().err
 
 
+def test_a_cargo_build_or_check_of_the_changed_crate_covers_nothing(fq, capsys):
+    c = _integrate(fq, "build-only", {"crates/alpha/src/lib.rs": "pub fn a() { 8; }\n"})
+    fq.job("opr-build", c, steps=_steps(["cargo", "build", "-p", "alpha"], ["cargo", "check", "-p", "alpha"]),
+           requires=())
+    assert fq.release_test(c, "opr-build") == 2
+    err = capsys.readouterr().err
+    assert "crates/alpha/src/lib.rs" in err and "runs no tests" in err, err
+
+
 def test_the_workspace_lock_file_is_covered_only_by_a_workspace_run(fq, capsys):
     c = _integrate(fq, "lock", {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n'})
     fq.job("opr-lock-1", c, steps=_steps(["cargo", "test", "-p", "alpha", "-p", "beta-core"]), requires=())
