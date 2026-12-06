@@ -158,7 +158,7 @@ pub fn placed_node(offers: &[NodeOffer], node: &str) -> serde_json::Value {
         }
         if let Some(jobs) = map.get("jobs").and_then(serde_json::Value::as_object) {
             let mut kept = serde_json::Map::new();
-            for key in ["slots", "cpus", "memory_mb", "platform", "repos"] {
+            for key in ["slots", "cpus", "memoryMb", "diskFloorGb", "platform", "repos"] {
                 if let Some(value) = jobs.get(key) {
                     // A job source is named by its repository name only, never its URL or path.
                     let value = if key == "repos" {
