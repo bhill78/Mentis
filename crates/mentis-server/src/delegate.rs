@@ -1250,9 +1250,10 @@ pub(crate) fn delegate(
     let mut repository = if reviewed.is_empty() {
         repository
     } else {
+        let named_act = rec.act(Some(&reviewed))?;
         let mine = reviewed == parent
-            || rec
-                .act(Some(&reviewed))?
+            || named_act
+                .as_ref()
                 .is_some_and(|a| a.caused_by.as_deref() == Some(parent.as_str()));
         if !mine {
             return Ok(plain_refusal(format!(
@@ -1260,6 +1261,38 @@ pub(crate) fn delegate(
                  to a review",
                 repr(&reviewed)?
             )));
+        }
+        // A review names a Work (demoE E2-4): its request. The `work-delegated` act that handed
+        // one out is read as that Work (the gate reads it so too); any other act of this lineage
+        // is refused in words, never recorded as a review nothing can count.
+        if reviewed != parent {
+            let kind = named_act.as_ref().map(|a| a.act.clone()).unwrap_or_default();
+            if kind != "expectation-recorded" {
+                let handed = match named_act.as_ref() {
+                    Some(a) if a.act == "work-delegated" => a.about.first().cloned(),
+                    _ => None,
+                };
+                let handed = match handed {
+                    Some(h)
+                        if rec
+                            .act(Some(&h))?
+                            .is_some_and(|x| x.act == "expectation-recorded") =>
+                    {
+                        Some(h)
+                    }
+                    _ => None,
+                };
+                let Some(handed) = handed else {
+                    return Ok(plain_refusal(format!(
+                        "{} is a {} act, not a Work: review_of names the request of the work it \
+                         reviews (this work, or the `expectation` delegate returned for work it \
+                         delegated)",
+                        repr(&reviewed)?,
+                        kind
+                    )));
+                };
+                reviewed = handed;
+            }
         }
         let named = repository
             .as_ref()

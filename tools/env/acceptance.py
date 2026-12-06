@@ -327,22 +327,23 @@ def _jl(text) -> list:
     return [x for x in d if isinstance(x, str)] if isinstance(d, list) else []
 
 
-def read_brain_verdicts(s: Settings) -> list:
+def read_brain_verdicts(s: Settings, skipped: "list | None" = None) -> list:
     """The review verdicts the configured Brain holds that the gate counts, each as a verdict
     record (head = the commit as written, maybe short; resolved per repository by
-    `verdicts_for`). [] when no Brain is configured. Unreadable refuses (NotCovered)."""
+    `verdicts_for`). [] when no Brain is configured. Unreadable refuses (NotCovered).
+    `skipped` (given) receives each review verdict naming a commit that is NOT counted, and why."""
     if s.brain is None:
         return []
     con = _brain(s.brain)
     try:
-        return _brain_verdicts(con)
+        return _brain_verdicts(con, skipped)
     except sqlite3.Error as exc:
         raise NotCovered(f"the Brain whose reviews count ({s.brain}) could not be read: {exc}")
     finally:
         con.close()
 
 
-def _brain_verdicts(con: sqlite3.Connection) -> list:
+def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None) -> list:
     act = {}
 
     def one(i):
@@ -384,6 +385,31 @@ def _brain_verdicts(con: sqlite3.Connection) -> list:
                     runtimes.add(runtime)
         return people, runs, runtimes
 
+    def reviewed_work(i):
+        """The Work a review request's `review_of` names: its request (expectation), or the
+        `work-delegated` act that handed it out, read as the Work it delegated (demoE E2-4:
+        `delegate` resolves it the same way). (work, None) or (None, why not)."""
+        if not i:
+            return None, "its review request declares no review_of (the Work it reviews)"
+        w = expectation(i)
+        if w is not None:
+            return w, None
+        r = one(i)
+        if r is None:
+            return None, f"its review request's review_of {i} is not in this Brain"
+        if r[1] == "work-delegated":
+            w = expectation((_jl(r[6]) or [None])[0])
+            if w is not None:
+                return w, None
+            return None, f"its review request's review_of {i} is a work-delegated act that names no Work"
+        return None, (f"its review request's review_of {i} is a {r[1]} act, not a Work's request "
+                      f"(expectation) or the work-delegated act that handed one out")
+
+    def skip(vid, commit, word, actor, why):
+        if skipped is not None:
+            skipped.append({"id": vid, "head": commit, "verdict": word, "reviewer": f"mentis:{actor}",
+                            "why": why})
+
     out = []
     for seq, vid, at, actor, execution, runtime, caused_by, about, detail in con.execute(
             "SELECT seq, id, at, actor, execution, runtime, caused_by, about, detail FROM operational "
@@ -391,16 +417,25 @@ def _brain_verdicts(con: sqlite3.Connection) -> list:
         d = _jd(detail)
         word = BRAIN_WORDS.get(str(d.get("verdict") or "").lower())
         commit = str(d.get("commit") or "").strip().lower()
-        if not word or not (7 <= len(commit) <= 40) or any(c not in "0123456789abcdef" for c in commit):
+        if not (7 <= len(commit) <= 40) or any(c not in "0123456789abcdef" for c in commit):
             continue                     # says nothing about a commit
+        if not word:
+            skip(vid, commit, str(d.get("verdict")), actor,
+                 f"its verdict {d.get('verdict')!r} is not pass, block or incomplete")
+            continue
         request = expectation((_jl(about) or [None])[0]) or expectation(caused_by)
         if request is None or request[0] != caused_by:
+            skip(vid, commit, word, actor, "it was not recorded in a run carrying its review request "
+                 f"(caused_by {caused_by})")
             continue                     # not recorded in a run carrying its review request
         reviewed = str(((_jd(request[7]).get("repository") or {}).get("review_of")) or "")
-        work = expectation(reviewed)
+        work, why = reviewed_work(reviewed)
         if work is None:
+            skip(vid, commit, word, actor, f"{why} (review request {request[0]})")
             continue                     # not a declared review of a Work
         if actor not in _jl(request[6]):
+            skip(vid, commit, word, actor, f"{actor} is not the participant review request {request[0]} "
+                 f"was asked of ({', '.join(_jl(request[6])) or 'nobody'})")
             continue                     # not the participant the review was asked of
         outer = enclosing(request) or work
         people, runs, runtimes = authors(work)
@@ -410,6 +445,9 @@ def _brain_verdicts(con: sqlite3.Connection) -> list:
             runs |= r2
         rt = runtime or d.get("runtime")
         if actor in people or (execution and execution in runs) or (rt and rt in runtimes):
+            which = ("participant " + actor if actor in people else
+                     "run " + str(execution) if execution and execution in runs else "runtime " + str(rt))
+            skip(vid, commit, word, actor, f"the reviewer is the author of Work {work[0]} ({which})")
             continue                     # the author reviewing itself (participant, run or runtime)
         out.append({"time": datetime.datetime.fromtimestamp(float(at)).astimezone().isoformat(timespec="seconds"),
                     "at": float(at), "head": commit, "lane": f"mentis:{outer[0]}",
@@ -443,11 +481,12 @@ def _when(v: dict) -> float:
                          f"against Mentis's own reviews: the record cannot be read")
 
 
-def verdicts_for(s: Settings, repo) -> list:
+def verdicts_for(s: Settings, repo, skipped: "list | None" = None) -> list:
     """Every verdict that may count for `repo`, oldest first: the verdicts file's and (configured)
-    the Brain's whose commit is a commit of `repo`, resolved to its full id. `_n` is the order."""
+    the Brain's whose commit is a commit of `repo`, resolved to its full id. `_n` is the order.
+    `skipped` (given) receives each Mentis review verdict that is not counted, and why (E2-4)."""
     out = read_verdicts(s)
-    brain = read_brain_verdicts(s)
+    brain = read_brain_verdicts(s, skipped)
     if not brain:
         return out
     seen: dict = {}
@@ -470,6 +509,15 @@ def verdicts_for(s: Settings, repo) -> list:
                 held[checkout] = _history(checkout, ["HEAD"])
             bound = full in held[checkout]
         if not bound and (v["verdict"] == "ACCEPT" or len(v["head"]) < 40):
+            if skipped is not None:
+                where = (f"its review request's declared checkout {checkout!r} does not hold it"
+                         if _same_repository(s, checkout, repo, seen) else
+                         f"its review request's declared checkout {checkout!r} is not a checkout of this "
+                         f"repository on this machine" if checkout else
+                         "its review request declares no checkout (repository.path)")
+                skipped.append({"id": v[BRAIN_MARK], "head": full, "verdict": v["verdict"],
+                                "reviewer": v["reviewer"],
+                                "why": f"the commit is not bound to the reviewed Work: {where}"})
             continue
         out.append({**v, "head": full})
     keyed = sorted(((_when(v), i, v) for i, v in enumerate(out)), key=lambda t: (t[0], t[1]))
@@ -513,12 +561,19 @@ def counting(s: Settings, verdicts: list) -> tuple:
     return lane_cur, counted
 
 
-def scoped_counting(s: Settings, verdicts: list) -> tuple:
+def scoped_counting(s: Settings, verdicts: list, skipped: "list | None" = None) -> tuple:
     """(lane_cur, slice_cur, requested, counted):
       - `lane_cur`: `{head: current lane verdict}` (scope is None);
       - `slice_cur`: `{(head, lane, scope): current slice verdict}` (scope is non-empty);
       - `requested`: `{(head, lane, scope): request record}` from `REQUESTED` lines;
-      - `counted`: every lane or slice verdict that counted when recorded, oldest first."""
+      - `counted`: every lane or slice verdict that counted when recorded, oldest first.
+    `skipped` (given) receives each Mentis (Brain) verdict that does not count here, and why."""
+
+    def skip(v, why):
+        if skipped is not None:
+            skipped.append({"id": v.get(BRAIN_MARK), "head": v["head"], "verdict": v["verdict"],
+                            "reviewer": v.get("reviewer"), "why": why})
+
     claimed: dict = {}                   # head -> base lanes the verdicts file names for it
     counted = []
     for v in verdicts:
@@ -549,12 +604,18 @@ def scoped_counting(s: Settings, verdicts: list) -> tuple:
             continue
         lane = str(v.get("lane", ""))
         if MENTIS_REVIEWER not in s.assigned(lane):
+            skip(v, f"the reviewer assignment does not name \"mentis\" for {lane}")
             continue                     # the owner's assignment does not let Mentis review here
         refuses = v["verdict"] == "CHANGES NEEDED"
         if not refuses and any(MENTIS_REVIEWER not in s.assigned(x) for x in claimed.get(head, ())):
+            skip(v, "the verdicts file attributes this head to "
+                 + ", ".join(sorted(x for x in claimed.get(head, ()) if MENTIS_REVIEWER not in s.assigned(x)))
+                 + ", whose reviewers are named and do not include \"mentis\"")
             continue                     # another lane's head, assigned to its named reviewers
         prior = lane_cur.get(head)
         if prior is not None and prior["verdict"] == "CHANGES NEEDED" and str(prior.get("lane", "")) != lane:
+            skip(v, f"{prior.get('reviewer')}'s CHANGES NEEDED ({prior.get('lane')}) is answered only by "
+                 f"its own lane")
             continue                     # a rejection answered only by its own lane (a block of
                                          # another lane does not replace it: its pass would answer it)
         lane_cur[head] = v
@@ -697,11 +758,12 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     tip = _resolve(repo, commit)
     if not tip:
         return [f"{commit} is not a commit in {repo}"]
+    skipped: list = []
     try:
-        verdicts = verdicts_for(s, repo)
+        verdicts = verdicts_for(s, repo, skipped)
     except NotCovered as exc:
         return [str(exc)]
-    lane_cur, slice_cur, requested, counted = scoped_counting(s, verdicts)
+    lane_cur, slice_cur, requested, counted = scoped_counting(s, verdicts, skipped)
     req_all = _required_slices(lane_cur, requested)
     # `baseline` may name one commit per repository (Mentis, MARS): this repository's are those it has
     bases = [x for x in (_resolve(repo, b) for b in s.baseline) if x]
@@ -777,6 +839,21 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
                      if slices_only and c not in lane_cur else "")
             out.append(f"{c[:12]} \"{subject}\" has no current ACCEPT{extra} (on it or a head containing it) "
                        f"and is not a clean merge")
+            out.extend(_skipped_words(c, skipped))
+    return out
+
+
+def _skipped_words(commit: str, skipped: list) -> list:
+    """The Mentis review verdicts of `commit` (full id or a prefix of it) the gate did not count,
+    each with its reason (demoE E2-4: the refusal never said which verdict was skipped or why)."""
+    out, seen = [], set()
+    for k in skipped:
+        head = str(k.get("head") or "")
+        if not head or not commit.startswith(head) or (k.get("id"), k.get("why")) in seen:
+            continue
+        seen.add((k.get("id"), k.get("why")))
+        out.append(f"  Mentis review-verdict {k.get('id')} ({k.get('verdict')} of {head[:12]} by "
+                   f"{k.get('reviewer')}) was not counted: {k.get('why')}")
     return out
 
 
