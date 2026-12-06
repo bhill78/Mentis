@@ -213,3 +213,28 @@ def test_the_governed_preflight_checks_and_builds_nothing(rt, capsys):
     h = rt.lane("not-integrated")
     rt.verdict(h, "ACCEPT")
     assert me.main(["--config", str(rt.config), "release-test", "--commit", h, "--check-only"]) == 2
+
+
+def test_a_named_job_is_imported_even_when_the_tree_was_already_qualified(rt, capsys):
+    c = _integrated(rt)
+    tree = _git(rt.repo, "rev-parse", f"{c}^{{tree}}").stdout.strip()
+    rt.job("opr-gate-1", c)
+    assert rt.release_test(c, "opr-gate-1") == 0
+    capsys.readouterr()
+    rt.job("opr-gate-2", c)
+    assert rt.release_test(c, "opr-gate-2") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["qualified"] is True and "opr-gate-2" in out["qualification"][0]["by"]
+    assert "opr-gate-2" in me.qualification_records(rt.cfg, tree)[-1]["by"]
+    # a failing job named for an already-qualified tree is not silently ignored either
+    rt.job("opr-gate-3", c, result="failed", exits=(101,))
+    assert rt.release_test(c, "opr-gate-3") == 3
+    assert json.loads(capsys.readouterr().out)["qualification"][0]["result"] == "fail"
+
+
+def test_a_refused_import_quotes_the_whole_commit_id(rt, capsys):
+    c = _integrated(rt)
+    rt.job("opr-gate-x", rt.base)
+    assert rt.release_test(c, "opr-gate-x") == 2
+    err = capsys.readouterr().err
+    assert len(rt.base) == 40 and rt.base in err

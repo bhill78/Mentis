@@ -3268,7 +3268,7 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
         r"[0-9a-f]{7,40}", asked) else None
     job_tree = r.stdout.strip() if r is not None and r.returncode == 0 else ""
     if job_tree != tree:
-        raise Refused(f"{op}: the job checked out {asked[:12] or 'nothing'} (tree {job_tree[:12] or 'unknown'}), "
+        raise Refused(f"{op}: the job checked out {asked or 'nothing'} (tree {job_tree[:12] or 'unknown'}), "
                       f"release {rid} is tree {tree[:12]}: a gate is evidence only for the tree it ran on")
     ran = report.get("job") or {}
     steps = [s for s in ran.get("steps") or [] if isinstance(s, dict)]
@@ -3390,10 +3390,9 @@ def cmd_release_test(cfg: Config, a) -> int:
         how = "built"
     lifecycle_log(cfg, rid, "release-test", how, {"commit": commit, "initiated_by": who})
     qualified, records = not qualification_blockers(cfg, rid, "test"), []
-    if not qualified:
-        for op in a.qualification_job or []:
-            records.append(import_qualification_job(cfg, rid, op, env, who))
-        qualified = not qualification_blockers(cfg, rid, "test")
+    for op in a.qualification_job or []:       # every named job is imported, even for a tree qualified before
+        records.append(import_qualification_job(cfg, rid, op, env, who))
+    qualified = not qualification_blockers(cfg, rid, "test")
     answer = {"built": rid, "commit": commit, "how": how, "qualified": qualified,
               "qualification": records or ("an identical tree was qualified before" if qualified else
                                            "not qualified: run the configured qualification gate as a node "
