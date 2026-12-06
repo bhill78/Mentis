@@ -4871,7 +4871,11 @@ ACT_TOOLS = [
                 "review_of": {"type": "string",
                               "description": "for a review: the request "
                                              "(this work, or work you "
-                                             "delegated) it reviews. A review "
+                                             "delegated: the `expectation` "
+                                             "delegate returned; its "
+                                             "`delegation` id is read as the "
+                                             "Work it handed out) it reviews. "
+                                             "A review "
                                              "activity or Reviewer Persona "
                                              "defaults this to the Work being "
                                              "delegated, so its verdict counts "
@@ -8105,13 +8109,30 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # that names none works where the reviewed work was done.
         reviewed = str(args.get("review_of") or "").strip() or None
         if reviewed:
+            named_act = cv._act(reviewed) or {}
             mine = reviewed == parent or (
-                (cv._act(reviewed) or {}).get("caused_by") == parent
+                named_act.get("caused_by") == parent
                 and parent is not None)
             if not mine:
                 raise NotPermitted(
                     f"{reviewed!r} is neither this work nor work it "
                     "delegated, so it is not this run's to hand to a review")
+            # A REVIEW NAMES A WORK (demoE E2-4): its request. The
+            # `work-delegated` act that handed one out is read as that Work
+            # (the gate reads it so too); any other act of this lineage is
+            # refused in words, never recorded as a review nothing can count.
+            if reviewed != parent and named_act.get("act") != "expectation-recorded":
+                delegated_work = ((named_act.get("about") or [None])[0]
+                                  if named_act.get("act") == "work-delegated"
+                                  else None)
+                if not (delegated_work and (cv._act(delegated_work) or {}).get("act")
+                        == "expectation-recorded"):
+                    raise NotPermitted(
+                        f"{reviewed!r} is a {named_act.get('act')} act, not a "
+                        "Work: review_of names the request of the work it "
+                        "reviews (this work, or the `expectation` delegate "
+                        "returned for work it delegated)")
+                reviewed = delegated_work
             # WHERE A REVIEW WORKS (owner, 2026-11-25): a review needs reliable
             # evidence of the exact candidate, not a duplicate of its
             # environment. An unnamed review works where the reviewed work

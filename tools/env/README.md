@@ -292,6 +292,30 @@ never waives a failure; only the owner's words (`--qualification-override "..."`
 `overrides.jsonl` first) stand in. A configuration with no `qualification` section, or one not
 requiring it for the role, is not gated and says so on stderr every time.
 
+**Focused qualification (demoE E2-5, 2026-12-06).** With `qualification.focused` configured,
+`release-test --qualification-job OP` also accepts a node job that is not the full gate: it passed
+on exactly the release's tree, and its steps cover every path changed since the nearest
+first-parent ancestor whose tree has a passing, intact record (the base). `cargo test -p <package>`
+covers that package's directory (by package name), `--workspace` everything including
+`Cargo.toml`/`Cargo.lock` (less each `--exclude`d package named exactly, and then not those two files; an `--exclude` that is a glob or `name@version` covers nothing); a
+`cargo test` that runs nothing (`--no-run`, `-- --list`, `-- --ignored`, help) covers nothing. A
+filter (`--lib`, `--test t`, `-- name`) still covers the whole package, and a package's tests do
+not cover its reverse dependencies: a focused job tests what the change touches, as directed. A
+pytest step covers only the test files it runs: a named `test_*.py`/`*_test.py` file, the test files
+and `conftest.py` beneath a named directory, less `--ignore`/`--deselect`; a named non-test module or
+a Rust crate is not covered, and `--collect-only`, `--pyargs`, `--ignore-glob` and the like cover
+nothing. So a Python source change is not focusable: it needs the full gate. A build, check or any
+other program covers nothing. The record's `basis` names the job, its report, the base
+commit/tree/record and what covers each changed path; a change the job did not cover is refused by
+name. So the integration entry points should keep recording each integrated tree they gate: an
+unrecorded tree cannot be a base.
+
+**Mentis reviews (demoE E2-3/E2-4).** A refusal names every Mentis review verdict of an uncovered
+commit the gate did not count, and why. A review request whose `review_of` names the
+`work-delegated` act is read as the Work it handed out (`delegate` records it that way too). A
+review placed on another node (its checkout not on the gate's machine, or none declared) counts
+when its verdict names the full commit id; a checkout that is on this machine must hold the commit.
+
 ## Reviewer acceptance is mechanical (owner, 2026-12-04)
 
 A commit reaches `test/integration`, `main`, TEST or DAY-TO-DAY only when it is covered by

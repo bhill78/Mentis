@@ -559,7 +559,49 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         *tally.entry(what).or_default() += 1;
     }
     println!("{tally:#?}");
+    // demoE E2-4: a review naming the `work-delegated` act (step 0's delegation) is recorded as a
+    // review of the Work it handed out; one naming another act of the lineage (the run's
+    // `execution-started`) is refused in words. Both doors alike.
+    let first = &python_says[0]["body"];
+    let (delegation, handed) = (
+        first["delegation"].as_str().expect("step 0 delegated").to_owned(),
+        first["expectation"].as_str().unwrap().to_owned(),
+    );
+    let mut reviews = Vec::new();
+    for (k, of) in [delegation.clone(), run["run"].as_str().unwrap().to_owned()]
+        .into_iter()
+        .enumerate()
+    {
+        let n = steps.len() + 100 + k;
+        let ids: Vec<String> = (0..24).map(|j| format!("opr-{n:04}{j:02}e2e4e2")).collect();
+        reviews.push(json!({"grant": handing, "op": "delegate",
+            "args": {"participant": reviewer, "work": "review the piece", "review_of": of,
+                     "op_key": format!("e24-{k}")},
+            "at": T0 + 7000.0 + k as f64, "ids": ids, "catalogue": ok}));
+    }
+    let python_reviews = python_door(&scratch, &a, &reviews);
+    for (i, step) in reviews.iter().enumerate() {
+        let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+        let (rust, _) = rust_answer(&writer, &w, step);
+        drop(writer);
+        task.join();
+        assert!(rust["forwarded"].is_null(), "review step {i} forwarded");
+        assert_eq!(rust, python_reviews[i], "review step {i}: {step}");
+    }
+    assert_eq!(python_reviews[0]["status"], json!(200), "{}", python_reviews[0]);
+    let refused = python_reviews[1]["body"]["error"].as_str().unwrap_or("");
+    assert!(
+        refused.contains("execution-started") && refused.contains("not a Work"),
+        "{}",
+        python_reviews[1]
+    );
     let (pr, rr) = (rows(&scratch, &a), rows(&scratch, &b));
+    let recorded = rr["operational"].join("\n");
+    assert!(
+        recorded.contains(&format!(r#"\"review_of\": \"{handed}\""#))
+            && !recorded.contains(&format!(r#"\"review_of\": \"{delegation}\""#)),
+        "the review is recorded as one of the Work handed out ({handed}), not of {delegation}"
+    );
     assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
     for (t, p) in &pr {
         let r = &rr[t];

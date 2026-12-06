@@ -2901,7 +2901,8 @@ def qualification_records(cfg: "Config", tree: str) -> list[dict]:
     return out
 
 
-def record_qualification(cfg: "Config", rid: str, result: str, by: str, evidence: str) -> dict:
+def record_qualification(cfg: "Config", rid: str, result: str, by: str, evidence: str,
+                         basis: dict | None = None) -> dict:
     """Append a qualification record for release `rid`'s tree. The evidence is the gate's log: it
     must exist and name the full tree id (the integration scripts write it in the log's header),
     and a copy is kept beside the record, so a record cannot point at another tree's run or at
@@ -2922,6 +2923,8 @@ def record_qualification(cfg: "Config", rid: str, result: str, by: str, evidence
     doc = {"at": now(), "release": rid, "commit": cfg.release(rid)["source"]["commit"], "tree": tree,
            "result": result, "by": by, "evidence": str(kept), "evidence_from": str(log),
            "evidence_sha256": hashlib.sha256(body).hexdigest()}
+    if basis is not None:
+        doc["basis"] = basis             # a focused qualification's references (demoE E2-5)
     with open(top / f"{tree}.jsonl", "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(doc, ensure_ascii=False) + "\n")
         f.flush()
@@ -3242,10 +3245,22 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
         con.close()
     want = [(str(s.get("name") or ""), list(s["argv"])) for s in spec["steps"]]
     got = [(str(s.get("name") or ""), s.get("argv")) for s in job.get("steps") or [] if isinstance(s, dict)]
-    if [g[1] for g in got] != [w[1] for w in want] or any(
-            str(s.get("cwd", ".")) != "." for s in job.get("steps") or [] if isinstance(s, dict)):
-        raise Refused(f"{op}: the job's steps are not the configured qualification gate (qualification.job.steps, "
-                      f"word for word, in the checkout): {[w[1] for w in want]}")
+    in_checkout = not any(str(s.get("cwd", ".")) != "." for s in job.get("steps") or [] if isinstance(s, dict))
+    focused = None
+    if [g[1] for g in got] != [w[1] for w in want] or not in_checkout:
+        not_gate = (f"{op}: the job's steps are not the configured qualification gate (qualification.job.steps, "
+                    f"word for word, in the checkout): {[w[1] for w in want]}")
+        fdoc = (getattr(cfg, "qualification_doc", None) or {}).get("focused")
+        if not isinstance(fdoc, dict):
+            raise Refused(not_gate)
+        if not in_checkout:
+            raise Refused(f"{not_gate}; nor a focused qualification: a step runs outside the checkout")
+        try:
+            focused = _focused_basis(cfg, rid, job)
+        except Refused as exc:
+            raise Refused(f"{not_gate}; nor a focused qualification (qualification.focused): {exc}") from exc
+        spec = {**spec, "requires": list(fdoc.get("requires") or [])}
+        want = [(n, a) for n, a in got]
     env_set = job.get("env") or {}
     steering = sorted(k for k in env_set if str(k).upper() not in cj.QUIET_ENV) if isinstance(env_set, dict) else ["env"]
     if steering:
@@ -3279,7 +3294,14 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
              f"(job checkout {asked}) at {now()} on node {ran.get('node')} via node job {op}",
              f"report {act_id} (reported_by {report.get('reported_by')}), result {result}, "
              f"duration {ran.get('durationMs')} ms, node log {(ran.get('placed') or {}).get('log')}",
-             "tests: " + " && ".join(" ".join(a) for _n, a in want)]
+             "tests: " + " && ".join(" ".join(map(str, a)) for _n, a in want)]
+    if focused is not None:
+        b = focused["base"]
+        lines += [f"FOCUSED qualification (qualification.focused, demoE E2-5): this job on tree {tree} plus the "
+                  f"per-tree record of base tree {b['tree']} (commit {b['commit']}, {b['result']} {b['at']}, "
+                  f"evidence {b['evidence']})",
+                  "changed since the base, each covered by the job:"]
+        lines += [f"  {p}  <- {focused['covered_by'][p]}" for p in focused["changed"]]
     for s in steps:
         lines.append(f"step {s.get('name')!r} ({s.get('program')}): exit {s.get('exitCode')}, "
                      f"{s.get('durationMs')} ms")
@@ -3293,7 +3315,203 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
     log = top / f"{tree}-{op}.log"
     log.write_text("\n".join(lines) + "\n", "utf-8")
     by = f"node job {op} on {ran.get('node')}" + (f", started by {initiator_words(who)}" if who else "")
-    return record_qualification(cfg, rid, "pass" if passed else "fail", by, str(log))
+    basis = None if focused is None else {"form": "focused", "job": op, "report": act_id, **focused}
+    return record_qualification(cfg, rid, "pass" if passed else "fail", by, str(log), basis=basis)
+
+
+# -- FOCUSED QUALIFICATION (demoE E2-5, 2026-12-06) -----------------------------------------------
+# With `qualification.focused` configured, a node job that is NOT the full gate still qualifies a
+# tree when it passed on exactly that tree and its steps cover every path changed since the nearest
+# first-parent ancestor whose tree has a passing, intact qualification record (the base). What a step
+# covers is read from its words, never assumed: `cargo test` covers the directory of each package it
+# names (-p/--package, found by the package's name in the tree's Cargo.toml files), and with
+# --workspace/--all every package plus the workspace's own Cargo.toml/Cargo.lock (less each
+# --exclude'd package, and then not Cargo.toml/Cargo.lock); `--no-run`, `-- --list` and the like run
+# no test and cover nothing. A pytest step covers only the test files it runs: a named test file
+# (test_*.py, *_test.py) and the test files and conftest.py beneath a named directory, less
+# --ignore/--deselect; a named non-test module or a Rust crate is never covered by pytest (a Python
+# source change is not focusable: it needs the full gate). Nothing else covers anything (a build or
+# a `cat` runs no tests). Recorded with both references (the job and the base's record); a change the job did
+# not cover is refused, naming it. `requires` of the focused form is `qualification.focused.requires`.
+
+FOCUSED_BASE_DEPTH = 200
+
+
+def tree_qualified(cfg: "Config", tree: str) -> dict | None:
+    """The latest qualification record of `tree` when it is a pass whose kept log is intact."""
+    recs = qualification_records(cfg, tree)
+    if not recs or recs[-1].get("result") != "pass":
+        return None
+    kept = pathlib.Path(str(recs[-1].get("evidence") or ""))
+    if not kept.is_file() or sha_file(kept) != recs[-1].get("evidence_sha256"):
+        return None
+    return recs[-1]
+
+
+def _packages(repo: str, commit: str) -> dict:
+    """{package name: its directory + "/"} from every Cargo.toml in `commit`'s tree."""
+    import tomllib
+    out = {}
+    listed = _gitr(repo, "ls-tree", "-r", "--name-only", commit).stdout.splitlines()
+    for path in listed:
+        if path != "Cargo.toml" and not path.endswith("/Cargo.toml"):
+            continue
+        body = _gitr(repo, "show", f"{commit}:{path}").stdout
+        try:
+            name = (tomllib.loads(body).get("package") or {}).get("name")
+        except tomllib.TOMLDecodeError:
+            continue
+        if isinstance(name, str) and name and path != "Cargo.toml":
+            out[name] = path[: -len("Cargo.toml")]
+    return out
+
+
+# Words that make a `cargo test` run no test: compile only, list, help (cargo's own flags) and the
+# test binary's list/ignored-only/help flags after `--`. A filter (`-- name`, `--lib`, `--test t`)
+# still runs the package's selected tests and counts (owner: "the targets/tests the change touches").
+CARGO_RUNS_NOTHING = {"--no-run", "--help", "-h", "--version", "-V"}
+CARGO_HARNESS_RUNS_NOTHING = {"--list", "--ignored", "--help", "-h"}
+# pytest options that run no test, read option values, or select tests by something the words cannot
+# be checked against (an import name, a glob): such a step covers nothing.
+PYTEST_RUNS_NOTHING = {"--collect-only", "--co", "--setup-plan", "--setup-only", "--fixtures", "--fixtures-per-test",
+                       "--markers", "--help", "-h", "--version", "-V", "--pyargs", "--ignore-glob", "--trace-config"}
+PYTEST_TAKES_VALUE = {"-k", "-m", "-p", "-c", "-o", "-n", "-W", "--rootdir", "--confcutdir", "--basetemp",
+                      "--junitxml", "--junit-xml", "--maxfail", "--dist", "--tb", "--durations", "--log-level",
+                      "--override-ini", "--ignore", "--deselect", "--import-mode", "--capture", "-r", "--timeout",
+                      "--maxprocesses", "--numprocesses", "--cov", "--cov-report", "--log-file", "--color"}
+
+
+def _pytest_test_file(path: str, under_dir: bool) -> bool:
+    """A file pytest collects tests from by its default patterns; a conftest.py counts only inside
+    a directory the step runs (pytest loads it for that directory's tests)."""
+    name = path.rsplit("/", 1)[-1]
+    if name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")):
+        return True
+    return under_dir and name == "conftest.py"
+
+
+def _step_covers(argv: list, packages: dict, files) -> tuple[list[str], str]:
+    """(paths a job step covers: a directory ends in "/"; what it is, in words). `files` is the set
+    of file paths of the tree the job ran on."""
+    words = [str(a) for a in argv]
+    prog = pathlib.PurePath(words[0]).name.lower() if words else ""
+    if prog in ("cargo", "cargo.exe"):
+        rest = [w for w in words[1:] if not w.startswith("+")]
+        sub = next((w for w in rest if not w.startswith("-")), "")
+        if sub != "test":
+            return [], f"cargo {sub or '(nothing)'} runs no tests"
+        harness = rest[rest.index("--") + 1:] if "--" in rest else []
+        rest = rest[: rest.index("--")] if "--" in rest else rest
+        stops = sorted({w.split("=", 1)[0] for w in rest} & CARGO_RUNS_NOTHING
+                       | {w for w in harness} & CARGO_HARNESS_RUNS_NOTHING)
+        if stops:
+            return [], f"cargo test with {' '.join(stops)} runs no tests"
+        named, excluded, whole = [], [], False
+        for i, w in enumerate(rest):
+            if w in ("-p", "--package") and i + 1 < len(rest):
+                named.append(rest[i + 1])
+            elif w.startswith("--package="):
+                named.append(w.split("=", 1)[1])
+            elif w.startswith("-p") and len(w) > 2:
+                named.append(w[2:])
+            elif w == "--exclude" and i + 1 < len(rest):
+                excluded.append(rest[i + 1])
+            elif w.startswith("--exclude="):
+                excluded.append(w.split("=", 1)[1])
+            elif w in ("--workspace", "--all"):
+                whole = True
+        if whole:
+            if excluded:
+                # cargo also excludes by glob (`al*`) and by spec (`name@ver`); only an exact package
+                # name is known to remove exactly that package, anything else fails closed.
+                odd = [x for x in excluded if x not in packages]
+                if odd:
+                    return [], ("cargo test --exclude " + ", ".join(odd)
+                                + " is not exactly a package name of this tree (cargo also reads globs and "
+                                "name@version specs), so what it leaves out cannot be told")
+                kept = sorted(d for n, d in packages.items() if n not in excluded)
+                return kept, "cargo test --workspace --exclude " + " --exclude ".join(excluded)
+            return sorted(packages.values()) + ["Cargo.toml", "Cargo.lock"], "cargo test --workspace"
+        unknown = [n for n in named if n not in packages]
+        if unknown:
+            return [], f"cargo test names packages not in this tree: {', '.join(unknown)}"
+        if not named:
+            return [], "cargo test names no package (-p) and is not --workspace"
+        return [packages[n] for n in named], "cargo test -p " + " -p ".join(named)
+    is_pytest = prog in ("pytest", "pytest.exe", "py.test") or (
+        prog.startswith(("python", "py")) and "-m" in words and words[words.index("-m") + 1:][:1] == ["pytest"])
+    if not is_pytest:
+        return [], f"{words[0] if words else '(empty)'} is not a test run the focused form reads"
+    args = words[words.index("-m") + 2:] if prog not in ("pytest", "pytest.exe", "py.test") else words[1:]
+    stops = sorted({w.split("=", 1)[0] for w in args} & PYTEST_RUNS_NOTHING)
+    if stops:
+        return [], f"pytest with {' '.join(stops)} runs no test the words can be checked against"
+    named, left_out, skip = [], [], False
+    for i, w in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if w.startswith("-"):
+            opt = w.split("=", 1)[0]
+            value = w.split("=", 1)[1] if "=" in w else (args[i + 1] if i + 1 < len(args) else "")
+            skip = "=" not in w and opt in PYTEST_TAKES_VALUE
+            if opt in ("--ignore", "--deselect"):
+                left_out.append(value.split("::", 1)[0].replace("\\", "/").strip("/"))
+            continue
+        named.append(w.split("::", 1)[0].replace("\\", "/").strip("/"))
+    paths = set()
+    for p in filter(None, named):
+        if p in files:
+            if _pytest_test_file(p, under_dir=False):
+                paths.add(p)
+        else:
+            paths.update(f for f in files if f.startswith(p + "/") and _pytest_test_file(f, under_dir=True))
+    paths = sorted(f for f in paths if not any(f == o or f.startswith(o + "/") for o in left_out if o))
+    return paths, "pytest " + " ".join(paths) if paths else "pytest names no test file of this tree"
+
+
+def _focused_basis(cfg: "Config", rid: str, job: dict) -> dict:
+    """The focused form's basis for release `rid` from `job`'s steps, or Refused saying why not."""
+    repo = str(cfg.repo)
+    commit = cfg.release(rid)["source"]["commit"]
+    base = None
+    listed = _gitr(repo, "rev-list", "--first-parent", f"--max-count={FOCUSED_BASE_DEPTH}", f"{commit}^")
+    for anc in listed.stdout.split() if listed.returncode == 0 else []:
+        t = _gitr(repo, "rev-parse", f"{anc}^{{tree}}").stdout.strip()
+        rec = tree_qualified(cfg, t) if re.fullmatch(r"[0-9a-f]{40}", t) else None
+        if rec is not None:
+            base = {"commit": anc, "tree": t, "release": rec.get("release"), "result": rec.get("result"),
+                    "at": rec.get("at"), "by": rec.get("by"), "evidence": rec.get("evidence"),
+                    "evidence_sha256": rec.get("evidence_sha256")}
+            break
+    if base is None:
+        raise Refused(f"no ancestor of {commit} within {FOCUSED_BASE_DEPTH} first-parent commits has a passing, "
+                      f"intact qualification record to build on")
+    diff = _gitr(repo, "diff", "--no-renames", "--name-only", base["commit"], commit)
+    if diff.returncode != 0:
+        raise Refused(f"the change from {base['commit']} to {commit} could not be listed")
+    changed = sorted(p for p in diff.stdout.splitlines() if p.strip())
+    packages = _packages(repo, commit)
+    files = set(_gitr(repo, "ls-tree", "-r", "--name-only", commit).stdout.splitlines())
+
+    covers, said = [], []
+    for s in job.get("steps") or []:
+        if not isinstance(s, dict) or not isinstance(s.get("argv"), list):
+            continue
+        paths, words = _step_covers(s["argv"], packages, files)
+        said.append(f"{s.get('name') or '?'}: {words}")
+        covers += [(p, words) for p in paths]
+    covered_by, uncovered = {}, []
+    for p in changed:
+        hit = next((w for c, w in covers if (p.startswith(c) if c.endswith("/") else p == c)), None)
+        if hit is None:
+            uncovered.append(p)
+        else:
+            covered_by[p] = hit
+    if uncovered:
+        raise Refused(f"changed since base {base['commit'][:12]} (tree {base['tree'][:12]}) and not covered by the "
+                      f"job's steps: {', '.join(uncovered)} (the steps cover: {'; '.join(said) or 'nothing'})")
+    return {"base": base, "changed": changed, "covered_by": covered_by, "steps": said}
 
 
 def _mars_integration_head(cfg: Config, env: dict, s) -> str | None:
@@ -3396,7 +3614,9 @@ def cmd_release_test(cfg: Config, a) -> int:
     answer = {"built": rid, "commit": commit, "how": how, "qualified": qualified,
               "qualification": records or ("an identical tree was qualified before" if qualified else
                                            "not qualified: run the configured qualification gate as a node "
-                                           "job on this commit (qualification.job) and name its operation "
+                                           "job on this commit (qualification.job), or (qualification.focused "
+                                           "configured) a node job on this commit whose tests cover what "
+                                           "changed since the last qualified ancestor, and name its operation "
                                            "with --qualification-job"),
               "initiated_by": who}
     print(json.dumps(answer, indent=1))
