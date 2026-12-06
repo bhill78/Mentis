@@ -2064,6 +2064,7 @@ fn chose(
     asked: &Asked,
     choice: &Choice,
     turn: &str,
+    words: &str,
 ) -> R<Option<String>> {
     let (what, because, detail) = if let Some(reason) = &choice.withdraws {
         (
@@ -2077,6 +2078,9 @@ fn chose(
             if let Some(value) = choice.chose.get(key) {
                 detail.set(key, value.clone());
             }
+        }
+        if !words.trim().is_empty() {
+            detail.set("words", Py::str(words));
         }
         (
             "decision-answered",
@@ -2716,7 +2720,7 @@ fn decide_post(
         },
     )?;
     let chosen = match &choice {
-        Some(choice) => Some(chose(rec, world, asked, choice, &turn)?),
+        Some(choice) => Some(chose(rec, world, asked, choice, &turn, &words)?),
         None => None,
     };
     let mut owed = Vec::new();

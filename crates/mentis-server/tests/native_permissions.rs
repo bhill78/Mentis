@@ -12,7 +12,7 @@ use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
     Consent, LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion,
     OwnerQuestionState, RunIdentity, consent_changed, describe_request, open_owner_question,
-    retire_owner_question, retire_unconsumable, wait_for_owner_answer,
+    owner_question_state, retire_owner_question, retire_unconsumable, wait_for_owner_answer,
 };
 use serde_json::{Value, json};
 
@@ -2158,13 +2158,15 @@ fn owner_question_commits_one_complete_needs_you_form_for_the_exact_run() {
     assert_eq!(
         waiting.join().unwrap().unwrap(),
         OwnerQuestionState::Answered {
-            label: "Allow once".into()
+            label: "Allow once".into(),
+            words: None
         }
     );
     assert_eq!(
         retire_owner_question(&writer, &opened, &run, run.at + 3.0, "timed-out").unwrap(),
         OwnerQuestionState::Answered {
-            label: "Allow once".into()
+            label: "Allow once".into(),
+            words: None
         },
         "the owner's committed answer wins the retirement race"
     );
@@ -2197,6 +2199,115 @@ fn owner_question_commits_one_complete_needs_you_form_for_the_exact_run() {
         retire_owner_question(&writer, &abandoned, &run, run.at + 6.0, "timed-out").unwrap(),
         lapsed,
         "retirement is append-once"
+    );
+
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn owner_question_state_carries_the_owners_words_when_a_refusal_has_any() {
+    let root = brain();
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    writer
+        .append_act(ActRecord {
+            id: "opr-request".into(),
+            at: run.at - 1.0,
+            actor: "ent-owner".into(),
+            act: "expectation-recorded".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some(run.turn.clone()),
+            detail: Some(mentis_record::pyjson::dict([(
+                "expects",
+                Py::str("result"),
+            )])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: run.run.clone(),
+            at: run.at,
+            actor: run.actor.clone(),
+            act: "execution-started".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some(run.turn.clone()),
+            execution: Some(run.execution.clone()),
+            runtime: Some(run.runtime.clone()),
+            caused_by: Some("opr-request".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let question = OwnerQuestion {
+        alias: "the agent".into(),
+        question: "The agent asks to clone the repository?".into(),
+        options: vec![
+            OwnerOption {
+                label: "Allow once".into(),
+                consequence: "This request proceeds once.".into(),
+            },
+            OwnerOption {
+                label: "Deny".into(),
+                consequence: "This request is refused.".into(),
+            },
+        ],
+        offers: vec!["once".into(), "deny".into()],
+    };
+    let with_words = open_owner_question(&writer, &root, run.at + 1.0, &run, &operation(), &question)
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-owner-answer-words".into(),
+            at: run.at + 2.0,
+            actor: "ent-owner".into(),
+            act: "decision-answered".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some("ent-owner-reply-words".into()),
+            caused_by: Some(with_words.expectation.clone()),
+            detail: Some(mentis_record::pyjson::dict([
+                ("reply", Py::str("ent-owner-reply-words")),
+                ("option", Py::int(1)),
+                ("label", Py::str("Deny")),
+                ("words", Py::str("because it touches prod")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(
+        owner_question_state(&writer, &with_words).unwrap(),
+        OwnerQuestionState::Answered {
+            label: "Deny".into(),
+            words: Some("because it touches prod".into()),
+        }
+    );
+
+    let without_words = open_owner_question(&writer, &root, run.at + 3.0, &run, &operation(), &question)
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-owner-answer-no-words".into(),
+            at: run.at + 4.0,
+            actor: "ent-owner".into(),
+            act: "decision-answered".into(),
+            conversation: Some(run.conversation.clone()),
+            turn: Some("ent-owner-reply-no-words".into()),
+            caused_by: Some(without_words.expectation.clone()),
+            detail: Some(mentis_record::pyjson::dict([
+                ("reply", Py::str("ent-owner-reply-no-words")),
+                ("option", Py::int(1)),
+                ("label", Py::str("Deny")),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(
+        owner_question_state(&writer, &without_words).unwrap(),
+        OwnerQuestionState::Answered {
+            label: "Deny".into(),
+            words: None,
+        }
     );
 
     drop(writer);

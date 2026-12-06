@@ -776,7 +776,7 @@ impl Runner {
                 return; // the owner stopped its request: already retired and reported
             }
             match state {
-                Ok(OwnerQuestionState::Answered { label })
+                Ok(OwnerQuestionState::Answered { label, .. })
                     if label.eq_ignore_ascii_case(crate::jobs::ALLOW) =>
                 {
                     say(&format!("job {operation}: the owner allowed it; queued"));
@@ -785,9 +785,9 @@ impl Runner {
                         .enqueue_for(&operation, expectation.as_deref(), job, None);
                     runner.pump();
                 }
-                Ok(OwnerQuestionState::Answered { .. }) => runner.report(
+                Ok(OwnerQuestionState::Answered { words, .. }) => runner.report(
                     operation,
-                    refused_end("the owner refused the steps it asked permission for"),
+                    refused_end(&owner_refusal_summary(words.as_deref())),
                 ),
                 Ok(OwnerQuestionState::Open) | Ok(OwnerQuestionState::Lapsed { .. }) => runner
                     .report(
@@ -1152,6 +1152,15 @@ pub(super) fn recover(shared: &Shared, writer: mentis_record::write::Writer) {
             runner.report(operation, end);
         }
     });
+}
+
+/// How a refusal is told to the resumed run: the owner's own words when they left any, otherwise
+/// the plain fact of the refusal.
+fn owner_refusal_summary(words: Option<&str>) -> String {
+    match words.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(words) => format!("the owner refused the steps it asked permission for: {words}"),
+        None => "the owner refused the steps it asked permission for".into(),
+    }
 }
 
 #[cfg(test)]

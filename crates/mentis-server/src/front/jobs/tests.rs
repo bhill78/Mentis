@@ -564,3 +564,19 @@ fn a_job_needing_a_node_that_went_is_reported_saying_so() {
     assert_eq!(decided.start[0].0, "free");
     assert_eq!(decided.start[0].1, "node-devbox");
 }
+
+#[test]
+fn owner_refusal_summary_carries_the_owners_words_when_there_are_any() {
+    assert_eq!(
+        owner_refusal_summary(None),
+        "the owner refused the steps it asked permission for"
+    );
+    assert_eq!(
+        owner_refusal_summary(Some("")),
+        "the owner refused the steps it asked permission for"
+    );
+    assert_eq!(
+        owner_refusal_summary(Some("because it touches prod")),
+        "the owner refused the steps it asked permission for: because it touches prod"
+    );
+}

@@ -182,6 +182,7 @@ pub enum OwnerQuestionState {
     Open,
     Answered {
         label: String,
+        words: Option<String>,
     },
     Withdrawn,
     Lapsed {
@@ -681,8 +682,14 @@ fn owner_question_state_in(
                     .and_then(|detail| detail.get("label"))
                     .and_then(Py::as_str)
                 {
+                    let words = detail
+                        .as_ref()
+                        .and_then(|detail| detail.get("words"))
+                        .and_then(Py::as_str)
+                        .map(|w| w.to_owned());
                     state = OwnerQuestionState::Answered {
                         label: label.to_owned(),
+                        words,
                     };
                 } else {
                     state = OwnerQuestionState::Closed;
@@ -989,12 +996,12 @@ impl LivePolicy {
             }
         };
         match state {
-            Ok(OwnerQuestionState::Answered { label })
+            Ok(OwnerQuestionState::Answered { label, .. })
                 if label.eq_ignore_ascii_case("Allow once") =>
             {
                 self.recorded(request, operation, "allowed", "owner", Some(&opened.form))
             }
-            Ok(OwnerQuestionState::Answered { label })
+            Ok(OwnerQuestionState::Answered { label, .. })
                 if research && label.eq_ignore_ascii_case("Allow web research for this task") =>
             {
                 match self.persist_choice(&opened.form, "research", operation, consent) {
@@ -1010,7 +1017,7 @@ impl LivePolicy {
                     ),
                 }
             }
-            Ok(OwnerQuestionState::Answered { label })
+            Ok(OwnerQuestionState::Answered { label, .. })
                 if offers.iter().any(|offer| offer == "tool")
                     && label.eq_ignore_ascii_case(&format!(
                         "Allow {} for this run",
@@ -1030,7 +1037,7 @@ impl LivePolicy {
                     ),
                 }
             }
-            Ok(OwnerQuestionState::Answered { label })
+            Ok(OwnerQuestionState::Answered { label, .. })
                 if offers.iter().any(|offer| offer == "task")
                     && label.eq_ignore_ascii_case("Allow within this task") =>
             {
