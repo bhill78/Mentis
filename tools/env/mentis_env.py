@@ -694,14 +694,16 @@ def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None) ->
         return why
     acc_mod = _acceptance_module()
     commit = str(cfg.release(rid)["source"]["commit"])
-    # the words name this release (its id carries the commit) or its commit, and every rejected
-    # commit they waive
-    unmet = acc_mod.override_unmet(override, commit, why)
+    # the words name this release (its id carries the commit) or its commit, every rejected
+    # commit, and every refused commit not on the release commit's own line (acceptance.py)
+    own = acc_mod._revs(str(cfg.repo), {}, "--first-parent", commit)
+    unmet = acc_mod.override_unmet(override, commit, why, own)
     if unmet:
         return [f"acceptance override not applied: {u}" for u in unmet] + why
     try:
         acc_mod.record_override(acc_mod.Settings(cfg.acceptance_doc, str(cfg.path)), what,
-                                commit, override, " | ".join(why))
+                                commit, override, " | ".join(why),
+                                [c for c, _ in acc_mod.refused_commits(why)])
     except acc_mod.NotCovered as exc:
         return [f"acceptance: {exc}"]
     lifecycle_log(cfg, rid, what, "ACCEPTANCE OVERRIDDEN on the owner's recorded words",

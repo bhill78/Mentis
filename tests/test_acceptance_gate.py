@@ -222,7 +222,7 @@ def test_unprotected_refs_are_not_gated(world):
 def test_owner_override_is_recorded_before_it_is_used(world):
     h = world.lane("lane1")
     m = world.merge(h)
-    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {m[:7]}, I accept the risk"})
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {m[:7]} with lane1 {h[:7]}, I accept the risk"})
     assert r.returncode == 0, r.stderr
     rows = [json.loads(x) for x in world.s.overrides.read_text().splitlines()]
     assert rows and rows[-1]["owner_words"].startswith("owner: ship ") and h[:12] in rows[-1]["would_have_refused"]

@@ -50,13 +50,17 @@ covers a head):
 Unknown or unreadable means refused.
 
 WHAT AN ACCEPT COVERS (maintenance 2026-12-06: acceptance is bound to the changes reviewed, so
-unrelated, unaccepted or rejected work cannot inherit it through integration). A Mentis review
-pass covers its head's FIRST-PARENT line: work its candidate merged in through a second parent
-needs its own acceptance. A verdicts-file ACCEPT recorded with `--base B` covers `B..head` only
-(and answers a rejection only inside that range); `record` refuses an ACCEPT of a merge commit
-unless it says what the review covered: `--base <the commit it was reviewed against>`, or
-`--whole-history` when the review covered everything below it not already accepted. Older lines
-(no base) keep covering their head's history.
+unrelated, unaccepted or rejected work cannot inherit it through integration). A verdicts-file
+ACCEPT recorded with `--base B` covers `B..head` only (and answers a rejection only inside that
+range); `record` refuses an ACCEPT of a merge commit unless it says what the review covered:
+`--base <the commit below everything it covered>`, or `--whole-history` when the review covered
+everything below it not already accepted. Other ACCEPTs, a Mentis review pass included, cover
+their head's history (a Work reviewed once as a whole, its delegated parts merged in). A commit
+an owner's override WAIVED is the exception: the override record lists every commit it let
+through (`waived`), and such a commit is covered only by evidence that states it: a verdict on
+it, a `--base` range or `--whole-history` that holds it, or a Mentis pass whose head's
+first-parent line holds it (the reviewed Work's own commits). A later review of a head that
+merely contains it, such as a Work that merged the integration line it sits on, never does.
 
 WHERE IT IS ENFORCED. The pre-push hook (installed into the repository's common hooks folder,
 so every worktree of that repository has it) refuses a push to a protected ref unless the
@@ -66,11 +70,13 @@ whose commit is not covered. The integration scripts check before they merge and
 they push. The only exception is the owner's override: `MENTIS_ACCEPTANCE_OVERRIDE="<the
 owner's words>"` for a push, `--acceptance-override "<the owner's words>"` for the release
 tool, each appended to the overrides record before anything happens; when it cannot be
-recorded, nothing happens. The words must name the commit they override (or the release, whose
-id carries it) and every REJECTED commit (current CHANGES NEEDED, unanswered requested slice) they
-waive, by an id of at least 7 characters; otherwise the override is neither recorded nor
-applied (maintenance 2026-12-06: an override for one candidate also waived a commit reported as
-rejected that the words never named). `git push --no-verify` skips any client hook: the release
+recorded, nothing happens. The words must name, by an id of at least 7 characters, the commit
+they override (or the release, whose id carries it), every REJECTED commit (current CHANGES
+NEEDED, unanswered requested slice) they waive, and every other refused commit that is not on
+the candidate's own first-parent line (work merged in from elsewhere, another repository's
+component); otherwise the override is neither recorded nor applied (maintenance 2026-12-06: an
+override for one candidate also waived a commit reported as rejected that the words never
+named). The record lists every commit it waived (`waived`; see WHAT AN ACCEPT COVERS). `git push --no-verify` skips any client hook: the release
 tool's own check still refuses to deploy what the hook would have refused. A hook records the
 installed gate and environments file it was copied from (`installed_from`); when that gate's
 code or resolved settings have changed since, or a hook does not say (installed before
@@ -132,12 +138,14 @@ recorded there could not be seen. The verdicts file keeps working beside it (tra
 SEVERAL BRAINS (maintenance 2026-12-06): `"mentis_reviews": {"environments": ["test",
 "day-to-day"]}` reads each named environment's Brain, read-only, so Work coordinated in
 DAY-TO-DAY deploys to TEST on the review recorded where it was coordinated, with no second review
-or Work record. Nothing is copied between Brains: each verdict is judged only against the
-records of the Brain that holds it (its request, Work, reviewer and author), and is named with
-that Brain in the evidence. A named environment without a Brain refuses. THE AUTHOR'S RUNTIME: a
+or Work record. Nothing is copied between Brains: each verdict's request, Work, reviewer and
+author are looked up only in the Brain that holds it, and the evidence names that Brain. The lane
+is the Work's id, so a Brain and its copy (TEST's began as one) share a Work's lane, and an act
+both hold counts once. A named environment without a Brain refuses. THE AUTHOR'S RUNTIME: a
 verdict on a runtime the reviewed Work ran on counts only when the dispatcher's own
 execution-started act for that review run records it was asked to avoid that runtime, selected it
-anyway with the caller naming none, and disclosed that nothing else could take the review (the
+anyway with the caller naming neither a runtime nor a model, and disclosed that the review is
+not independent by runtime because nothing else could take it (the
 Workflow's exception: review runs on another runtime when a capable one exists). The participant
 and run rules are unchanged.
 
@@ -385,12 +393,16 @@ def read_brain_verdicts(s: Settings, skipped: "list | None" = None) -> list:
     record (head = the commit as written, maybe short; resolved per repository by
     `verdicts_for`). [] when no Brain is configured. Unreadable refuses (NotCovered).
     `skipped` (given) receives each review verdict naming a commit that is NOT counted, and why."""
-    out = []
+    out, seen = [], set()
     for env, path in s.brains:
         con = _brain(path)
         try:
             for v in _brain_verdicts(con, skipped, env):
-                out.append(v)
+                # TEST's Brain began as a copy of DAY-TO-DAY's: an act both hold is one verdict
+                # (the lane is the Work's id, shared by a Brain and its copy)
+                if v[BRAIN_MARK] not in seen:
+                    seen.add(v[BRAIN_MARK])
+                    out.append(v)
         except sqlite3.Error as exc:
             raise NotCovered(f"the Brain whose reviews count ({path}) could not be read: {exc}")
         finally:
@@ -471,9 +483,14 @@ def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None, env:
                                      "AND caused_by = ? AND execution = ?", (request_id, execution)):
             dd = _jd(detail)
             si = dd.get("selection_inputs") if isinstance(dd.get("selection_inputs"), dict) else {}
+            # the caller named neither the runtime nor a model (a model only one runtime offers
+            # narrows the choice before the dispatcher avoids anything), and the dispatcher said
+            # this review is not independent by runtime (not some other disclosure)
+            said = [str(x) for x in (si.get("disclosed") or []) if isinstance(x, str)]
             if (si.get("avoid") == rt and dd.get("selected_runtime") == rt
                     and dd.get("runtime_chosen_by_caller") is False and not dd.get("requested_runtime")
-                    and si.get("disclosed")):
+                    and dd.get("model_chosen_by_caller") is False and not dd.get("requested_model")
+                    and any(f"runs on {rt}," in x and "not independent by runtime" in x for x in said)):
                 return i
         return None
 
@@ -858,31 +875,57 @@ def _named(words: str, commit: str) -> bool:
                for tok in re.findall(r"[0-9a-f]{7,40}", low))
 
 
-def override_unmet(words: str, commit: str, why: list) -> list:
-    """Why the owner's words cannot override refusal `why` for `commit` (maintenance 2026-12-06:
-    an override of the SVG candidate also waived a commit the push hook reported as rejected,
-    which the words never mentioned). The words must name the candidate, and each REJECTED commit
-    the refusal names: a rejection is waived only where the owner named it. [] when they do."""
+def refused_commits(why: list) -> list:
+    """[(12-character commit id, rejected?)] for every commit a refusal names, in order, once each,
+    as `uncovered` and `ci_blockers` write them (a line starting with the commit id), also behind
+    the release tool's `acceptance (<src> <commit>): ` / `local CI (...): ` prefixes."""
     import re
+    out: dict = {}
+    for line in why:
+        text = re.sub(r"^(acceptance|local CI) \([^)]*\): ", "", str(line).strip())
+        m = re.match(r"([0-9a-f]{12})[ \"(]", text + " ")
+        if m:
+            out[m.group(1)] = out.get(m.group(1), False) or any(k in text for k in _REJECTION_MARKS)
+    return list(out.items())
+
+
+def override_unmet(words: str, commit: str, why: list, line=()) -> list:
+    """Why the owner's words cannot override refusal `why` for `commit`, or [] (maintenance
+    2026-12-06: an override of the SVG candidate also waived, unnamed, a commit the push hook
+    reported as rejected). The words must name:
+      - the candidate (its id, or its release, whose id carries it);
+      - every REJECTED commit the refusal names;
+      - every other refused commit that is not on the candidate's own line (`line`: the
+        candidate's first-parent commits): work merged in from elsewhere, or another
+        repository's component, is waived only where the owner named it.
+    Naming the candidate covers its own unaccepted, unrejected commits."""
     out = []
     if not _named(words, commit):
         out.append(f"the owner's words do not name the commit they override ({commit[:12]}): name it, "
                    f"or its release")
-    for line in why:
-        text = re.sub(r"^acceptance \([^)]*\): ", "", str(line).strip())
-        m = re.match(r"([0-9a-f]{12}) \(", text)
-        if m and any(k in text for k in _REJECTION_MARKS) and not _named(words, m.group(1)):
-            out.append(f"{m.group(1)} is rejected ({text[:160]}): an override waives a rejection only when "
-                       f"the owner's words name that commit")
+    own = {c[:12] for c in line} | {commit[:12]}
+    for c, rejected in refused_commits(why):
+        if _named(words, c):
+            continue
+        if rejected:
+            out.append(f"{c} is rejected: an override waives a rejection only when the owner's words "
+                       f"name that commit")
+        elif c not in own:
+            out.append(f"{c} is not on {commit[:12]}'s own line (work merged in from elsewhere): an "
+                       f"override waives it only when the owner's words name that commit")
     return out
 
 
-def record_override(s: Settings, what: str, commit: str, words: str, blocked: str) -> dict:
-    """The owner's override, on the record BEFORE it is used; failing to record refuses."""
+def record_override(s: Settings, what: str, commit: str, words: str, blocked: str,
+                    waived=()) -> dict:
+    """The owner's override, on the record BEFORE it is used; failing to record refuses. `waived`:
+    the commits it lets through unaccepted (`refused_commits`), which no later ACCEPT of a head
+    merely containing them covers (`_span`)."""
     if not (words or "").strip():
         raise NotCovered("an override carries the owner's own words")
     doc = {"time": now(), "what": what, "commit": commit, "owner_words": words.strip(),
-           "would_have_refused": blocked, "user": os.environ.get("USERNAME") or os.environ.get("USER")}
+           "would_have_refused": blocked, "waived": sorted(set(waived)),
+           "user": os.environ.get("USERNAME") or os.environ.get("USER")}
     try:
         s.overrides.parent.mkdir(parents=True, exist_ok=True)
         with open(s.overrides, "a", encoding="utf-8", newline="\n") as f:
@@ -904,6 +947,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     skipped: list = []
     try:
         verdicts = verdicts_for(s, repo, skipped)
+        waived = waived_commits(s, repo)
     except NotCovered as exc:
         return [str(exc)]
     lane_cur, slice_cur, requested, counted = scoped_counting(s, verdicts, skipped)
@@ -924,7 +968,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     def within(a: dict, c: str) -> bool:
         """Whether ACCEPT `a` (of a head containing or equal to `c`) covers `c`: the changes it was
         reviewed as covering (maintenance 2026-12-06), never what merely sits below its head."""
-        return c in _span(repo, a, spans)
+        return c in _span(repo, a, spans, waived)
     # the answering lane ACCEPTs: any lane ACCEPT that counted, of a head currently fully accepted
     # (a later verdict of another assigned reviewer of that same head does not erase the answer)
     lane_answers = [a for a in counted if a["verdict"] == "ACCEPT" and a.get("scope") is None
@@ -980,7 +1024,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     newset = set(new)
     for h in accepted_heads:
         if h in newset and h not in covered:
-            covered.update(c for c in _span(repo, lane_cur[h], spans) if c in newset)
+            covered.update(c for c in _span(repo, lane_cur[h], spans, waived) if c in newset)
     for c in new:
         if c not in covered and not _clean_merge(repo, c):
             subject = _git(repo, "log", "-1", "--format=%s", c).stdout.strip()[:80]
@@ -993,25 +1037,51 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     return out
 
 
-def _span(repo, a: dict, cache: dict) -> set:
+def _revs(repo, cache: dict, *args) -> set:
+    if args not in cache:
+        r = _git(repo, "rev-list", *args, timeout=300)
+        cache[args] = set(r.stdout.split()) if r.returncode == 0 else set()
+    return cache[args]
+
+
+def _span(repo, a: dict, cache: dict, waived: "set | frozenset" = frozenset()) -> set:
     """The commits an ACCEPT `a` covers (maintenance 2026-12-06: acceptance is bound to the changes
     reviewed, so unrelated, unaccepted or rejected work cannot inherit it through integration):
-      - a Mentis review (Brain) pass: its head's FIRST-PARENT line. Work its candidate merged in
-        (a second parent) is covered by that work's own acceptance, never by this review;
       - a verdict recorded with `base`: the commits between `base` and its head (`base..head`);
-      - any other verdict (a lane head or a batch accepted as a whole, `whole`): its head's history.
-    Cached per (head, kind)."""
+      - any other verdict, a Mentis review pass included: its head's history (a lane head, or a
+        Work or batch reviewed as a whole, its delegated parts merged in);
+      - EXCEPT a commit an owner's override WAIVED (`waived`: the override record lists every
+        refused commit it waived). The owner let it through once; nobody accepted it. It is
+        covered only by evidence that states it: a verdict on it, a `base..head` range or
+        `--whole-history` that holds it, or a Mentis pass whose head's first-parent line holds it
+        (the reviewed Work's own commits). A later review of a head that merely contains it (a
+        Work that merged the integration line it sits on) never covers it."""
     head = a["head"]
-    if a.get(BRAIN_MARK):
-        key, args = (head, "first-parent"), ["rev-list", "--first-parent", head]
-    elif a.get("base"):
-        key, args = (head, "base", a["base"]), ["rev-list", head, f"^{a['base']}"]
-    else:
-        key, args = (head, "whole"), ["rev-list", head]
-    if key not in cache:
-        r = _git(repo, *args, timeout=300)
-        cache[key] = set(r.stdout.split()) if r.returncode == 0 else set()
-    return cache[key]
+    full = _revs(repo, cache, head, f"^{a['base']}") if a.get("base") else _revs(repo, cache, head)
+    if not waived or a.get("base") or a.get("whole"):
+        return full
+    hidden = (waived & full) - {head}
+    if hidden and a.get(BRAIN_MARK):
+        hidden -= _revs(repo, cache, "--first-parent", head)
+    return full - hidden if hidden else full
+
+
+def waived_commits(s: Settings, repo) -> set:
+    """Every commit an owner's override recorded as waived (`waived` in the overrides record),
+    resolved in `repo` (another repository's ids resolve to nothing here). Older records, made
+    before overrides listed what they waived, list nothing. An unreadable record refuses."""
+    if not s.overrides.exists():
+        return set()
+    ids = []
+    for n, line in enumerate(s.overrides.read_text("utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            raise NotCovered(f"{s.overrides} line {n} is not JSON: what the owner waived cannot be read")
+        ids += [str(x) for x in (row.get("waived") or []) if isinstance(x, str)]
+    return set(_resolve_many(repo, ids).values()) if ids else set()
 
 
 def _skipped_words(commit: str, skipped: list) -> list:
@@ -1198,9 +1268,7 @@ def install_hook(s: Settings, repo, python: str, owner_words: "str | None" = Non
     shutil.copyfile(__file__, home / "acceptance.py")
     # where this copy came from, so the hook can tell when the installed gate has moved on
     # (maintenance 2026-12-06: a clone's two-day-old copy judged a push by superseded rules)
-    src = pathlib.Path(s.source)
-    origin = {"tool": str(pathlib.Path(__file__).resolve()),
-              "config": str(src.resolve()) if src.is_file() and src.suffix == ".json" and s.source != str(home / "settings.json") else None}
+    origin = {"tool": str(pathlib.Path(__file__).resolve()), "config": _environments_file(s.source)}
     (home / "settings.json").write_text(json.dumps({**s.doc, INSTALLED_FROM: origin}, indent=1), "utf-8")
     hook = hooks / "pre-push"
     if hook.exists() and HOOK_MARK not in hook.read_text("utf-8", "replace"):
@@ -1240,11 +1308,17 @@ def hook_stale(home) -> "str | None":
         return (f"the hook in {home} does not say which installed gate it was copied from (installed "
                 f"before 2026-12-06): re-install it with tools/env/acceptance.py install-hook")
     tool = pathlib.Path(origin["tool"])
-    if tool.is_file() and _digest(tool) != _digest(home / "acceptance.py"):
+    if not tool.is_file():
+        return (f"the installed gate the hook in {home} was copied from ({tool}) is gone, so the hook "
+                f"cannot be shown current: re-install it from the installed gate")
+    if _digest(tool) != _digest(home / "acceptance.py"):
         return (f"the hook in {home} is older than the installed gate {tool}: re-install it with "
                 f"{tool} install-hook --repo <this repository>")
     cfg = pathlib.Path(origin["config"]) if origin.get("config") else None
-    if cfg is not None and cfg.is_file():
+    if cfg is not None and not cfg.is_file():
+        return (f"the environments file the hook in {home} was installed from ({cfg}) is gone: "
+                f"re-install it from the installed gate")
+    if cfg is not None:
         try:
             now_sec = resolve_section(json.loads(cfg.read_text("utf-8")))
         except (OSError, ValueError):
@@ -1254,6 +1328,18 @@ def hook_stale(home) -> "str | None":
             return (f"the acceptance settings in {cfg} changed since the hook in {home} was installed: "
                     f"re-install it with {tool} install-hook --repo <this repository>")
     return None
+
+
+def _environments_file(source) -> "str | None":
+    """`source` resolved, when it is a whole environments file (it has an `acceptance` section): the
+    file a hook re-reads to tell whether its settings are still current. A bare acceptance section
+    (`--settings`, the hook's own settings.json) is not one."""
+    try:
+        path = pathlib.Path(str(source))
+        doc = json.loads(path.read_text("utf-8")) if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return str(path.resolve()) if isinstance(doc, dict) and isinstance(doc.get("acceptance"), dict) else None
 
 
 def hook_installed(repo) -> "str | None":
@@ -1293,14 +1379,16 @@ def pre_push(s: Settings, repo, lines) -> int:
     words = os.environ.get("MENTIS_ACCEPTANCE_OVERRIDE", "").strip()
     text = "; ".join(f"{ref} <- {sha[:12]}: " + " | ".join(w) for ref, sha, w in refused)
     if words:
-        unmet = [f"{ref} <- {sha[:12]}: {u}" for ref, sha, w in refused for u in override_unmet(words, sha, w)]
+        unmet = [f"{ref} <- {sha[:12]}: {u}" for ref, sha, w in refused
+                 for u in override_unmet(words, sha, w, _revs(repo, {}, "--first-parent", sha))]
         if unmet:
             print("ACCEPTANCE GATE: the owner's override does not cover this push, nothing was pushed: "
                   + "; ".join(unmet) + ". Refused: " + text, file=sys.stderr)
             return 1
         try:
             for ref, sha, w in refused:
-                record_override(s, f"push {ref}", sha, words, " | ".join(w))
+                record_override(s, f"push {ref}", sha, words, " | ".join(w),
+                                [c for c, _ in refused_commits(w)])
         except NotCovered as exc:
             print(f"ACCEPTANCE GATE: {exc}", file=sys.stderr)
             return 1
@@ -1334,7 +1422,9 @@ def main(argv=None) -> int:
                    help="record a slice verdict for this scope (never supersedes the lane verdict)")
     r.add_argument("--needs-slice", "--require-slice", dest="needs_slices", action="append", default=[],
                    help="declare a required slice scope on this head alongside a lane verdict (repeatable)")
-    r.add_argument("--base", help="the commit the review was made against: the ACCEPT covers only base..head")
+    r.add_argument("--base", help="the commit below everything the review covered (for a merge, the line it lands "
+                                  "on): the ACCEPT covers only base..head. A correction of a rejected head "
+                                  "names a base BELOW that head, or the rejection stays unanswered")
     r.add_argument("--whole-history", dest="whole", action="store_true",
                    help="the review covered everything below the head not already accepted (a merge needs this or --base)")
     rs = sub.add_parser("request-slice", help="declare a required slice review for a head")

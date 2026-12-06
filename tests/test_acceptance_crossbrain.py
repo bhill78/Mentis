@@ -39,6 +39,7 @@ def _dispatched(brain, request="R1", execution="x-rev", rt="claude", **over):
     """The dispatcher's execution-started act for a review run, as `mars.chooser` records one it
     could not place on another runtime."""
     detail = {"selected_runtime": rt, "runtime_chosen_by_caller": False, "requested_runtime": None,
+              "model_chosen_by_caller": False, "requested_model": None,
               "selection_inputs": {"avoid": rt, "disclosed": [
                   f"this review runs on {rt}, the runtime the reviewed work ran on: nothing else could "
                   f"take it, so it is not independent by runtime"]}}
@@ -116,7 +117,8 @@ def test_each_brain_judges_its_own_verdicts(mworld):
 
 # -- independence: the dispatcher's record, never the reviewer's word ---------------------------
 
-@pytest.mark.parametrize("case", ["none", "caller-named", "other-run", "not-avoided", "undisclosed"])
+@pytest.mark.parametrize("case", ["none", "caller-named", "model-named", "model-requested", "other-run",
+                                  "not-avoided", "undisclosed", "other-disclosure"])
 def test_the_authors_runtime_counts_only_by_the_dispatchers_record(mworld, case):
     h = mworld.lane("lane1")
     b = mworld.brain
@@ -126,8 +128,14 @@ def test_the_authors_runtime_counts_only_by_the_dispatchers_record(mworld, case)
         _dispatched(b, execution="x-elsewhere")
     elif case == "not-avoided":
         _dispatched(b, avoid=None)
+    elif case == "model-named":                                 # a model only that runtime offers
+        _dispatched(b, model_chosen_by_caller=True)
+    elif case == "model-requested":
+        _dispatched(b, requested_model="gpt-only-model")
     elif case == "undisclosed":
         _dispatched(b, disclosed=[])
+    elif case == "other-disclosure":
+        _dispatched(b, disclosed=["capacity unknown: the runtime did not report its quota"])
     b.verdict("V", h, runtime="claude")                        # the Work's runtime
     mworld.merge(h)
     assert mworld.push().returncode != 0
@@ -178,21 +186,58 @@ def test_a_pass_of_another_commit_or_checkout_does_not_count(mworld, tmp_path):
     assert w.push().returncode != 0
 
 
-def test_a_mentis_pass_covers_its_own_line_not_work_merged_into_it(mworld):
-    w = _two_brains(mworld)
-    stranger = w.lane("stranger", files=("b.txt",))             # never reviewed
+def _work_merging(w, part):
+    """A Work branch from the integration line that merges `part` in and adds its own commit."""
     _git(w.repo, "checkout", "-q", "-B", "work", "test/integration")
     (w.repo / "a.txt").write_text("work\n")
     _git(w.repo, "commit", "-qam", "the Work")
-    _git(w.repo, "merge", "--no-ff", "-q", stranger, "-m", "bring in the stranger")
+    _git(w.repo, "merge", "--no-ff", "-q", part, "-m", "bring in the part")
     head = _git(w.repo, "rev-parse", "HEAD").stdout.strip()
     _git(w.repo, "checkout", "-q", "test/integration")
-    w.dd.verdict("V1", head)                                    # the Work's review of its head
+    return head
+
+
+def test_one_integrated_review_covers_the_works_delegated_parts(mworld):
+    """No duplicate reviews: a Work whose parts were built on their own branches and merged is
+    reviewed once, as a whole (the Workflow's integrated review)."""
+    w = _two_brains(mworld)
+    part = w.lane("part", files=("b.txt",))
+    head = _work_merging(w, part)
+    w.dd.verdict("V1", head)
     w.merge(head)
     r = w.push()
-    assert r.returncode != 0 and stranger[:12] in r.stderr, "a merged-in stranger inherited the pass"
-    w.verdict(stranger, "ACCEPT", lane="stranger")              # its own acceptance
-    assert w.push().returncode == 0
+    assert r.returncode == 0, r.stderr
+
+
+def test_work_an_override_waived_does_not_inherit_a_later_review(mworld):
+    """The owner's override lets unreviewed work onto the integration line once; a later Work that
+    merges that line and is reviewed does not make it accepted."""
+    w = _two_brains(mworld)
+    waived = w.lane("waived", files=("b.txt",))
+    m = w.merge(waived)
+    r = w.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner lets {m[:7]} and {waived[:7]} through once"})
+    assert r.returncode == 0, r.stderr
+    row = json.loads(w.s.overrides.read_text().splitlines()[-1])
+    assert waived[:12] in row["waived"]
+    head = _work_merging(w, w.lane("part", files=("b.txt",)))  # the next Work starts from the line
+    w.dd.verdict("V1", head)                                   # and is reviewed as a whole
+    top = w.merge(head)
+    why = ac.uncovered(w.s, w.repo, top)
+    assert any(why_line.startswith(waived[:12]) for why_line in why), why
+    assert not any(why_line.startswith(head[:12]) for why_line in why), why
+    w.verdict(waived, "ACCEPT", lane="waived")                 # its own acceptance covers it
+    assert ac.uncovered(w.s, w.repo, top) == []
+
+
+def test_a_waived_commit_on_the_reviewed_works_own_line_is_covered_by_its_review(mworld):
+    """The SVG stage-1 shape: the Work's own commits were waived to reach TEST, then its review
+    (recorded where it was coordinated) covers them."""
+    w = _two_brains(mworld)
+    own = w.lane("work")
+    m = w.merge(own)
+    assert w.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner lets {m[:7]} {own[:7]} through"}).returncode == 0
+    w.dd.verdict("V1", own)
+    assert ac.uncovered(w.s, w.repo, m) == []
 
 
 def _hand_resolved_merge(world):
@@ -261,12 +306,25 @@ def test_an_override_must_name_the_candidate_and_each_rejection_it_waives(world)
     assert r.returncode != 0 and "do not name the commit" in r.stderr
     r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"I authorize {m[:7]}"})
     assert r.returncode != 0 and f"{rejected[:12]} is rejected" in r.stderr
+    # unaccepted work merged in from elsewhere is not waived by naming the candidate either
+    assert f"{other[:12]} is not on {m[:12]}'s own line" in r.stderr
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"I authorize {m[:7]}, including rejected {rejected[:9]}"})
+    assert r.returncode != 0 and f"{other[:12]} is not on" in r.stderr and "is rejected" not in r.stderr
     assert not world.s.overrides.exists() or not world.s.overrides.read_text().strip(), \
         "an override that cannot be applied is not recorded"
-    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"I authorize {m[:7]}, including rejected {rejected[:9]}"})
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE":
+                        f"I authorize {m[:7]}, including rejected {rejected[:9]} and lane2 {other[:8]}"})
     assert r.returncode == 0, r.stderr
     row = json.loads(world.s.overrides.read_text().splitlines()[-1])
     assert row["commit"] == m and rejected[:12] in row["would_have_refused"]
+    assert {rejected[:12], other[:12]} <= set(row["waived"])
+
+
+def test_naming_the_candidate_waives_its_own_unaccepted_line(world):
+    own = world.lane("lane1")
+    _git(world.repo, "merge", "-q", "--ff-only", own)            # the candidate's own line
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {own[:7]}"})
+    assert r.returncode == 0, r.stderr
 
 
 def test_the_release_tool_override_names_the_release_and_each_rejection(world, monkeypatch):
@@ -320,6 +378,44 @@ def test_a_hook_whose_environments_file_changed_refuses_until_reinstalled(world,
     assert world.push().returncode != 0
     ac.install_hook(ac.settings_from_config(cfg), world.repo, sys.executable)
     assert world.push().returncode == 0
+
+
+def test_a_hook_installed_from_a_bare_settings_file_is_current(world, tmp_path):
+    """`install-hook --settings <file>` (or from the hook's own settings.json, by any path form) is
+    not an environments file: the hook compares only its code, and is in force."""
+    bare = tmp_path / "bare-settings.json"
+    bare.write_text(json.dumps(world.doc), "utf-8")
+    ac.install_hook(ac.Settings(json.loads(bare.read_text("utf-8")), str(bare)), world.repo, sys.executable)
+    assert ac.hook_installed(world.repo) is None
+    own = _home(world) / "settings.json"
+    ac.install_hook(ac.Settings(json.loads(own.read_text("utf-8")), str(own).replace("\\", "/")),
+                    world.repo, sys.executable)
+    assert ac.hook_installed(world.repo) is None
+
+
+def test_a_hook_whose_source_is_gone_refuses(world, tmp_path):
+    tool = tmp_path / "removed-worktree" / "acceptance.py"
+    tool.parent.mkdir()
+    shutil.copyfile(ac.__file__, tool)
+    settings = _home(world) / "settings.json"
+    doc = json.loads(settings.read_text("utf-8"))
+    doc[ac.INSTALLED_FROM] = {"tool": str(tool), "config": None}
+    settings.write_text(json.dumps(doc), "utf-8")
+    assert ac.hook_installed(world.repo) is None
+    shutil.rmtree(tool.parent)
+    assert "is gone" in (ac.hook_installed(world.repo) or "")
+
+
+def test_an_act_both_brains_hold_counts_once(mworld):
+    """TEST's Brain began as a copy of DAY-TO-DAY's: the same review act in both is one verdict."""
+    w = _two_brains(mworld)
+    h = w.lane("lane1")
+    w.merge(h)
+    w.brain.verdict("V1", h)
+    w.dd.verdict("V1", h)
+    hits = [v for v in ac.verdicts_for(w.s, w.repo) if v.get(ac.BRAIN_MARK) == "V1"]
+    assert len(hits) == 1
+    assert w.push().returncode == 0
 
 
 def test_a_hook_installed_before_it_recorded_its_source_refuses(world):
