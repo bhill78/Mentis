@@ -2079,8 +2079,8 @@ fn chose(
                 detail.set(key, value.clone());
             }
         }
-        if !words.trim().is_empty() {
-            detail.set("words", Py::str(words));
+        if let Some(extra) = answered_words(&choice.chose, words) {
+            detail.set("words", Py::str(extra));
         }
         (
             "decision-answered",
@@ -2105,6 +2105,16 @@ fn chose(
         ..ActRecord::default()
     })?;
     Ok(Some(recorded))
+}
+
+/// What the owner wrote beyond the chosen option's own label: the reply's whole text (`words`)
+/// starts with that label (it is sent back as the reply's first words), so only what is left
+/// over once it is stripped off is the owner's own words. `None` once an option alone, nothing
+/// written beyond it, leaves nothing over.
+fn answered_words(chose: &Py, words: &str) -> Option<String> {
+    let label = chose.get("label").and_then(Py::as_str)?;
+    let extra = words.strip_prefix(label).unwrap_or("").trim();
+    (!extra.is_empty()).then(|| extra.to_owned())
 }
 
 /// What an unaddressed request came to: what the answer gains, and what is then started.
@@ -3049,5 +3059,21 @@ mod deadline_tests {
             Some(None)
         );
         assert!(parsed(serde_json::json!({"participant": "ent-a", "work": 3})).is_none());
+    }
+
+    /// Case A: Quiet sends the chosen option's label back as the reply's whole text, so an
+    /// option alone leaves nothing over. Case B: words the owner wrote beyond that label are the
+    /// ones carried, without the label in front of them (demoE E2b).
+    #[test]
+    fn answered_words_only_counts_what_the_owner_wrote_beyond_the_label() {
+        let deny = dict([("expectation", Py::str("opr-1")), ("option", Py::int(1)), ("label", Py::str("Deny"))]);
+        assert_eq!(answered_words(&deny, "Deny"), None, "an option alone has no words");
+        assert_eq!(
+            answered_words(&deny, "Deny because it touches prod"),
+            Some("because it touches prod".into()),
+        );
+        // A free-text answer (no option chosen) names no label: its whole reply is unaffected.
+        let worded = dict([("expectation", Py::str("opr-1")), ("words", Py::Bool(true))]);
+        assert_eq!(answered_words(&worded, "What does it cost?"), None);
     }
 }
