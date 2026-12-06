@@ -3288,6 +3288,10 @@
       "type": "string",
       "description": "only when the owner chose how much the model may reason, in the runtime's own effort words (e.g. `none`). A constraint like model: sent as asked, never substituted"
      },
+     "node": {
+      "type": "string",
+      "description": "only when the owner, or the work itself, needs a particular linked machine: that execution node's id. A constraint: the work runs there or is refused, never moved to another node"
+     },
      "constraint_basis": {
       "type": "string",
       "description": "the Turn of whoever asked for this work that decided the runtime. It cites the runtime only"

@@ -4919,6 +4919,13 @@ ACT_TOOLS = [
                                           "runtime's own effort words (e.g. "
                                           "`none`). A constraint like model: "
                                           "sent as asked, never substituted"},
+                "node": {"type": "string",
+                         "description": "only when the owner, or the work "
+                                        "itself, needs a particular linked "
+                                        "machine: that execution node's id. "
+                                        "A constraint: the work runs there or "
+                                        "is refused, never moved to another "
+                                        "node"},
                 "constraint_basis": {"type": "string",
                                      "description": "the Turn of whoever asked "
                                                     "for this work that decided "
@@ -8175,6 +8182,10 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     "give a child that reach")
         constraints = {k: (str(args.get(k) or "").strip() or None)
                        for k in ("runtime", "model", "effort")}
+        # THE EXECUTION NODE this delegation names: recorded on the child's
+        # request as a post records it, so its run is placed on that node or
+        # refused, never moved to another (distributed execution, 2026-12-06).
+        node = str(args.get("node") or "").strip() or None
 
         def _child_conversation(picked):
             """The Conversation the child will run in, asked exactly as the
@@ -8362,13 +8373,15 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                         "requires": list(args.get("requires") or ()),
                         "supplied_by": actor, "basis": basis,
                         **({"source": source["source"]} if source else {}),
+                        **({"node": node} if node else {}),
                         # THE SAME PER-FIELD RECORD A POST WRITES (`constraint_of`).
-                        "field_sources": field_sources_of(
+                        "field_sources": {**field_sources_of(
                             (source or {}).get("source"), **constraints),
+                            **({"node": "named"} if node else {})},
                         **({"constraint_bases": bases} if bases else {}),
                         **({"declaration": source["declaration"]}
                            if source and source.get("declaration") else {})}
-                       if any(constraints.values()) else None)
+                       if any(constraints.values()) or node else None)
 
         # Picking up discovered work is coordinating: refused above without
         # `coordinate` (`may_coordinate`), as it was without `delegate` on
