@@ -53,32 +53,3 @@ Native Windows first; source and Git on the Windows filesystem outside the user 
 example `C:\Work\Mentis`). Docker (`compose.yaml`) is optional, for Linux checks. Building,
 testing, test tiers and releasing: `README.md`, `tools/env/README.md`. Background mechanisms and
 their bounds: `docs/background-work.md`. The Rust migration: `docs/rust/README.md`.
-
-## Owner direction not yet established in the Brain
-
-The owner made the requirements below standing for Mentis as a whole; they are kept here only
-until they are established in the Brain through Mentis, and then this section is removed.
-
-- **Rust-first** (owner, 2026-11-28; confirmed standing 2026-12-03): Rust is the primary
-  implementation of Mentis, and the Mentis core starts and runs without Python.
-- **Python boundary** (owner, 2026-11-29; confirmed standing 2026-12-03): Rust-first is not an
-  all-Rust codebase. Never trade away functionality or quality (parsing, retrieval accuracy,
-  mature libraries) to remove Python; specialized capabilities that benefit from Python's
-  ecosystem stay usable through isolated, replaceable capability interfaces that declare their
-  dependencies and degrade clearly ("unavailable", never a failure) when absent.
-- **Self-contained installation** (owner, 2026-11-28; confirmed standing 2026-12-03): Mentis
-  installs and runs without the user installing Python, Rust, Node.js, Git or other development
-  tooling; one core serves desktop, portable, server and container deployments; agent runtimes
-  are optional capabilities, never prerequisites.
-- **"Deploy to DAY-TO-DAY" is the whole release lifecycle** (owner, 2026-11-19, standing;
-  recorded in the Brain as `ent-5507d6494063`, not yet established): not complete, and never
-  reported as done, until all eight hold — changes committed; integrated into main of each
-  repository; main pushed and confirmed; artifacts built from those commits; tests and
-  independent review passed; verified on TEST; promoted without interrupting active work;
-  production's health and running release verified. Permission to deploy covers the approved
-  change only. Commands: `tools/env/README.md`.
-- **TEST is a persistent integration environment** (owner, 2026-11-19, standing): it serves
-  `test/integration`, into which accepted work is merged; no feature silently leaves TEST because
-  something else needs verifying; removing an integrated feature needs the owner's explicit
-  authorization; DAY-TO-DAY receives the approved integrated candidate through the release
-  above. The release tool enforces the mechanics (`tools/env/README.md`).
