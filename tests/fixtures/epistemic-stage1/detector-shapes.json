@@ -1,0 +1,124 @@
+{
+  "about": "The five live recognition questions, as crates/mentis-server/src/learning.rs asks them. Transcribed from source on branch work/abc-stage1 at base 63c228d5. All ids are synthetic; see README.md.",
+  "source": {
+    "native": "crates/mentis-server/src/learning.rs",
+    "parity_reference": "mentis/operational/learning.py",
+    "entry_points": [
+      "learning::after_run (learning.rs:2102) called from front/dispatch.rs:1322 at a dispatched run's end",
+      "learning::after_outcome (learning.rs:2142) called from turns.rs:2703 inside record_outcome"
+    ],
+    "question_order": "learning.rs:1385 QUESTIONS",
+    "one_evaluation": "consider() opens at most one evaluation per ending (learning.rs:2027-2096); each fresh signal contributes one key, and an already-keyed event is reported as deduped, not re-opened"
+  },
+  "what_a_detector_reads": {
+    "reads": [
+      "operational acts under the request: outcome-claimed / expectation-met / expectation-assigned / execution-started / work-delegated / delivery-failed / follow-up-attached / supersession-proposed / material-revised / material-superseded",
+      "the request's child requests, breadth-first, bounded at depth 3 and 40 nodes (TREE_DEPTH, TREE_NODES)",
+      "delivery rows for the carrier that name this request (supplied_as == 'governance')",
+      "`disputes` links to an entry, minus those a `supports`/`withdraws` closed",
+      "Kind definitions, for `knowing == \"how\"`",
+      "word overlap between a short-of-met claim's summary and standing material (recall::considered)"
+    ],
+    "never_reads": [
+      "any epistemic entry's body text (observation / finding / hypothesis / lesson / note / problem)",
+      "any `outcome` entry or any `outcome-of` link, including the effectiveness verdict the hook itself asks for",
+      "anything belonging to another request, Conversation or Participant",
+      "anything that happened outside a request's run (a scheduled sweep, a manual script, a repository commit)"
+    ]
+  },
+  "signals": [
+    {
+      "signal": "scope-expansion",
+      "fires_when": [
+        "a child request under this one was started after a met claim, with nothing from the person it answers to recorded in between (subject ['after-met', <child>])",
+        "discovered work (a finding request) was pursued that the owner did not choose and the follow-up permission on the request does not cover (subject ['finding-pursued', <child>])"
+      ],
+      "fired_example": {
+        "signal": "scope-expansion",
+        "reading": "deviation",
+        "basis": "observed",
+        "subject": ["after-met", "opr-fixture0000000001"],
+        "evidence": ["opr-fixture0000000001", "opr-fixture0000000002", "opr-fixture0000000003"],
+        "because": "work was handed out under this request after it was claimed complete (met claim opr-fixture0000000002), and nothing from the person it answers to is recorded on it in between: 'placeholder words'"
+      },
+      "ruled_out_reasons": [
+        "clarification (a clarification/decision/input asked of somebody, not work)",
+        "deferred (a finding left for another bounded task, never started)",
+        "owner-authorized (the owner chose it, or acted on the request after the met claim)",
+        "within-authorization (inside the follow-up permission on the request)",
+        "adapted-and-recorded (the Workflow was changed with its reason, or governing material was put forward rather than acted on)"
+      ],
+      "evaluator_judgement_still_required": "whether the work was in fact necessary to the request, and what about how it came to be done is worth preserving"
+    },
+    {
+      "signal": "repeated-correction",
+      "fires_when": "the request has two or more claims whose result is exactly \"not-met\" (CORRECTIONS = 2); reading is 'adaptation' where the latest claim is met, otherwise 'deviation'",
+      "deliberately_excluded": "a claim whose result is \"partly\". learning.py:506-520 states the reason: partly is ordinary progress, not a claim that something was wrong. This is a designed boundary, not a gap.",
+      "fired_example": {
+        "signal": "repeated-correction",
+        "reading": "adaptation",
+        "basis": "observed",
+        "evidence": ["opr-fixture0000000011", "opr-fixture0000000012"],
+        "because": "this request was claimed short of met 2 times and then met -- what the corrections changed is what worked"
+      },
+      "ruled_out_reasons": ["single-correction (one not-met claim; 2 is where it is read as repeated)"],
+      "evaluator_judgement_still_required": "what the corrections actually changed, and whether that is worth preserving"
+    },
+    {
+      "signal": "repeated-failure",
+      "fires_when": "two or more `delivery-failed` acts under the request (or under its runs) since the request was last claimed met, excluding endings classed cancelled or interrupted",
+      "fired_example": {
+        "signal": "repeated-failure",
+        "reading": "deviation",
+        "basis": "observed",
+        "subject": ["failed-runs", "opr-fixture0000000021"],
+        "evidence": ["opr-fixture0000000021", "opr-fixture0000000022"],
+        "counted": ["opr-fixture0000000021", "opr-fixture0000000022"],
+        "because": "2 attempts at this request are recorded as failed; the latest: 'placeholder reason'"
+      },
+      "ruled_out_reasons": [
+        "first-of-its-kind (one failed attempt)",
+        "being-evaluated (an evaluation of these failures is open and unanswered)",
+        "already-evaluated (fewer than 2 fresh failures since the last evaluation)"
+      ],
+      "evaluator_judgement_still_required": "whether the failures share a cause, and whether that cause is established by the evidence or only suspected",
+      "note": "a failed RUN, not a failed attempt at the work. An outcome recorded with result \"failed\" is not counted here."
+    },
+    {
+      "signal": "contested-basis",
+      "fires_when": "governing material delivered to this work (supplied_as governance, a governing scope, not orientation) has at least one open `disputes` link",
+      "when_nothing_was_delivered": "the brief's governance is used instead, and the wording becomes 'is supplied by this work's current brief (actual use unverified)'; the whole question is skipped where no open challenge exists anywhere on could-govern material",
+      "fired_example": {
+        "signal": "contested-basis",
+        "reading": "deviation",
+        "basis": "observed",
+        "identity": ["ent-fixture0000000031", "ent-fixture0000000032"],
+        "evidence": ["ent-fixture0000000031", "ent-fixture0000000032"],
+        "because": "material governing this work (ent-fixture0000000031) has 1 open challenge(s) and was delivered to this work; investigate its effect rather than assuming reliance"
+      },
+      "ruled_out_reasons": [],
+      "evaluator_judgement_still_required": "whether the challenged material affected this work at all; delivery is not reliance"
+    },
+    {
+      "signal": "adoption-effectiveness",
+      "fires_when": [
+        "applied: the latest claim is met, an item named by the claims' summary/evidence was standing before that claim, and a delivery record says it was given to this work's run (basis observed)",
+        "ineffective: the latest claim is short of met, and standing material whose words overlap the claim's summary was adopted before it (basis suspected)"
+      ],
+      "fired_example_applied": {
+        "signal": "adoption-effectiveness",
+        "reading": "applied",
+        "basis": "observed",
+        "lesson": "ent-fixture0000000041",
+        "context": "ent-fixture0000000042",
+        "facts": {"lesson": "ent-fixture0000000041", "delivered": ["opr-fixture0000000043"], "named": true},
+        "identity": ["ent-fixture0000000041", "opr-fixture0000000044"],
+        "evidence": ["ent-fixture0000000041", "opr-fixture0000000044"],
+        "because": "adopted material (ent-fixture0000000041) was delivered to this work, the work names it, and the work was claimed met; weigh whether applying it helped."
+      },
+      "ruled_out_reasons": [],
+      "evaluator_judgement_still_required": "whether the item helped, failed to, or the evidence does not say -- recorded as one `outcome` per item with result worked/failed/inconclusive and `attempted`",
+      "note": "'adopted' means standing by an establishing link recorded before the claim. In the Brain read on 2026-12-06 no `lesson` and no `hypothesis` stood, so only governing Kinds could satisfy this."
+    }
+  ]
+}
