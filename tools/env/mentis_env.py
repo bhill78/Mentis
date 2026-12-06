@@ -1,7 +1,7 @@
 """Two environments, immutable releases, one way to say what is served.
 
     python tools/env/mentis_env.py status                       what each environment ACTUALLY serves
-    python tools/env/mentis_env.py build --commit C --describe "plain words"
+    python tools/env/mentis_env.py build --commit C --describe "plain words" [--node-from linux-x86_64=DIR]...
     python tools/env/mentis_env.py releases | verify ID
     python tools/env/mentis_env.py deploy test ID                candidate -> TEST
     python tools/env/mentis_env.py record ID review|browser|owner --result pass|fail --by WHO --evidence TEXT
@@ -1451,6 +1451,99 @@ def _on_remote_branches(cfg: Config, commit: str) -> list[str]:
             if r.returncode == 0 else [])
 
 
+#: the platform this tool's releases are built for: their own bin/ is that platform's node binaries
+OWN_PLATFORM = "windows-x86_64"
+#: what a linked node runs (mars/node_update.rs): the server binary (required), MARS, the MCP bridge
+NODE_FILES = ("mentis-server", "mars", "mentis-mcp")
+
+
+def _node_names(platform: str) -> list[str]:
+    exe = ".exe" if platform.startswith("windows-") else ""
+    return [f"{name}{exe}" for name in NODE_FILES]
+
+
+def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_dir=None,
+                  base_doc=None) -> dict:
+    """RELEASE.json `nodes`: per platform, the binaries a linked node of another build downloads
+    from the serving release (`mars/node_update.rs`), `{commit, dir, files: {name: sha256}, ...}`.
+
+    - This release's own platform is its own `bin/` (no copy).
+    - `--node-from PLATFORM=DIR` (repeatable): DIR holds that platform's `mentis-server` and `mars`
+      (`mentis-mcp` if built) and a `PROVENANCE.json` `{"commit", "mars_commit", "how"}`. The commit
+      must be the front's and the MARS commit the release's MARS, and the server binary must embed
+      the commit as a build does (checked here; MARS and the bridge do not embed one, so theirs is
+      the stated provenance and their digest). They are copied into `nodes/<PLATFORM>/`.
+    - A platform not given is carried over from the base release when its binaries are of the
+      same commits (and still match their recorded digests); otherwise the release has none for
+      it and such a node stays refused work, as before.
+    Copies into `stage`; returns the `nodes` document."""
+    nodes: dict = {}
+    if not (isinstance(front_commit, str) and re.fullmatch(r"[0-9a-f]{40}", front_commit)):
+        if given:
+            raise Refused("node binaries need the front's source commit, and this release's front "
+                          "has none on record")
+        return nodes
+    own = {name: sha_file(stage / "bin" / name) for name in _node_names(OWN_PLATFORM)
+           if (stage / "bin" / name).is_file()}
+    if "mentis-server.exe" in own:
+        nodes[OWN_PLATFORM] = {"commit": front_commit, "mars_commit": mars_commit, "dir": "bin",
+                               "files": own, "how": "this release's own binaries"}
+    named: dict[str, pathlib.Path] = {}
+    for item in given or []:
+        platform, sep, folder = str(item).partition("=")
+        if not sep or not re.fullmatch(r"[a-z0-9_]+-[a-z0-9_]+", platform) or not folder:
+            raise Refused(f"--node-from {item!r} is not PLATFORM=DIR (e.g. linux-x86_64=/path)")
+        if platform == OWN_PLATFORM:
+            raise Refused(f"{OWN_PLATFORM} node binaries are this release's own bin/")
+        if platform in named:
+            raise Refused(f"--node-from names {platform} twice")
+        named[platform] = pathlib.Path(folder)
+    for platform, folder in named.items():
+        server, mars, mcp = _node_names(platform)
+        for need in (server, mars, "PROVENANCE.json"):
+            if not (folder / need).is_file():
+                raise Refused(f"--node-from {platform}: {folder / need} does not exist")
+        prov = read_json(folder / "PROVENANCE.json") or {}
+        if prov.get("commit") != front_commit:
+            raise Refused(f"--node-from {platform}: its PROVENANCE.json says commit "
+                          f"{prov.get('commit')!r}, but this release's front is {front_commit}")
+        if prov.get("mars_commit") != mars_commit:
+            raise Refused(f"--node-from {platform}: its PROVENANCE.json says MARS "
+                          f"{prov.get('mars_commit')!r}, but this release's MARS is {mars_commit}")
+        if front_commit.encode() not in (folder / server).read_bytes():
+            raise Refused(f"--node-from {platform}: {server} does not embed commit {front_commit} "
+                          f"(a build from that commit does): it was built from something else")
+        target = stage / "nodes" / platform
+        target.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for name in (server, mars, mcp):
+            if (folder / name).is_file():
+                shutil.copy2(folder / name, target / name)
+                files[name] = sha_file(target / name)
+        nodes[platform] = {"commit": front_commit, "mars_commit": mars_commit,
+                           "dir": f"nodes/{platform}", "files": files,
+                           "how": prov.get("how") or "given with --node-from",
+                           "checked": "the server binary embeds the commit; MARS and the bridge "
+                                      "by PROVENANCE.json and digest"}
+    for platform, entry in ((base_doc or {}).get("nodes") or {}).items():
+        if platform in nodes or platform == OWN_PLATFORM or not base_dir:
+            continue
+        if entry.get("commit") != front_commit or entry.get("mars_commit") != mars_commit:
+            continue
+        source = base_dir / str(entry.get("dir") or "")
+        files = entry.get("files") or {}
+        if not files or any(not (source / n).is_file() or sha_file(source / n) != d
+                            for n, d in files.items()):
+            continue
+        target = stage / "nodes" / platform
+        target.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            shutil.copy2(source / name, target / name)
+        nodes[platform] = {**entry, "dir": f"nodes/{platform}",
+                           "how": f"carried from {base_doc.get('id')}: {entry.get('how')}"}
+    return nodes
+
+
 def cmd_build(cfg: Config, a) -> int:
     commit = _git(cfg, "rev-parse", f"{a.commit}^{{commit}}")
     subject = _git(cfg, "log", "-1", "--format=%s", commit)
@@ -1583,6 +1676,19 @@ def cmd_build(cfg: Config, a) -> int:
                                 "source_commit": named[comp]["commit"], "how": named[comp]["how"]}
         key = "|".join(str(components[c].get("digest") or components[c].get("sha256"))
                        for c in sorted(components))
+        # what a linked node of another build downloads (mars/node_update.rs)
+        base_doc = None
+        if base:
+            try:
+                base_doc = cfg.release(base)
+            except Exception:
+                base_doc = None
+        nodes = node_binaries(stage, front_src, named["mars"]["commit"],
+                              getattr(a, "node_from", None) or [],
+                              cfg.release_dir(base) if base else None, base_doc)
+        others = {p: e["files"] for p, e in nodes.items() if p != OWN_PLATFORM}
+        if others:
+            key += "|nodes:" + json.dumps(others, sort_keys=True)
         rid = (f"{time.strftime('%Y%m%d', time.localtime(int(commit_time)))}-{commit[:7]}-"
                f"{hashlib.sha256(key.encode()).hexdigest()[:8]}")
         if cfg.release_dir(rid).exists():
@@ -1600,6 +1706,7 @@ def cmd_build(cfg: Config, a) -> int:
                        "built_by": os.environ.get("MENTIS_BUILT_BY") or os.environ.get("USERNAME") or "",
                        "binaries_from": base},
             "components": components,
+            "nodes": nodes,
             "runtime": {"python": cfg.python, "packages_sha256": packages_digest(cfg.python),
                         "note": "the interpreter and its installed packages are shared by every "
                                 "environment and are not inside the release. This is their digest "
@@ -3864,6 +3971,9 @@ def main(argv=None) -> int:
     b.add_argument("--front-differs-ok")
     b.add_argument("--dist-from")
     b.add_argument("--dist-reason")
+    b.add_argument("--node-from", action="append", default=[], metavar="PLATFORM=DIR",
+                   help="another platform's node binaries (mentis-server, mars, mentis-mcp + "
+                        "PROVENANCE.json) for linked nodes to update from; repeatable")
     sub.add_parser("releases")
     sub.add_parser("verify").add_argument("release")
 

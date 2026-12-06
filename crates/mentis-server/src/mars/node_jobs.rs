@@ -222,6 +222,8 @@ pub struct Placer {
     taken: Arc<Mutex<HashMap<String, Taken>>>,
     /// Free space on the root's volume (a test may say otherwise).
     free: Arc<FreeSpace>,
+    /// Set while the node installs an update: no new job is taken (`node_update.rs`).
+    draining: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// An error answer to request `id`, with the kind the server reads.
@@ -291,7 +293,22 @@ impl Placer {
             slots: Arc::new(Mutex::new(vec![None; slots])),
             taken: Arc::new(Mutex::new(HashMap::new())),
             free: Arc::new(crate::source_service::free_space),
+            draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// Take no new job from now on (the node is updating); the jobs held run to their end.
+    pub fn drain(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many jobs this link holds now.
+    pub fn active(&self) -> usize {
+        self.taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     #[cfg(test)]
@@ -400,6 +417,11 @@ impl Placer {
             return Placed::Pass(line);
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
+        if self.draining.load(std::sync::atomic::Ordering::SeqCst) {
+            let why = "this node is installing its server's release and takes no new job";
+            crate::front::say(&format!("node: a job was refused here (unplaceable): {why}"));
+            return Placed::Answer(refusal(&id, "unplaceable", why));
+        }
         let this = self.clone();
         let placed = tokio::task::spawn_blocking(move || this.place(message)).await;
         match placed {
@@ -528,8 +550,25 @@ impl Placer {
                         format!("the workspace cannot be made: {e}"),
                     ))
                 })?;
-                if !ws.join(".git").exists() {
-                    let _ = std::fs::remove_dir_all(&ws);
+                // Only keep a checkout whose recorded source matches what the node declares NOW.
+                // Redeclaring `--job-repo` (A -> B) resets the checkout so objects retained from A
+                // can never satisfy `workspace: commit reachable` or checkout under B (B4c).
+                let marker = checkouts.join(format!(".{name}.source"));
+                let kept = ws.join(".git").exists()
+                    && std::fs::read_to_string(&marker).ok().as_deref() == Some(source.as_str());
+                if !kept {
+                    remove_tree(&ws).map_err(|e| {
+                        free_slot((
+                            "protocol_error",
+                            format!("the workspace cannot be reset: {e}"),
+                        ))
+                    })?;
+                    std::fs::write(&marker, source.as_bytes()).map_err(|e| {
+                        free_slot((
+                            "protocol_error",
+                            format!("the workspace source cannot be recorded: {e}"),
+                        ))
+                    })?;
                     let to = ws.display().to_string();
                     steps.push(step(
                         "workspace: clone",
@@ -545,9 +584,20 @@ impl Placer {
                         &checkouts,
                     ));
                 }
+                // From the source the node declares NOW, never a remembered `origin` URL.
                 steps.push(step(
                     "workspace: fetch",
-                    &["git", "fetch", "--quiet", "--force", "--tags", "origin"],
+                    &[
+                        "git",
+                        "fetch",
+                        "--quiet",
+                        "--force",
+                        "--prune",
+                        "--tags",
+                        "--",
+                        source,
+                        "+refs/heads/*:refs/remotes/origin/*",
+                    ],
                     &ws,
                 ));
                 // Whether this node's source has the commit at all: when it has not, the server
@@ -724,6 +774,54 @@ impl Placer {
         let mut sent = message.to_string().into_bytes();
         sent.push(b'\n');
         sent
+    }
+}
+
+/// Remove a slot checkout before cloning it fresh, clearing Windows read-only attributes on
+/// `.git/objects` so a packed repository is actually removed rather than silently kept.
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    if std::fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    clear_readonly(path);
+    std::fs::remove_dir_all(path)
+}
+
+fn clear_readonly(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = perms.mode();
+        let need = if meta.is_dir() { 0o700 } else { 0o200 };
+        if mode & need != need {
+            perms.set_mode(mode | need);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly(&entry.path());
+        }
     }
 }
 

@@ -37,12 +37,18 @@ class NativeDispatchAgent(ScriptedAgent):
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "mars/backends":
+            # B3d: MARS reports the runtime's sign-in as the agent itself said it (null =
+            # not reported). A runtime that says it is not signed in is still available.
+            signed_in = None
+            if os.environ.get("MENTIS_STAND_IN_SIGNED_OUT"):
+                signed_in = False
             return {
                 "backends": [
                     {
                         "id": "native-stand-in",
                         "name": "Native production stand-in",
                         "available": True,
+                        "authenticated": signed_in,
                         "supports": {"mcp": ["stdio"]},
                         "contract": {
                             # N3: MARS reports what it runs unasked (none here); without the
