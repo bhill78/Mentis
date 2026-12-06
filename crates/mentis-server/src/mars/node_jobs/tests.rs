@@ -25,7 +25,7 @@ impl Root {
 
 impl Drop for Root {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = remove_tree(&self.0);
     }
 }
 
@@ -312,11 +312,25 @@ async fn small_records_come_back_whole_and_the_rest_say_why_not() {
 async fn a_slot_keeps_its_checkout_and_clones_only_once() {
     let root = Root::new("reuse");
     let placer = Placer::new(config(&root, 1)).with_free(plenty);
-    std::fs::create_dir_all(root.0.join("slot-0").join("ws").join("mentis").join(".git")).unwrap();
+    let git = root.0.join("slot-0").join("ws").join("mentis").join(".git");
+    // A pre-existing checkout with no recorded source is reset and cloned fresh.
+    std::fs::create_dir_all(&git).unwrap();
     let wants = json!({"workspace": {"repo": "mentis", "commit": "abcdef1"}});
+    let first = forwarded(
+        placer
+            .apply(asked(1, "j1", wants.clone(), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert_eq!(first["params"]["steps"][0]["name"], "workspace: clone");
+    // Simulate `workspace: clone` completing, then finish the first job so the slot is free.
+    std::fs::create_dir_all(&git).unwrap();
+    let done = json!({"jsonrpc": "2.0", "id": 1, "result": {"jobId": "j1", "outcome": "succeeded"}})
+        .to_string();
+    let _ = placer.answer(done.into_bytes()).await;
+    // The next job for the same declared source keeps the checkout and skips cloning.
     let sent = forwarded(
         placer
-            .apply(asked(1, "j", wants, json!([{"argv": ["x"]}])))
+            .apply(asked(2, "j2", wants, json!([{"argv": ["x"]}])))
             .await,
     );
     assert_eq!(sent["params"]["steps"][0]["name"], "workspace: fetch");
@@ -729,4 +743,150 @@ async fn a_draining_node_takes_no_new_job_and_counts_the_held_ones_to_their_end(
     let done = json!({"jsonrpc": "2.0", "id": 7, "result": {"state": "succeeded", "steps": []}});
     placer.answer(format!("{done}\n").into_bytes()).await;
     assert_eq!(placer.active(), 0);
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Run a placed job's own workspace steps (as MARS would, in order), stopping at the first
+/// failure: which step failed, or `None`.
+fn run_workspace_steps(sent: &Value) -> Option<String> {
+    for step in sent["params"]["steps"].as_array().unwrap() {
+        let name = step["name"].as_str().unwrap_or("");
+        if !name.starts_with("workspace:") {
+            continue;
+        }
+        let argv: Vec<&str> = step["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        let ok = std::process::Command::new(argv[0])
+            .args(&argv[1..])
+            .current_dir(step["cwd"].as_str().unwrap())
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if !ok {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// B4c: a slot's checkout kept from an earlier `--job-repo` declaration fetches from the source
+/// the node declares now, so a commit only there is reachable (the old `origin` never had it).
+#[tokio::test]
+async fn a_kept_checkout_fetches_from_the_source_declared_now_not_its_old_origin() {
+    let root = Root::new("redeclared");
+    let sources = root.0.join("sources");
+    let a = sources.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    git_in(&a, &["init", "-q"]);
+    std::fs::write(a.join("f"), "1").unwrap();
+    git_in(&a, &["add", "f"]);
+    git_in(&a, &["commit", "-qm", "one"]);
+    let first = git_in(&a, &["rev-parse", "HEAD"]);
+    git_in(&sources, &["clone", "-q", "a", "b"]);
+    let b = sources.join("b");
+    std::fs::write(b.join("f"), "2").unwrap();
+    git_in(&b, &["commit", "-qam", "two"]);
+    let second = git_in(&b, &["rev-parse", "HEAD"]);
+
+    let declared = |source: &Path| {
+        let mut config = config(&root, 1);
+        config.repos = [("mentis".to_string(), source.display().to_string())].into();
+        Placer::new(config).with_free(plenty)
+    };
+    let job = |commit: &str| {
+        asked(1, "j", json!({"workspace": {"repo": "mentis", "commit": commit}}), json!([{"argv": ["x"]}]))
+    };
+    let sent = forwarded(declared(&a).apply(job(&first)).await);
+    assert_eq!(run_workspace_steps(&sent), None, "{sent}");
+    // The node now declares B; the checkout is reset and cloned from B so `second` is reachable.
+    let sent = forwarded(declared(&b).apply(job(&second)).await);
+    let steps = sent["params"]["steps"].as_array().unwrap();
+    assert!(steps.iter().any(|s| s["name"] == "workspace: clone"), "{sent}");
+    assert_eq!(run_workspace_steps(&sent), None, "{sent}");
+    // A subsequent job for B keeps B's checkout without cloning again.
+    let again = forwarded(declared(&b).apply(job(&second)).await);
+    let again_steps = again["params"]["steps"].as_array().unwrap();
+    assert!(again_steps.iter().all(|s| s["name"] != "workspace: clone"), "{again}");
+    assert_eq!(run_workspace_steps(&again), None, "{again}");
+}
+
+/// B4c (rev3 finding): after `--job-repo` changes from A to B, the current declaration is
+/// authoritative — a commit that existed only in A must be refused at `workspace: commit reachable`
+/// rather than accepted from objects retained in the old checkout.
+#[tokio::test]
+async fn a_redeclared_source_rejects_a_commit_that_existed_only_in_the_old_source() {
+    let root = Root::new("redeclared-old-only");
+    let sources = root.0.join("sources");
+    let a = sources.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    git_in(&a, &["init", "-q"]);
+    std::fs::write(a.join("f"), "common").unwrap();
+    git_in(&a, &["add", "f"]);
+    git_in(&a, &["commit", "-qm", "common"]);
+    git_in(&sources, &["clone", "-q", "a", "b"]);
+    let b = sources.join("b");
+
+    // Diverge A and B: `a_only` exists only in A, `b_only` exists only in B.
+    std::fs::write(a.join("f"), "a-only").unwrap();
+    git_in(&a, &["commit", "-qam", "a-only"]);
+    let a_only = git_in(&a, &["rev-parse", "HEAD"]);
+    // Pack A so Windows read-only `.git/objects/pack/*` files are exercised on checkout reset.
+    git_in(&a, &["gc", "--quiet"]);
+
+    std::fs::write(b.join("f"), "b-only").unwrap();
+    git_in(&b, &["commit", "-qam", "b-only"]);
+    let b_only = git_in(&b, &["rev-parse", "HEAD"]);
+
+    let declared = |source: &Path| {
+        let mut config = config(&root, 1);
+        config.repos = [("mentis".to_string(), source.display().to_string())].into();
+        Placer::new(config).with_free(plenty)
+    };
+    let job = |commit: &str| {
+        asked(
+            1,
+            "j",
+            json!({"workspace": {"repo": "mentis", "commit": commit}}),
+            json!([{"argv": ["x"]}]),
+        )
+    };
+
+    // First job clones and checks out `a_only` from A.
+    let sent = forwarded(declared(&a).apply(job(&a_only)).await);
+    assert_eq!(run_workspace_steps(&sent), None, "{sent}");
+
+    // Redeclare the repository to B: requesting the A-only commit must stop at REACH_STEP.
+    let sent = forwarded(declared(&b).apply(job(&a_only)).await);
+    assert_eq!(
+        run_workspace_steps(&sent).as_deref(),
+        Some(REACH_STEP),
+        "A-only commit {a_only} must not survive redeclaration to B: {sent}"
+    );
+
+    // A commit in B succeeds, reusing B's checkout without cloning again.
+    let sent = forwarded(declared(&b).apply(job(&b_only)).await);
+    let steps = sent["params"]["steps"].as_array().unwrap();
+    assert!(
+        steps.iter().all(|s| s["name"] != "workspace: clone"),
+        "subsequent job on the same declared source keeps the checkout: {sent}"
+    );
+    assert_eq!(run_workspace_steps(&sent), None, "{sent}");
+
+    // Requesting the A-only commit again on B is still refused at REACH_STEP.
+    let sent = forwarded(declared(&b).apply(job(&a_only)).await);
+    assert_eq!(
+        run_workspace_steps(&sent).as_deref(),
+        Some(REACH_STEP),
+        "A-only commit {a_only} remains unreachable on B: {sent}"
+    );
 }
