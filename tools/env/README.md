@@ -347,9 +347,11 @@ is the owner's words, recorded first: `--acceptance-override "..."` here,
   dispatcher recorded that no other runtime could take it.
 - **Merge ACCEPTs.** An ACCEPT of a merge says what was reviewed: `record ... --base <the commit
   below everything it covered>` (it covers `base..head`), or `--whole-history`.
-- **Overrides.** An override names the candidate or its release, each rejected commit, and each
-  refused commit merged in from elsewhere. Its record lists what it waived, and a later review of
-  a head that merely contains a waived commit does not cover it.
+- **Merge ACCEPTs (continued).** `--whole-history` also vouches for commits an override waived.
+- **Overrides.** An override waives exactly what the owner names: the candidate or its release, and
+  every commit the refusal lists. Its record lists what it waived. A later review of anything built
+  on top of a waived commit does not cover it. A review of the overridden candidate itself still
+  covers that candidate's own line.
 - **Stale hooks.** A clone's hook that is older than the installed gate, or than the environments
   file it was installed from, refuses until re-installed (`acceptance.py install-hook --repo
   <clone>`).

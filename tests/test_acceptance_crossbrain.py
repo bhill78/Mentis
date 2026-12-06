@@ -294,9 +294,30 @@ def test_a_superseded_mentis_pass_does_not_count(mworld):
     assert w.push().returncode != 0
 
 
+def test_a_waived_commit_on_the_line_is_not_covered_by_a_later_unrelated_review(mworld):
+    """Review finding A: a commit let through by an override sits on the integration line; a later,
+    unrelated Work branched from that line has it on its own first-parent line, and its review
+    still does not cover it."""
+    w = _two_brains(mworld)
+    (w.repo / "b.txt").write_text("direct\n")
+    _git(w.repo, "commit", "-qam", "direct unreviewed commit on integration")
+    waived = _git(w.repo, "rev-parse", "HEAD").stdout.strip()
+    assert w.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner lets {waived[:7]} through once"}).returncode == 0
+    _git(w.repo, "checkout", "-q", "-B", "work", "test/integration")
+    (w.repo / "a.txt").write_text("work\n")
+    _git(w.repo, "commit", "-qam", "unrelated Work")
+    head = _git(w.repo, "rev-parse", "HEAD").stdout.strip()
+    _git(w.repo, "checkout", "-q", "test/integration")
+    w.dd.verdict("V1", head)
+    top = w.merge(head)
+    why = ac.uncovered(w.s, w.repo, top)
+    assert any(x.startswith(waived[:12]) for x in why), why
+    assert not any(x.startswith(head[:12]) for x in why), why
+
+
 # -- the owner's override is bound to what it names ---------------------------------------------
 
-def test_an_override_must_name_the_candidate_and_each_rejection_it_waives(world):
+def test_an_override_waives_exactly_the_commits_the_owner_names(world):
     rejected = world.lane("lane1")
     world.verdict(rejected, "CHANGES NEEDED")
     other = world.lane("lane2", files=("b.txt",))
@@ -306,10 +327,10 @@ def test_an_override_must_name_the_candidate_and_each_rejection_it_waives(world)
     assert r.returncode != 0 and "do not name the commit" in r.stderr
     r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"I authorize {m[:7]}"})
     assert r.returncode != 0 and f"{rejected[:12]} is rejected" in r.stderr
-    # unaccepted work merged in from elsewhere is not waived by naming the candidate either
-    assert f"{other[:12]} is not on {m[:12]}'s own line" in r.stderr
+    assert f"{other[:12]} is not accepted" in r.stderr, "unnamed unaccepted work does not ride along"
+    assert "name each of:" in r.stderr and rejected[:9] in r.stderr and other[:9] in r.stderr
     r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"I authorize {m[:7]}, including rejected {rejected[:9]}"})
-    assert r.returncode != 0 and f"{other[:12]} is not on" in r.stderr and "is rejected" not in r.stderr
+    assert r.returncode != 0 and f"{other[:12]} is not accepted" in r.stderr and "is rejected" not in r.stderr
     assert not world.s.overrides.exists() or not world.s.overrides.read_text().strip(), \
         "an override that cannot be applied is not recorded"
     r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE":
@@ -320,11 +341,36 @@ def test_an_override_must_name_the_candidate_and_each_rejection_it_waives(world)
     assert {rejected[:12], other[:12]} <= set(row["waived"])
 
 
-def test_naming_the_candidate_waives_its_own_unaccepted_line(world):
-    own = world.lane("lane1")
-    _git(world.repo, "merge", "-q", "--ff-only", own)            # the candidate's own line
-    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {own[:7]}"})
+def test_work_fast_forwarded_onto_the_line_is_not_waived_by_naming_the_candidate(world):
+    """Review finding B: a stranger fast-forwarded in sits on the candidate's first-parent line."""
+    mine = world.lane("lane1")                                   # branched before the stranger
+    world.verdict(mine, "ACCEPT")
+    stranger = world.lane("lane2", files=("b.txt",))
+    _git(world.repo, "merge", "-q", "--ff-only", stranger)       # on the candidate's first-parent line
+    m = world.merge(mine)
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {m[:7]}"})
+    assert r.returncode != 0 and f"{stranger[:12]} is not accepted" in r.stderr
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {m[:7]} and lane2 {stranger[:7]}"})
     assert r.returncode == 0, r.stderr
+
+
+def test_every_refusal_line_form_names_its_commit():
+    """Review finding C: every line form `uncovered` and `ci_blockers` write, behind either release
+    tool prefix, yields its commit (and whether it is a rejection)."""
+    c = "0123456789ab"
+    lines = {
+        f'{c} "subject" has no current ACCEPT (on it or a head containing it) and is not a clean merge': False,
+        f"{c} (lane1) has a current CHANGES NEEDED from rev2 (t) and no later ACCEPT of a head containing it": True,
+        f"{c} (lane1, slice 'x') has a current CHANGES NEEDED from rev2 (t) and no later slice ACCEPT": True,
+        f"{c} (lane1) requires slice 'x', which has no current ACCEPT": True,
+        f"{c} has no local CI result on required platform win (MARS: how)": False,
+        f"{c}'s current local CI result on required platform win is failed": False,
+        f"{c}'s local CI pass on win was produced by a ci/local_ci.py no reviewer accepted": False,
+    }
+    for text, rejected in lines.items():
+        for prefix in ("", f"acceptance (mars {c}): ", f"local CI (mars {c}): "):
+            assert ac.refused_commits([prefix + text]) == [(c, rejected)], prefix + text
+    assert ac.refused_commits(["the Brain whose reviews count (x) could not be read: e"]) == []
 
 
 def test_the_release_tool_override_names_the_release_and_each_rejection(world, monkeypatch):

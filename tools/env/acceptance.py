@@ -58,9 +58,10 @@ everything below it not already accepted. Other ACCEPTs, a Mentis review pass in
 their head's history (a Work reviewed once as a whole, its delegated parts merged in). A commit
 an owner's override WAIVED is the exception: the override record lists every commit it let
 through (`waived`), and such a commit is covered only by evidence that states it: a verdict on
-it, a `--base` range or `--whole-history` that holds it, or a Mentis pass whose head's
-first-parent line holds it (the reviewed Work's own commits). A later review of a head that
-merely contains it, such as a Work that merged the integration line it sits on, never does.
+it, a `--base` range or `--whole-history` that holds it, or a Mentis pass of the very candidate
+that was overridden (or a commit below it) whose first-parent line holds it (the Work reviewed,
+then let through before its review could be read). A review of anything built on top of an
+overridden candidate, such as a later Work branched from the line it reached, never does.
 
 WHERE IT IS ENFORCED. The pre-push hook (installed into the repository's common hooks folder,
 so every worktree of that repository has it) refuses a push to a protected ref unless the
@@ -70,13 +71,14 @@ whose commit is not covered. The integration scripts check before they merge and
 they push. The only exception is the owner's override: `MENTIS_ACCEPTANCE_OVERRIDE="<the
 owner's words>"` for a push, `--acceptance-override "<the owner's words>"` for the release
 tool, each appended to the overrides record before anything happens; when it cannot be
-recorded, nothing happens. The words must name, by an id of at least 7 characters, the commit
-they override (or the release, whose id carries it), every REJECTED commit (current CHANGES
-NEEDED, unanswered requested slice) they waive, and every other refused commit that is not on
-the candidate's own first-parent line (work merged in from elsewhere, another repository's
-component); otherwise the override is neither recorded nor applied (maintenance 2026-12-06: an
-override for one candidate also waived a commit reported as rejected that the words never
-named). The record lists every commit it waived (`waived`; see WHAT AN ACCEPT COVERS). `git push --no-verify` skips any client hook: the release
+recorded, nothing happens. An override waives exactly what the owner names: the words must name,
+by an id of at least 7 characters, the commit they override (or the release, whose id carries
+it) and EVERY commit the refusal names, rejected or merely unaccepted, in any repository; the
+refusal lists the ids to name. Otherwise the override is neither recorded nor applied
+(maintenance 2026-12-06: an override for one candidate also waived a commit reported as rejected
+that the words never named). The record lists every commit it waived (`waived`; see WHAT AN
+ACCEPT COVERS). A refusal that names no commit (a Brain or record that cannot be read) is waived
+by naming the candidate, and waives nothing by id. `git push --no-verify` skips any client hook: the release
 tool's own check still refuses to deploy what the hook would have refused. A hook records the
 installed gate and environments file it was copied from (`installed_from`); when that gate's
 code or resolved settings have changed since, or a hook does not say (installed before
@@ -883,36 +885,29 @@ def refused_commits(why: list) -> list:
     out: dict = {}
     for line in why:
         text = re.sub(r"^(acceptance|local CI) \([^)]*\): ", "", str(line).strip())
-        m = re.match(r"([0-9a-f]{12})[ \"(]", text + " ")
+        m = re.match(r"([0-9a-f]{12})[ \"(']", text + " ")
         if m:
             out[m.group(1)] = out.get(m.group(1), False) or any(k in text for k in _REJECTION_MARKS)
     return list(out.items())
 
 
-def override_unmet(words: str, commit: str, why: list, line=()) -> list:
+def override_unmet(words: str, commit: str, why: list) -> list:
     """Why the owner's words cannot override refusal `why` for `commit`, or [] (maintenance
     2026-12-06: an override of the SVG candidate also waived, unnamed, a commit the push hook
-    reported as rejected). The words must name:
-      - the candidate (its id, or its release, whose id carries it);
-      - every REJECTED commit the refusal names;
-      - every other refused commit that is not on the candidate's own line (`line`: the
-        candidate's first-parent commits): work merged in from elsewhere, or another
-        repository's component, is waived only where the owner named it.
-    Naming the candidate covers its own unaccepted, unrejected commits."""
+    reported as rejected). An override waives exactly what the owner names: the candidate (its id,
+    or its release, whose id carries it) and EVERY commit the refusal names, rejected or merely
+    unaccepted, each by an id of at least 7 characters. Nothing rides along unnamed."""
     out = []
     if not _named(words, commit):
         out.append(f"the owner's words do not name the commit they override ({commit[:12]}): name it, "
                    f"or its release")
-    own = {c[:12] for c in line} | {commit[:12]}
-    for c, rejected in refused_commits(why):
-        if _named(words, c):
-            continue
-        if rejected:
-            out.append(f"{c} is rejected: an override waives a rejection only when the owner's words "
-                       f"name that commit")
-        elif c not in own:
-            out.append(f"{c} is not on {commit[:12]}'s own line (work merged in from elsewhere): an "
-                       f"override waives it only when the owner's words name that commit")
+    missing = [(c, rejected) for c, rejected in refused_commits(why) if not _named(words, c)]
+    for c, rejected in missing:
+        out.append(f"{c} is {'rejected' if rejected else 'not accepted'}: an override waives it only "
+                   f"when the owner's words name that commit")
+    if missing:
+        out.append("to override, the owner's words name each of: "
+                   + " ".join(sorted({c[:9] for c, _ in missing})))
     return out
 
 
@@ -1044,35 +1039,39 @@ def _revs(repo, cache: dict, *args) -> set:
     return cache[args]
 
 
-def _span(repo, a: dict, cache: dict, waived: "set | frozenset" = frozenset()) -> set:
+def _span(repo, a: dict, cache: dict, waived: "dict | None" = None) -> set:
     """The commits an ACCEPT `a` covers (maintenance 2026-12-06: acceptance is bound to the changes
     reviewed, so unrelated, unaccepted or rejected work cannot inherit it through integration):
       - a verdict recorded with `base`: the commits between `base` and its head (`base..head`);
       - any other verdict, a Mentis review pass included: its head's history (a lane head, or a
         Work or batch reviewed as a whole, its delegated parts merged in);
-      - EXCEPT a commit an owner's override WAIVED (`waived`: the override record lists every
-        refused commit it waived). The owner let it through once; nobody accepted it. It is
-        covered only by evidence that states it: a verdict on it, a `base..head` range or
-        `--whole-history` that holds it, or a Mentis pass whose head's first-parent line holds it
-        (the reviewed Work's own commits). A later review of a head that merely contains it (a
-        Work that merged the integration line it sits on) never covers it."""
+      - EXCEPT a commit an owner's override WAIVED (`waived`: {commit: the candidates whose
+        overrides waived it}). The owner let it through once; nobody accepted it. It is covered
+        only by evidence that states it: a verdict on it, a `base..head` range or `--whole-history`
+        that holds it, or a Mentis pass of the very candidate that was overridden (or of a commit
+        below it) whose first-parent line holds it: the Work reviewed, then let through ahead of
+        its review being readable. A review of anything built on top of an overridden candidate
+        (a later Work branched from the line it reached) never covers it."""
     head = a["head"]
     full = _revs(repo, cache, head, f"^{a['base']}") if a.get("base") else _revs(repo, cache, head)
     if not waived or a.get("base") or a.get("whole"):
         return full
-    hidden = (waived & full) - {head}
+    hidden = {c for c in waived if c in full and c != head}
     if hidden and a.get(BRAIN_MARK):
-        hidden -= _revs(repo, cache, "--first-parent", head)
+        line = _revs(repo, cache, "--first-parent", head)
+        hidden = {c for c in hidden
+                  if not (c in line and any(cand == head or _ancestor(repo, head, cand) for cand in waived[c]))}
     return full - hidden if hidden else full
 
 
-def waived_commits(s: Settings, repo) -> set:
-    """Every commit an owner's override recorded as waived (`waived` in the overrides record),
-    resolved in `repo` (another repository's ids resolve to nothing here). Older records, made
-    before overrides listed what they waived, list nothing. An unreadable record refuses."""
+def waived_commits(s: Settings, repo) -> dict:
+    """{commit: the candidate commits whose recorded overrides waived it} (`waived` and `commit` in
+    the overrides record), resolved in `repo` (another repository's ids resolve to nothing here).
+    Older records, made before overrides listed what they waived, list nothing. An unreadable
+    record refuses."""
     if not s.overrides.exists():
-        return set()
-    ids = []
+        return {}
+    rows = []
     for n, line in enumerate(s.overrides.read_text("utf-8").splitlines(), 1):
         if not line.strip():
             continue
@@ -1080,8 +1079,18 @@ def waived_commits(s: Settings, repo) -> set:
             row = json.loads(line)
         except ValueError:
             raise NotCovered(f"{s.overrides} line {n} is not JSON: what the owner waived cannot be read")
-        ids += [str(x) for x in (row.get("waived") or []) if isinstance(x, str)]
-    return set(_resolve_many(repo, ids).values()) if ids else set()
+        ids = [str(x) for x in (row.get("waived") or []) if isinstance(x, str)]
+        if ids:
+            rows.append((str(row.get("commit") or ""), ids))
+    if not rows:
+        return {}
+    full = _resolve_many(repo, [c for cand, ids in rows for c in [cand, *ids]])
+    out: dict = {}
+    for cand, ids in rows:
+        for i in ids:
+            if full.get(i):
+                out.setdefault(full[i], set()).add(full.get(cand) or "")
+    return out
 
 
 def _skipped_words(commit: str, skipped: list) -> list:
@@ -1380,7 +1389,7 @@ def pre_push(s: Settings, repo, lines) -> int:
     text = "; ".join(f"{ref} <- {sha[:12]}: " + " | ".join(w) for ref, sha, w in refused)
     if words:
         unmet = [f"{ref} <- {sha[:12]}: {u}" for ref, sha, w in refused
-                 for u in override_unmet(words, sha, w, _revs(repo, {}, "--first-parent", sha))]
+                 for u in override_unmet(words, sha, w)]
         if unmet:
             print("ACCEPTANCE GATE: the owner's override does not cover this push, nothing was pushed: "
                   + "; ".join(unmet) + ". Refused: " + text, file=sys.stderr)
@@ -1426,7 +1435,8 @@ def main(argv=None) -> int:
                                   "on): the ACCEPT covers only base..head. A correction of a rejected head "
                                   "names a base BELOW that head, or the rejection stays unanswered")
     r.add_argument("--whole-history", dest="whole", action="store_true",
-                   help="the review covered everything below the head not already accepted (a merge needs this or --base)")
+                   help="the review covered everything below the head not already accepted, INCLUDING any commit an "
+                        "owner's override waived (a merge needs this or --base)")
     rs = sub.add_parser("request-slice", help="declare a required slice review for a head")
     rs.add_argument("--head", required=True)
     rs.add_argument("--lane", required=True)
