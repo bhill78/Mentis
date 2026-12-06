@@ -4292,7 +4292,14 @@ class Conversations:
                   if lapse else None)
         present = bool(satisfied_by or replies)
         if (exp["detail"] or {}).get("reconsideration"):
-            present = withdrawn is not None or any(
+            # Closed by the owner's choice or withdrawal -- or by ITS ASKER
+            # taking it back (`withdraw_decision`: a lapse written by whoever
+            # asked). That lapse answers nothing and selects nothing, so every
+            # finding stays as it was and `answered`/`withdrawn` stay false;
+            # it only stops the question being owed. Anybody else's lapse
+            # does not close a findings decision.
+            present = withdrawn is not None or (
+                lapse is not None and lapse["actor"] == exp["actor"]) or any(
                 a["act"] == "expectation-met"
                 and a["actor"] == responder
                 and "selections" in (a["detail"] or {})
