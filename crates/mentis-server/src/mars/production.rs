@@ -1032,6 +1032,15 @@ pub fn compose_decided(
     request.context.field_sources = Some(super::provenance::sources(&field_binding));
     request.context.field_binding = Some(field_binding);
     request.decision.selection_inputs = selection_inputs(&selected)?;
+    // What this invocation asks the runtime to leave out, recorded with the start, so a MARS that
+    // reports nothing of it is seen to have ignored it (`runtime_config` on the run's end).
+    {
+        let asked = exclusions(request.provenance.constraints.as_ref())?;
+        request.decision.selection_inputs.set(
+            "exclude_config",
+            Py::List(asked.iter().map(|name| Py::str(name)).collect()),
+        );
+    }
     request.decision.selection_because = selected.because.join("; ");
     request.context.workspace = Some(workspace.clone());
     request.context.node = Some(selected.placement.node.clone());

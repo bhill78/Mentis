@@ -2639,13 +2639,24 @@ impl Link {
         let mut state = self.lock();
         if let Some(method) = method {
             if method == NODE_METHOD && self.remote() {
-                // The node's hello: what it is, from its own side.
+                // The node's hello: what it is, from its own side. It comes again every
+                // `machine::REFRESH` with a fresh measurement.
+                let commit_of = |facts: Option<&Value>| {
+                    facts.and_then(|f| f.get("commit")).and_then(Value::as_str).map(str::to_owned)
+                };
+                let first = state.facts.is_none();
+                let was = commit_of(state.facts.as_ref());
                 state.facts = message.get("params").cloned();
                 state.facts_at = Some(now());
                 // A node of another build that takes updates is offered this release's binaries
                 // for its platform (`node_update.rs`); until it comes back on this build, no work
-                // is placed on it (`build_differs`).
-                let offered = node_update::offer(&self.node, state.facts.as_ref());
+                // is placed on it (`build_differs`). Offered once per link, or when the node says
+                // another build -- never again with each refreshed hello.
+                let offered = if first || was != commit_of(state.facts.as_ref()) {
+                    node_update::offer(&self.node, state.facts.as_ref())
+                } else {
+                    None
+                };
                 drop(state);
                 if let Some(offered) = offered {
                     say(&format!(

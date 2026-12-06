@@ -398,9 +398,8 @@ pub struct Running {
     pub address: SocketAddr,
     pub shared: Arc<Shared>,
     listener: TcpListener,
-    /// The node-only listener (`MENTIS_NODE_LISTEN`), when node links are on and it could bind.
-    pub node_address: Option<SocketAddr>,
-    node_listener: Option<TcpListener>,
+    /// Where the node-only listener (`MENTIS_NODE_LISTEN`) binds, when node links are on.
+    pub node_listen: Option<SocketAddr>,
     drain_limit: Duration,
 }
 
@@ -442,14 +441,37 @@ impl Running {
         let Running {
             shared,
             listener,
-            node_listener,
+            node_listen,
             drain_limit,
             ..
         } = self;
-        if let Some(node_listener) = node_listener {
+        if let Some(at) = node_listen {
             let nodes = shared.clone();
             tokio::spawn(async move {
                 let mut stopping = nodes.stop_requested.subscribe();
+                // Bind, retrying every 30 s while the address is not up; said once per reason.
+                let mut said: Option<String> = None;
+                let node_listener = loop {
+                    match TcpListener::bind(at).await {
+                        Ok(bound) => {
+                            say(&format!("node listener: on {at}, serving execution nodes only"));
+                            break bound;
+                        }
+                        Err(error) => {
+                            let why = error.to_string();
+                            if said.as_deref() != Some(why.as_str()) {
+                                say(&format!(
+                                    "node listener: cannot listen on {at} yet ({why}); trying again every 30 s"
+                                ));
+                                said = Some(why);
+                            }
+                        }
+                    }
+                    tokio::select! {
+                        () = turned_on(&mut stopping) => return,
+                        () = tokio::time::sleep(Duration::from_secs(30)) => {}
+                    }
+                };
                 loop {
                     tokio::select! {
                         () = turned_on(&mut stopping) => break,
@@ -811,31 +833,24 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     {
         say(&format!("owner setup: /owner/setup?code={code}"));
     }
-    // The node-only listener: only with node links on. A failure to bind leaves the server
-    // serving as before, and says why (a tailnet address that is not up yet, say).
-    let mut node_listener = None;
-    if shared.mars.links_enabled() {
+    // The node-only listener: only with node links on. It binds in `serve`, and keeps trying
+    // while its address is not up (a tailnet that starts after this server, say).
+    let node_listen = if shared.mars.links_enabled() {
         match node_listen_address(std::env::var(NODE_LISTEN_ENV).ok().as_deref()) {
-            Ok(Some(at)) => match TcpListener::bind(at).await {
-                Ok(bound) => {
-                    say(&format!("node listener: on {at}, serving execution nodes only"));
-                    node_listener = Some(bound);
-                }
-                Err(error) => say(&format!(
-                    "node listener: could not listen on {at} ({error}); nodes can link only on this server's own address"
-                )),
-            },
-            Ok(None) => {}
-            Err(why) => say(&format!("node listener: not started: {why}")),
+            Ok(at) => at,
+            Err(why) => {
+                say(&format!("node listener: not started: {why}"));
+                None
+            }
         }
-    }
-    let node_address = node_listener.as_ref().and_then(|bound| bound.local_addr().ok());
+    } else {
+        None
+    };
     Ok(Running {
         address,
         shared,
         listener,
-        node_address,
-        node_listener,
+        node_listen,
         drain_limit: config.drain_limit,
     })
 }
