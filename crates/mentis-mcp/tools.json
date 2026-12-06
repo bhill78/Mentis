@@ -3290,7 +3290,7 @@
      },
      "node": {
       "type": "string",
-      "description": "only when the owner, or the work itself, needs a particular linked machine: that execution node's id. A constraint: the work runs there or is refused, never moved to another node"
+      "description": "only when the owner, or the work itself, needs a particular linked machine: that execution node's id. A constraint: the work runs there or is refused, never moved to another node. It does not inherit this work's workspace (that is on another machine): name `repository` if it needs one"
      },
      "constraint_basis": {
       "type": "string",

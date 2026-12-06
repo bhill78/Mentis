@@ -1829,7 +1829,7 @@ pub(crate) fn delegate(
              thinking it needs, not its size) if the work needs more"
         ));
     }
-    // `constraint_of`: what the request records of its runtime, model and effort.
+    // `constraint_of`: what the request records of its runtime, model, effort and node.
     let constrained = if runtime.is_some()
         || named.model.is_some()
         || named.effort.is_some()

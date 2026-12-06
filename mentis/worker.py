@@ -4925,7 +4925,10 @@ ACT_TOOLS = [
                                         "machine: that execution node's id. "
                                         "A constraint: the work runs there or "
                                         "is refused, never moved to another "
-                                        "node"},
+                                        "node. It does not inherit this work's "
+                                        "workspace (that is on another "
+                                        "machine): name `repository` if it "
+                                        "needs one"},
                 "constraint_basis": {"type": "string",
                                      "description": "the Turn of whoever asked "
                                                     "for this work that decided "
