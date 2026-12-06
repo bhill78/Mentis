@@ -373,7 +373,21 @@ Positive case and near-miss, with synthetic ids:
 
 ---
 
-## 6. Evidence limits of this map
+## 6. Where this is in the Brain
+
+Recorded, not adopted, not established, asking nobody anything (the plan's B0 "referenced case study
+in the Brain"):
+
+| Entry | Kind | What it holds |
+|---|---|---|
+| `ent-563e25c9cc61` | `finding` | the rail case study: what is proven, what is not, containment vs. prevention, and why no live detector could notice it (act `opr-456226ecf9da`) |
+| `ent-1ff7f6c7d683` | `hypothesis` | that the rail route declined for the same class of reason as the Needs You route, **with its falsifier** — the one causal claim this map declines to make (act `opr-fff76028ea26`) |
+| `ent-9108849c54ac` | `finding` | the smallest missing recognition case and the larger ones not selected (act `opr-c44428ffac4b`) |
+
+Each names this part's request `opr-314b143289be` under `regards`, and its basis is the real
+evidence, not this document.
+
+## 7. Evidence limits of this map
 
 Stated so nothing here is read as more than it is.
 
