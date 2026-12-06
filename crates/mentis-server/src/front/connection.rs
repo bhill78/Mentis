@@ -256,6 +256,17 @@ async fn request(
                 None => (give(client, answer).await, "node-link:refused".into()),
             };
         }
+        if method == "GET"
+            && let Some(rest) = path.strip_prefix(crate::mars::node_update::BINARIES_PREFIX)
+        {
+            return match node_binary(peer, &head, &links, rest) {
+                Ok((file, length)) => {
+                    let next = stream_file(client, &file, length, client_closes).await;
+                    (next, "node-binaries".into())
+                }
+                Err(answer) => (give(client, answer).await, "node-binaries:refused".into()),
+            };
+        }
         if method == "POST" && path == crate::mars::node::PAIR_PATH {
             let answer = node_pair(client, peer, &head, buffer, still_unread, &links).await;
             return (give(client, answer).await, "node-pair".into());
@@ -1555,6 +1566,41 @@ fn node_link(
     }
 }
 
+/// `GET /api/node/binaries/<platform>/<name>`: one file of the serving release's node binaries
+/// (`mars/node_update.rs`), to a live node token, from loopback or the tailnet only.
+fn node_binary(
+    peer: SocketAddr,
+    head: &Head,
+    links: &crate::mars::links::Links,
+    rest: &str,
+) -> Result<(std::path::PathBuf, u64), Written> {
+    let refuse = |code: u16, why: &str| {
+        let body = format!("{{\"error\": {}}}", answers::json_string(why));
+        answers::send_json(code, &body, head.content_length_if_framed() > 0, true)
+    };
+    if !crate::mars::node::loopback_or_tailnet(peer.ip()) {
+        return Err(refuse(403, "a node downloads over loopback (an SSH tunnel) or the tailnet"));
+    }
+    let token = head
+        .get("Authorization")
+        .and_then(|auth| {
+            auth.get(..7)
+                .filter(|scheme| scheme.eq_ignore_ascii_case("bearer "))
+                .map(|_| auth[7..].trim())
+        })
+        .unwrap_or("");
+    let Some(admitted) = links.admit(token) else {
+        return Err(refuse(401, "no live node token"));
+    };
+    match crate::mars::node_update::served_file(rest) {
+        Some(found) => {
+            say(&format!("node {}: downloading {rest}", admitted.node));
+            Ok(found)
+        }
+        None => Err(refuse(404, "the serving release carries no such node binary")),
+    }
+}
+
 /// `POST /api/node/pair` `{"code": <secret>}`: a one-time code for a node token, from loopback or
 /// the tailnet only. The token goes back once, in this answer; only its digest is kept.
 async fn node_pair(
@@ -1947,6 +1993,35 @@ async fn give(client: &mut TcpStream, answer: Written) -> Next {
         Next::End
     } else {
         Next::Another
+    }
+}
+
+/// A file's bytes as `application/octet-stream`, `length` long.
+async fn stream_file(
+    client: &mut TcpStream,
+    path: &std::path::Path,
+    length: u64,
+    closes: bool,
+) -> Next {
+    use tokio::io::AsyncReadExt;
+
+    if client.write_all(&answers::binary_head(length)).await.is_err() {
+        return Next::End;
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return Next::End;
+    };
+    let mut buf = vec![0_u8; 64 * 1024];
+    let mut sent = 0_u64;
+    loop {
+        let Ok(n) = file.read(&mut buf).await else { return Next::End };
+        if n == 0 {
+            return if closes || sent != length { Next::End } else { Next::Another };
+        }
+        sent += n as u64;
+        if client.write_all(&buf[..n]).await.is_err() {
+            return Next::End;
+        }
     }
 }
 

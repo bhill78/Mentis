@@ -110,9 +110,17 @@ FILE_DOORS = {
            "`artifacts/sha256/<2>/<digest>` and writes one newly reserved ZIP in the system "
            "temporary directory for bounded response streaming; neither path can name the database"),
     "mentis-server/src/front/connection.rs": (
-        2, "the export handler's newly reserved system-temporary ZIP is opened read-only for "
+        3, "the export handler's newly reserved system-temporary ZIP is opened read-only for "
            "bounded socket streaming and removed after the response or a failed send; it is never "
-           "a caller path or inside the Brain"),
+           "a caller path or inside the Brain; and a node binary of the serving release (a file "
+           "its RELEASE.json `nodes` lists, inside the release folder, `mars/node_update.rs`) "
+           "opened read-only for a node token's download"),
+    "mentis-server/src/mars/node_update.rs": (
+        11, "the serving release's own RELEASE.json read and its listed node binaries' metadata "
+           "(inside the release folder); on a node, only under its own `--binaries-root`: "
+           "`current`/`previous`/`rejected` read, written and (current, previous) removed for a "
+           "rollback, downloaded files written into "
+           "`.incoming-<commit>` and read back for their SHA-256 and embedded commit"),
     "mentis-server/build.rs": (
         5, "build-time only: the checkout's `.git` indirection, HEAD, loose ref and packed refs "
            "are read to embed the exact build commit; build scripts cannot receive a Brain path"),

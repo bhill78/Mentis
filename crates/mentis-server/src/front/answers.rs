@@ -115,6 +115,16 @@ pub fn download_head(length: u64, filename: &str) -> Vec<u8> {
     head.into_bytes()
 }
 
+/// The head of a node binary's download (`GET /api/node/binaries/...`).
+pub fn binary_head(length: u64) -> Vec<u8> {
+    let mut head = status_block(200, phrase(200), false);
+    head.push_str(&format!(
+        "Content-Type: application/octet-stream\r\nContent-Length: {length}\r\n\
+         Cache-Control: no-store\r\n\r\n"
+    ));
+    head.into_bytes()
+}
+
 /// `_Handler._send`. A status of 400 or more closes, and so does an answer whose request's body
 /// went unread. `client_closes` is the client's own `Connection: close`, which Python honours
 /// without saying so in a header.
