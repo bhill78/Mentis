@@ -340,6 +340,22 @@ test`, `promote` and `production` refuse a release whose commit is not covered. 
 is the owner's words, recorded first: `--acceptance-override "..."` here,
 `MENTIS_ACCEPTANCE_OVERRIDE="..."` for a push.
 
+**Bound to what was reviewed (maintenance 2026-12-06).**
+- **Reviews from both Brains.** Mentis's review verdicts count from TEST's and DAY-TO-DAY's
+  Brains (`mentis_reviews.environments`, read-only). Work coordinated in DAY-TO-DAY therefore
+  deploys to TEST on its own review there. A review on the author's runtime counts only when the
+  dispatcher recorded that no other runtime could take it.
+- **Merge ACCEPTs.** An ACCEPT of a merge says what was reviewed: `record ... --base <the commit
+  below everything it covered>` (it covers `base..head`), or `--whole-history`.
+- **Merge ACCEPTs (continued).** `--whole-history` also vouches for commits an override waived.
+- **Overrides.** An override waives exactly what the owner names: the candidate or its release, and
+  every commit the refusal lists. Its record lists what it waived. A later review of anything built
+  on top of a waived commit does not cover it. A review of the overridden candidate itself still
+  covers that candidate's own line.
+- **Stale hooks.** A clone's hook that is older than the installed gate, or than the environments
+  file it was installed from, refuses until re-installed (`acceptance.py install-hook --repo
+  <clone>`).
+
 **Local CI** (owner, 2026-12-04: no GitHub-hosted compute and no other CI service; coverage is
 preserved, never waived). MARS's `.github/workflows/ci.yml` is disabled and kept as the
 description of its checks; `ci/local_ci.py run` (in MARS) runs exactly those steps on the machine
