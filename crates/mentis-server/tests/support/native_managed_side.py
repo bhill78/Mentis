@@ -139,7 +139,7 @@ def seed(root: str) -> None:
             "ack": "unrestricted-host/v1",
             "selected_by": owner,
         }
-    if mode in {"named-node-local", "named-node-unlinked", "named-node-refused"}:
+    if mode in {"named-node-local", "named-node-unlinked", "named-node-refused", "named-node-signed-out"}:
         # THE REQUEST NAMES ITS EXECUTION NODE AND RUNTIME, recorded exactly as a post records them.
         from mentis.web.dispatch import constraint_of
 

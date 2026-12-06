@@ -240,6 +240,27 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
         "{start:?}"
     );
 
+    // B3d: a named runtime its node's MARS reports NOT SIGNED IN (the agent's own report) is
+    // refused before anything starts, and the act says why; it never starts to fail on
+    // `auth_required` after the run began.
+    unsafe { std::env::set_var("MENTIS_STAND_IN_SIGNED_OUT", "1") };
+    let signed_out = dispatched("named-node-signed-out").await;
+    unsafe { std::env::remove_var("MENTIS_STAND_IN_SIGNED_OUT") };
+    assert!(
+        signed_out.iter().all(|(act, _, _)| act != "execution-started"),
+        "a runtime that is not signed in must not be started: {signed_out:?}"
+    );
+    let failure = signed_out
+        .iter()
+        .find(|(act, _, _)| act == "delivery-failed")
+        .unwrap_or_else(|| panic!("the refusal is recorded: {signed_out:?}"));
+    assert_eq!(failure.2["before_execution_started"], true);
+    assert!(
+        failure.1.contains("native-stand-in on node local: the runtime is not signed in"),
+        "{failure:?}"
+    );
+    assert_eq!(failure.2["reason"], failure.1.as_str(), "{failure:?}");
+
     // A runtime that cannot be started on the named node: the failure keeps the node that was
     // asked for and what MARS said went wrong.
     unsafe { std::env::set_var("MENTIS_STAND_IN_REFUSE_SESSION", "1") };
