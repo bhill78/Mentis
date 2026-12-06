@@ -103,6 +103,14 @@ These come from the "Configure permissions" documentation and from the shipped C
 - Deny patterns are written with case classes (`.[eE][nN][vV]`), so they also hold under
   case-sensitive matching. The property tests showed this was needed: under case-sensitive
   matching, `repo\conf\.ENV.local` got past a lowercase deny.
+- Allow rules ignore case on Linux too. In the 2.1.332 native binary a `//p` rule is rooted
+  at `/`, the root and target are case-folded beforehand only on Windows or for non-allow
+  rules, and the pattern is then tested by the bundled gitignore class, whose default is
+  `ignorecase: true` on every platform. So on a host that tells `repo` from `REPO`,
+  `Edit(//.../repo/**)` would also allow edits under `REPO`, which Mentis asks about:
+  `file-edits` writes no Edit allow rule there outside Approve All
+  (`permission_rules.host_folds_case`). Production compiles no path allow rule on any host
+  (Python `COMPILED_CLASSES`, Rust `compile_runtime_rules`).
 
 ## Limits
 

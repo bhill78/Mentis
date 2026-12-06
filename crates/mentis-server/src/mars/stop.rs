@@ -65,6 +65,9 @@ pub struct OwnerStopped {
     pub request: String,
     pub parked: String,
     pub requests_held: usize,
+    /// Every request the stop holds (the stopped request and all work under it): each is a
+    /// dependency that changed, so what awaited any of them is asked whether it resumes.
+    pub held: Vec<String>,
     pub runs: Vec<StoppedRun>,
     /// Secondary `execution-stop-asked` evidence failed; the park and cancellation still happened.
     pub evidence_error: Option<String>,
@@ -122,6 +125,7 @@ impl NativeOwnerStop {
                 request: self.request,
                 parked,
                 requests_held: committed.requests.len(),
+                held: committed.requests.clone(),
                 runs: stopped_runs_many(&prepared, &[]),
                 evidence_error: Some(
                     "the owner stop id factory returned an empty stop-evidence id".into(),
@@ -164,6 +168,7 @@ impl NativeOwnerStop {
             request: self.request,
             parked,
             requests_held: committed.requests.len(),
+            held: committed.requests.clone(),
             runs: stopped_runs_many(&prepared, &recorded),
             evidence_error,
         })
@@ -176,6 +181,16 @@ impl NativeRunStop {
     pub fn commit(self) -> Result<RunStopped, String> {
         if self.run.is_empty() || self.id.is_empty() || !self.at.is_finite() {
             return Err("an owner run stop needs its run, evidence id and a finite clock".into());
+        }
+        let recorded_run = self.run.clone();
+        let recorded_root = self.root.clone();
+        let recorded = self.writer.run(move |tx| {
+            let mut rec = Rec::new(tx, &recorded_root);
+            rec.act(Some(&recorded_run)).map_err(read_error)
+                .map(|act| act.is_some_and(|act| act.is("execution-started")))
+        }).map_err(|error| format!("the owner run stop could not read the run: {error}"))?;
+        if !recorded {
+            return Err(format!("'{}' is not a recorded run", self.run));
         }
         let Some(cancelled) = self.control.cancel_run(&self.run) else {
             return Ok(RunStopped {

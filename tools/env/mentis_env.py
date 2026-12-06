@@ -1,7 +1,7 @@
 """Two environments, immutable releases, one way to say what is served.
 
     python tools/env/mentis_env.py status                       what each environment ACTUALLY serves
-    python tools/env/mentis_env.py build --commit C --describe "plain words"
+    python tools/env/mentis_env.py build --commit C --describe "plain words" [--node-from linux-x86_64=DIR]...
     python tools/env/mentis_env.py releases | verify ID
     python tools/env/mentis_env.py deploy test ID                candidate -> TEST
     python tools/env/mentis_env.py record ID review|browser|owner --result pass|fail --by WHO --evidence TEXT
@@ -399,12 +399,22 @@ class Config:
             self.sources["mars"] = {"remote": "origin", "branch": "main", **said["mars"]}
         #: a rehearsal's own state beside the real releases: same artifacts, separate records
         self._releases = pathlib.Path(doc["releases"]) if doc.get("releases") else None
+        #: who has accepted which commits (tools/env/acceptance.py); None: no gate configured
+        #: (Mentis's own review verdicts count from the Brain of the environment `mentis_reviews`
+        #: names: resolved here as the gate's hook resolves it)
+        self.acceptance_doc = _acceptance_module().resolve_section(doc)
+        #: per-tree test qualification (opsmech item 4, owner section 8); None: no gate configured
+        self.qualification_doc = doc.get("qualification")
+        #: machine limits: disk floors, how many backups each environment keeps
+        self.resources = doc.get("resources") or {}
         self._validate()
 
     def _validate(self) -> None:
         for value in (str(self.root), str(self.python), str(self.releases), str(self.repo),
                       str(self.mars_local_python or ""),
-                      *(str(v) for src in self.sources.values() for v in src.values())):
+                      *(str(v) for src in self.sources.values() for v in src.values()),
+                      *(str((self.acceptance_doc or {}).get(k) or "") for k in ("verdicts", "overrides")),
+                      str((self.qualification_doc or {}).get("records") or "")):
             if UNSAFE_IN_PATH & set(value):
                 raise Refused(f"{self.path}: {value!r} is not safe in a generated command line")
         for value in (str(self.root), str(self.releases)):
@@ -628,9 +638,75 @@ def _launch_settings_changes(expected: dict, actual: dict) -> str:
     return "; ".join(changed)
 
 
+def _acceptance_module():
+    """tools/env/acceptance.py beside this file (also when this file was imported as a module)."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import acceptance
+    return acceptance
+
+
+def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
+    """Why release `rid`'s commit is not covered by current reviewer ACCEPTs (owner, 2026-12-04:
+    a rejected or unaccepted candidate is never deployed; an agent's judgment does not substitute
+    for this). [] when it is covered. With no acceptance section configured (a rehearsal's own
+    environments file) nothing is required, and that is said on stderr every time."""
+    if getattr(cfg, "acceptance_doc", None) is None:
+        print(f"note: {cfg.path} configures no acceptance gate: reviewer acceptance is not checked",
+              file=sys.stderr)
+        return []
+    acc_mod = _acceptance_module()
+    try:
+        s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
+    except acc_mod.NotCovered as exc:
+        return [f"acceptance: {exc}"]
+    rel = cfg.release(rid)
+    commit = str((rel.get("source") or {}).get("commit") or "")
+    if not commit:
+        return [f"acceptance: release {rid} names no source commit"]
+    # the release's own commit, and the commit each component was built from (MARS from its own
+    # repository; a reused front from an earlier Mentis commit): every one is covered
+    wanted = [("mentis", commit)]
+    known = binaries(cfg)
+    for comp, src in components_of(rel.get("components") or {}).items():
+        if comp not in (rel.get("components") or {}):
+            continue                     # a missing component is verify_release's to refuse
+        entry = known.get(str(((rel.get("components") or {}).get(comp) or {}).get("sha256")).lower()) or {}
+        if src != "mentis" and not entry.get("commit"):
+            return [f"acceptance: release {rid}'s {comp} binary has no recorded commit "
+                    f"(build-binaries or attest-binary records it), so its acceptance cannot be checked"]
+        if entry.get("commit") and (src, entry["commit"]) not in wanted:
+            wanted.append((src, entry["commit"]))
+    out = []
+    for src, c in wanted:
+        where = (cfg.sources.get(src) or {}).get("repo") or str(cfg.repo)
+        out += [f"acceptance ({src} {c[:12]}): {w}" for w in acc_mod.uncovered(s, where, c)]
+        out += [f"local CI ({src} {c[:12]}): {w}" for w in acc_mod.ci_blockers(s, where, c)]
+    return out
+
+
+def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None) -> list[str]:
+    """acceptance_blockers, unless the owner's override words are given: then they are recorded
+    (before anything is done; a failure to record refuses) and the blockers are returned as
+    waived on the record."""
+    why = acceptance_blockers(cfg, rid)
+    if not why or not (override or "").strip():
+        return why
+    acc_mod = _acceptance_module()
+    try:
+        acc_mod.record_override(acc_mod.Settings(cfg.acceptance_doc, str(cfg.path)), what,
+                                str(cfg.release(rid)["source"]["commit"]), override, " | ".join(why))
+    except acc_mod.NotCovered as exc:
+        return [f"acceptance: {exc}"]
+    lifecycle_log(cfg, rid, what, "ACCEPTANCE OVERRIDDEN on the owner's recorded words",
+                  {"words": override, "waived": why})
+    print(f"ACCEPTANCE OVERRIDDEN on the owner's recorded words: {'; '.join(why)}", file=sys.stderr)
+    return []
+
+
 def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
                        main_ahead_ok: str | None = None, emergency: str | None = None,
-                       before_integration: bool = False) -> list[str]:
+                       before_integration: bool = False, acceptance_checked: bool = False) -> list[str]:
     """Everything that stands between release `rid` and production, in words. `status` and
     `promote` both read THIS, so status never says ready when promote would refuse.
 
@@ -638,12 +714,14 @@ def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
     `emergency` is the owner's words for an emergency exception: it waives ONLY that a source
     commit is not yet on its remote main, never an artifact, a gate or TEST.
     `before_integration` is `production` asking whether everything ELSE holds, so that nothing
-    is pushed to main for a release that could not be promoted anyway."""
-    out = []
+    is pushed to main for a release that could not be promoted anyway.
+    `acceptance_checked`: the caller has already applied `acceptance_gate` (with the owner's
+    override, if any); otherwise reviewer acceptance of the commit is one of the blockers."""
+    out = [] if acceptance_checked else acceptance_blockers(cfg, rid)
     acc = cfg.acceptance(rid)
     verified = [s for s in acc.get("served_in", []) if s["role"] == "test" and s.get("verified")]
     if not verified:
-        return [f"release {rid} was never served and verified in a test environment"]
+        return out + [f"release {rid} was never served and verified in a test environment"]
     first = verified[0]["at"]
     gates = gate_state(acc)
     for gate in GATES:
@@ -760,7 +838,8 @@ def promotion_needs(cfg: "Config", rid: str) -> list[str]:
             out.append(f"--interrupt-runs (whether runs are in flight on {prod_name} could not be read)")
         elif runs:
             out.append(f"--wait-for-runs SECONDS or --interrupt-runs ({runs} run(s) are in flight "
-                       f"on {prod_name} now: a wait drains and holds new work until they end; "
+                       f"on {prod_name} now: a wait holds new work for its last "
+                       f"{int(DRAIN_HOLD_MAX_S)} s at most; "
                        f"--interrupt-runs ends them, with the owner's words)")
     serving = observe(cfg, prod_name).get("serves_release") if _answering(prod) else \
         (cfg.serving(prod_name).get("current") or {}).get("release")
@@ -1183,7 +1262,11 @@ def cmd_production(cfg: "Config", a) -> int:
                 wanted.append((name, entry["commit"]))
         # everything else first: nothing is pushed to main for a release that could not be
         # promoted anyway (an artifact, a gate, TEST), or while production has work in flight
-        early = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok, before_integration=True)
+        unaccepted = acceptance_gate(cfg, rid, "production", getattr(a, "acceptance_override", None))
+        if unaccepted:
+            raise Refused(f"release {rid} is not accepted, and nothing was pushed: " + "; ".join(unaccepted))
+        early = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok, before_integration=True,
+                                   acceptance_checked=True)
         if early:
             raise Refused(f"release {rid} is not ready, and nothing was pushed: " + "; ".join(early))
         prod_env = cfg.env(prod)
@@ -1193,10 +1276,12 @@ def cmd_production(cfg: "Config", a) -> int:
             runs = _open_runs(prod_env)
             if runs is None or runs:
                 raise Refused(f"{prod}: " + ("could not read whether runs are in flight" if runs is None
-                                             else f"{runs} run(s) are in flight and a restart ends them")
+                                             else f"{runs} run(s) are in flight and a restart ends them"
+                                                  f" (in flight: {in_flight_words(prod_env)})")
                               + ". Nothing was pushed or stopped: wait for the work to finish, or "
                                 "pass --wait-for-runs SECONDS to drain production and wait for it "
-                                "(new work is held and resumes after the switch; no run is ended)")
+                                f"(new work is held for {int(DRAIN_HOLD_MAX_S)} s at most and resumes after the switch; "
+                                "no run is ended)")
         # every repository is checked before anything is pushed to any of them, and each push
         # is on the record the moment it happens: a later failure cannot hide an earlier push
         for name, commit in wanted:
@@ -1219,13 +1304,17 @@ def cmd_production(cfg: "Config", a) -> int:
                         + f"; then {name} failed: {exc}. Nothing was switched") from exc
                 raise
             lifecycle_log(cfg, rid, "integrate and push", "done", done[-1])
-        blockers = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok)
+        blockers = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok, acceptance_checked=True)
         if blockers:
             raise Refused(f"release {rid} is not ready: " + "; ".join(blockers))
         lifecycle_log(cfg, rid, "checks before promotion", "passed", None)
         result = switch(cfg, prod, rid, why="promoted from TEST (full lifecycle)", approved=a.owner_approved,
                         interrupt_runs=False, migrate=a.migrate,
-                        extra={"main_ahead_ok": a.main_ahead_ok} if a.main_ahead_ok else None,
+                        extra={**({"main_ahead_ok": a.main_ahead_ok} if a.main_ahead_ok else {}),
+                               "deployment": deployment_record("production", dict.fromkeys(
+                                   PREFLIGHT["production"], "")
+                                   | ({"reviewer acceptance and local CI": "OWNER OVERRIDE recorded"}
+                                      if (getattr(a, "acceptance_override", None) or "").strip() else {}))},
                         wait_for_runs=getattr(a, "wait_for_runs", 0.0))
         lifecycle_log(cfg, rid, "promote", "done", result)
     except Refused as exc:
@@ -1274,7 +1363,9 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
                              capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             t.extractall(work / "src", filter="data")
-        env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target")}
+        # The archive has no .git, so the commit is handed to build.rs (D8: a server and its linked
+        # nodes compare the commit each binary was built from; without it nothing is compared).
+        env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target"), "MENTIS_BUILD_COMMIT": commit}
         run([cargo, "build", "--release", "--locked", "-p", spec["package"]],
             cwd=work / "src" / spec["dir"], env=env, timeout=7200)
         for name in spec["files"].values():
@@ -1358,6 +1449,99 @@ def _on_remote_branches(cfg: Config, commit: str) -> list[str]:
     r = _gitr(cfg.repo, "branch", "-r", "--contains", commit)
     return (sorted(x.strip() for x in r.stdout.splitlines() if x.strip() and "->" not in x)
             if r.returncode == 0 else [])
+
+
+#: the platform this tool's releases are built for: their own bin/ is that platform's node binaries
+OWN_PLATFORM = "windows-x86_64"
+#: what a linked node runs (mars/node_update.rs): the server binary (required), MARS, the MCP bridge
+NODE_FILES = ("mentis-server", "mars", "mentis-mcp")
+
+
+def _node_names(platform: str) -> list[str]:
+    exe = ".exe" if platform.startswith("windows-") else ""
+    return [f"{name}{exe}" for name in NODE_FILES]
+
+
+def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_dir=None,
+                  base_doc=None) -> dict:
+    """RELEASE.json `nodes`: per platform, the binaries a linked node of another build downloads
+    from the serving release (`mars/node_update.rs`), `{commit, dir, files: {name: sha256}, ...}`.
+
+    - This release's own platform is its own `bin/` (no copy).
+    - `--node-from PLATFORM=DIR` (repeatable): DIR holds that platform's `mentis-server` and `mars`
+      (`mentis-mcp` if built) and a `PROVENANCE.json` `{"commit", "mars_commit", "how"}`. The commit
+      must be the front's and the MARS commit the release's MARS, and the server binary must embed
+      the commit as a build does (checked here; MARS and the bridge do not embed one, so theirs is
+      the stated provenance and their digest). They are copied into `nodes/<PLATFORM>/`.
+    - A platform not given is carried over from the base release when its binaries are of the
+      same commits (and still match their recorded digests); otherwise the release has none for
+      it and such a node stays refused work, as before.
+    Copies into `stage`; returns the `nodes` document."""
+    nodes: dict = {}
+    if not (isinstance(front_commit, str) and re.fullmatch(r"[0-9a-f]{40}", front_commit)):
+        if given:
+            raise Refused("node binaries need the front's source commit, and this release's front "
+                          "has none on record")
+        return nodes
+    own = {name: sha_file(stage / "bin" / name) for name in _node_names(OWN_PLATFORM)
+           if (stage / "bin" / name).is_file()}
+    if "mentis-server.exe" in own:
+        nodes[OWN_PLATFORM] = {"commit": front_commit, "mars_commit": mars_commit, "dir": "bin",
+                               "files": own, "how": "this release's own binaries"}
+    named: dict[str, pathlib.Path] = {}
+    for item in given or []:
+        platform, sep, folder = str(item).partition("=")
+        if not sep or not re.fullmatch(r"[a-z0-9_]+-[a-z0-9_]+", platform) or not folder:
+            raise Refused(f"--node-from {item!r} is not PLATFORM=DIR (e.g. linux-x86_64=/path)")
+        if platform == OWN_PLATFORM:
+            raise Refused(f"{OWN_PLATFORM} node binaries are this release's own bin/")
+        if platform in named:
+            raise Refused(f"--node-from names {platform} twice")
+        named[platform] = pathlib.Path(folder)
+    for platform, folder in named.items():
+        server, mars, mcp = _node_names(platform)
+        for need in (server, mars, "PROVENANCE.json"):
+            if not (folder / need).is_file():
+                raise Refused(f"--node-from {platform}: {folder / need} does not exist")
+        prov = read_json(folder / "PROVENANCE.json") or {}
+        if prov.get("commit") != front_commit:
+            raise Refused(f"--node-from {platform}: its PROVENANCE.json says commit "
+                          f"{prov.get('commit')!r}, but this release's front is {front_commit}")
+        if prov.get("mars_commit") != mars_commit:
+            raise Refused(f"--node-from {platform}: its PROVENANCE.json says MARS "
+                          f"{prov.get('mars_commit')!r}, but this release's MARS is {mars_commit}")
+        if front_commit.encode() not in (folder / server).read_bytes():
+            raise Refused(f"--node-from {platform}: {server} does not embed commit {front_commit} "
+                          f"(a build from that commit does): it was built from something else")
+        target = stage / "nodes" / platform
+        target.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for name in (server, mars, mcp):
+            if (folder / name).is_file():
+                shutil.copy2(folder / name, target / name)
+                files[name] = sha_file(target / name)
+        nodes[platform] = {"commit": front_commit, "mars_commit": mars_commit,
+                           "dir": f"nodes/{platform}", "files": files,
+                           "how": prov.get("how") or "given with --node-from",
+                           "checked": "the server binary embeds the commit; MARS and the bridge "
+                                      "by PROVENANCE.json and digest"}
+    for platform, entry in ((base_doc or {}).get("nodes") or {}).items():
+        if platform in nodes or platform == OWN_PLATFORM or not base_dir:
+            continue
+        if entry.get("commit") != front_commit or entry.get("mars_commit") != mars_commit:
+            continue
+        source = base_dir / str(entry.get("dir") or "")
+        files = entry.get("files") or {}
+        if not files or any(not (source / n).is_file() or sha_file(source / n) != d
+                            for n, d in files.items()):
+            continue
+        target = stage / "nodes" / platform
+        target.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            shutil.copy2(source / name, target / name)
+        nodes[platform] = {**entry, "dir": f"nodes/{platform}",
+                           "how": f"carried from {base_doc.get('id')}: {entry.get('how')}"}
+    return nodes
 
 
 def cmd_build(cfg: Config, a) -> int:
@@ -1492,6 +1676,19 @@ def cmd_build(cfg: Config, a) -> int:
                                 "source_commit": named[comp]["commit"], "how": named[comp]["how"]}
         key = "|".join(str(components[c].get("digest") or components[c].get("sha256"))
                        for c in sorted(components))
+        # what a linked node of another build downloads (mars/node_update.rs)
+        base_doc = None
+        if base:
+            try:
+                base_doc = cfg.release(base)
+            except Exception:
+                base_doc = None
+        nodes = node_binaries(stage, front_src, named["mars"]["commit"],
+                              getattr(a, "node_from", None) or [],
+                              cfg.release_dir(base) if base else None, base_doc)
+        others = {p: e["files"] for p, e in nodes.items() if p != OWN_PLATFORM}
+        if others:
+            key += "|nodes:" + json.dumps(others, sort_keys=True)
         rid = (f"{time.strftime('%Y%m%d', time.localtime(int(commit_time)))}-{commit[:7]}-"
                f"{hashlib.sha256(key.encode()).hexdigest()[:8]}")
         if cfg.release_dir(rid).exists():
@@ -1509,6 +1706,7 @@ def cmd_build(cfg: Config, a) -> int:
                        "built_by": os.environ.get("MENTIS_BUILT_BY") or os.environ.get("USERNAME") or "",
                        "binaries_from": base},
             "components": components,
+            "nodes": nodes,
             "runtime": {"python": cfg.python, "packages_sha256": packages_digest(cfg.python),
                         "note": "the interpreter and its installed packages are shared by every "
                                 "environment and are not inside the release. This is their digest "
@@ -1805,6 +2003,21 @@ def cmd_status(cfg: Config, a) -> int:
 
 # -- starting and stopping ------------------------------------------------------------
 
+#: what a test environment's front needs to start the governed TEST deploy (front/release.rs)
+RELEASE_TOOLING_VARS = ("MENTIS_RELEASE_PYTHON", "MENTIS_RELEASE_TOOL", "MENTIS_RELEASE_CONFIG",
+                        "MENTIS_RELEASE_LOGS")
+
+
+def _release_tooling(cfg: Config, env: dict) -> dict:
+    """The release tool, Python, environments file and log folder the governed TEST deploy uses,
+    for a test environment's launcher; empty values for every other role."""
+    if env.get("role") != "test":
+        return {var: "" for var in RELEASE_TOOLING_VARS}
+    return dict(zip(RELEASE_TOOLING_VARS, (
+        os.path.abspath(cfg.python), os.path.abspath(__file__), os.path.abspath(cfg.path),
+        os.path.abspath(cfg.state(env["name"]) / "governed-releases"))))
+
+
 def _launch_cmd(cfg: Config, env: dict, rid: str) -> pathlib.Path:
     rdir = cfg.release_dir(rid)
     run_dir = env["run_dir"]
@@ -1818,6 +2031,15 @@ def _launch_cmd(cfg: Config, env: dict, rid: str) -> pathlib.Path:
         lines.append(f'set "{var}={value}"')
     for var in env.get("unset") or ():
         lines.append(f'set "{var}="')
+    # THE GOVERNED TEST DEPLOY (`initiate_release`, front/release.rs) runs exactly this release
+    # tool, with this Python and this environments file -- the ones every other deploy of TEST
+    # uses, so the environment it relaunches is the one this launcher describes -- and keeps its
+    # output in the environment's own state folder. They are written here, by the tool that
+    # starts the environment, never found on PATH or in the serving release's folder. Only a
+    # test environment's front may start that deploy; every other front has them explicitly
+    # empty, so the operation refuses there in words.
+    for var, value in _release_tooling(cfg, env).items():
+        lines.append(f'set "{var}={value}"')
     if env.get("agents", False):
         lines += [f'set "MARS_BACKENDS_FILE={env["backends"]}"',
                   f"set MENTIS_MARS_COMMAND={mars} stdio"]
@@ -1878,6 +2100,29 @@ def _open_rows(env: dict):
     return got["open"]
 
 
+def _activity_words(at) -> str:
+    if isinstance(at, (int, float)) and at > 0:
+        ago = max(0, int(time.time() - at))
+        return (time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+                + (f", {ago // 3600} h {ago % 3600 // 60} min ago" if ago >= 3600 else f", {ago // 60} min ago"))
+    return str(at) if at else "not recorded"
+
+
+def in_flight_words(env: dict, most: int = 20) -> str:
+    """The runs this server holds, each with its runtime, state and LAST ACTIVITY (the record's
+    `at`), for a refusal: the owner or the agent decides what to do about them (owner 12-05 09:20).
+    Whether a run is stale is not judged here (longrun's Work lifecycle reports that)."""
+    rows = _open_rows(env)
+    if rows is None:
+        return "the runs in flight could not be listed"
+    held = [r for r in rows if r.get("held_here")]
+    if not held:
+        return "none is listed now"
+    said = [f"{r.get('run')} ({r.get('runtime') or 'runtime ?'}, {r.get('state') or 'state ?'}, "
+            f"last activity {_activity_words(r.get('at') or r.get('started_at'))})" for r in held[:most]]
+    return "; ".join(said) + (f"; and {len(held) - most} more" if len(held) > most else "")
+
+
 class _NoDrain(Exception):
     """The server was not asked to drain and is not draining: it has no such route (a release
     from before the drain), or the request never reached it."""
@@ -1886,6 +2131,15 @@ class _NoDrain(Exception):
 #: How often a waiting switch asks a draining server again. Each ask is the owner-authorized
 #: call that keeps it draining (the server lets a drain go by itself after 120 s without one).
 DRAIN_ASK_EVERY_S = 5.0
+
+#: THE LONGEST A DEPLOYMENT'S DRAIN HOLDS NEW WORK (owner 12-05 09:20: a production deploy's
+#: drain held every new owner post for 30 min while it waited for a stale run). A longer
+#: `--wait-for-runs` waits WITHOUT holding anything until its last DRAIN_HOLD_MAX_S (or until no
+#: run is in flight), and only then drains; a refusal lists the runs in flight with their last
+#: activity (`in_flight_words`).
+DRAIN_HOLD_MAX_S = 180.0
+#: How often a wait that holds nothing looks again at the runs in flight.
+QUIET_LOOK_EVERY_S = 5.0
 
 #: WHAT `stop_env` MAY TAKE, EVERY STEP BY NAME. Each step between the server's last answer
 #: and the kill of the backend (which is what starts runs) has its own timeout, and a step
@@ -2053,8 +2307,20 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
 
     THE DRAIN IS THIS CALL'S OWN: the server's first answer names it (`id`), every later call
     here and by the caller names it back, and only it is ever cleared. A server already
-    draining for somebody else is refused, untouched."""
+    draining for somebody else is refused, untouched.
+
+    THE HOLD IS BOUNDED (owner 12-05 09:20): nothing is held while the wait still has more than
+    DRAIN_HOLD_MAX_S to go -- the runs in flight are only looked at, every QUIET_LOOK_EVERY_S, and
+    the drain begins as soon as none is (or the last DRAIN_HOLD_MAX_S begins). Once draining, it
+    holds new work for DRAIN_HOLD_MAX_S at most, whatever the wait asked for."""
     t0 = time.monotonic()
+    unheld_until = t0 + max(0.0, wait_s - DRAIN_HOLD_MAX_S)
+    while time.monotonic() < unheld_until:
+        if _open_runs(env) == 0:
+            break                        # nothing in flight now: drain (it reads `held` itself)
+        time.sleep(max(0.0, min(QUIET_LOOK_EVERY_S, unheld_until - time.monotonic())))
+    held_from = time.monotonic()
+    deadline = min(t0 + wait_s, held_from + DRAIN_HOLD_MAX_S)
     try:
         got = _drain_ask(env, True, reason)
     except _NoDrain as exc:
@@ -2092,7 +2358,7 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
             if held == 0 and listed is None:
                 raise Refused(f"{env['name']}: could not read whether runs are in flight. Nothing was "
                               f"stopped: wait for the work to finish")
-            left = t0 + wait_s - time.monotonic()
+            left = deadline - time.monotonic()
             if left <= 0:
                 n = held or listed
                 d = got.get("draining") or {}
@@ -2101,12 +2367,14 @@ def drain_to_quiet(env: dict, reason: str, wait_s: float = 0.0) -> dict:
                 quiet = True
                 said = _drain_clear(env, token)
                 raise Refused(f"{env['name']}: {n} run(s) are in flight and a restart ends them"
-                              + (f" (waited {int(wait_s)} s for them, with the server "
+                              + (f" (waited {int(time.monotonic() - t0)} s for them, the last "
+                                 f"{int(time.monotonic() - held_from)} s with the server "
                                  + ("holding new work and letting their child work start)"
                                     if d.get("holds") else "starting nothing new)")
                                  if wait_s > 0 else "")
-                              + ". Nothing was stopped: wait for the work to finish. No run was "
-                                f"ended; the drain {said}")
+                              + f". In flight: {in_flight_words(env)}"
+                              + ". Nothing was stopped: wait for the work to finish, or decide about "
+                                f"those runs. No run was ended; the drain {said}")
             time.sleep(min(DRAIN_ASK_EVERY_S, left))
             try:
                 got = _drain_ask(env, True, reason, token=token)
@@ -2300,7 +2568,8 @@ def _needs_migration(planned: dict) -> bool:
 
 def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
            interrupt_runs: bool, migrate: bool, extra: dict | None = None,
-           wait_for_runs: float = 0.0, accept_incomplete_erasure: str | None = None) -> dict:
+           wait_for_runs: float = 0.0, accept_incomplete_erasure: str | None = None,
+           initiated_by: dict | None = None) -> dict:
     """Stop `name`, start it on release `rid`, verify what answers IS that release, record it.
     A start that does not verify goes back to the release that was OBSERVED before the stop.
 
@@ -2333,7 +2602,8 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # with a wait asked for, runs that could be counted are waited for below, by the drain
         if (runs is None or (runs and not wait_for_runs)) and not interrupt_runs:
             raise Refused(f"{name}: " + ("could not read whether runs are in flight" if runs is None else
-                                         f"{runs} run(s) are in flight and a restart ends them")
+                                         f"{runs} run(s) are in flight and a restart ends them"
+                                         f" (in flight: {in_flight_words(env)})")
                           + ". Nothing was stopped: wait for the work to finish. Interrupting it needs "
                             "--interrupt-runs AND --owner-approved with the owner's words for that")
         if interrupt_runs and (runs is None or runs) and not (approved or "").strip():
@@ -2367,7 +2637,13 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # is stopped: it starts no new run from here, and says in the same moment how many it
         # holds. Zero, and it is stopped while still draining, so no run can begin in between.
         # Anything else clears the drain and refuses (inside `drain_to_quiet`)
-        drain = drain_to_quiet(env, f"deployment of {rid}: {why}", wait_for_runs)
+        drain = drain_to_quiet(env, f"deployment of {rid}: {why}"
+                               + (f"; initiated by {initiator_words(initiated_by)}" if initiated_by else ""),
+                               wait_for_runs)
+        if drain["used"] and initiated_by:
+            # E-22: the server names its drain route's principal (the owner's route, which this
+            # tool authenticates to); who INITIATED this deployment is the run
+            drain["route_by"], drain["by"] = drain.get("by"), initiator_words(initiated_by)
         if drain["used"]:
             runs = 0
         else:
@@ -2420,8 +2696,10 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # how long the whole stop took, from before the stopping answer was asked for
         drain["stop_took_seconds"] = round(time.monotonic() - stop_asked, 1)
     migrated = False
+    backup = None
     try:
         if needs:
+            backup = _backup_before_migration(cfg, env, rid)
             breaking = ["--allow-breaking"] if planned["plan"].get("breaking") else []
             run([cfg.python, "-B", "-X", "utf8", "-m", "mentis.migrate", env["brain"], "--apply",
                  *breaking], cwd=cfg.release_dir(rid) / "code")
@@ -2450,6 +2728,7 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
             ended, unsure = [], []
         entry = {"release": rid, "since": stamp, "why": why, "approved": approved,
                  "previous": before, "migrated": migrated, "gap_seconds": gap,
+                 "backup_before_migration": backup,
                  "runs_in_flight": runs, "runs_ended_by_restart": ended,
                  # WITH A DRAIN, a run that was open and unheld before the stop cannot have been
                  # about to be taken hold of: the server held no dispatch and started none. It
@@ -2533,12 +2812,204 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
                     back = f"going back to {before} failed too: {exc3}. {name} may be DOWN"
             elif before:
                 back = (f"the Brain was migrated, so {before} was NOT started over it: {name} is DOWN "
-                        f"and needs a forward fix")
+                        f"and needs a forward fix, or the Brain restored from the backup made before "
+                        f"the migration ({(backup or {}).get('backup')}: bounded_backup.py restore "
+                        f"<backup> <new folder>, then move it into place with the server stopped)")
         raise Failed(f"{name} did not come up on {rid}: {type(exc).__name__}: {exc}. {back}"
                      + ("".join(f". {u}" for u in undone))) from exc
     return {"environment": name, "now_serves": rid, "was": before, "gap_seconds": gap,
-            "migrated": migrated, "stop": said, "runs_ended_by_restart": ended,
+            "migrated": migrated, "backup_before_migration": backup, "stop": said, "runs_ended_by_restart": ended,
             "drain": entry["drain"]}
+
+
+#: THE deployment sequence (tools/env/README.md "The deployment sequence"), versioned: every
+#: deploy/promote/production records the version and the preflight checks it passed in its
+#: serving.json entry (`deployment`), so what a release went through can be read back.
+SEQUENCE_VERSION = 1
+SEQUENCE = ("preflight", "drain", "stop", "backup when migrating", "migration", "start and verify",
+            "record", "recovery on failure")
+
+
+#: THE PREFLIGHT: one named, versioned list per kind of deploy (README "The deployment sequence",
+#: step 1). Every check is a refusal before anything changes; a deploy records the list's version
+#: and the names it passed (with a note where the owner's recorded words stood in for a check), and
+#: `deployment_record` refuses to switch at all unless exactly this list, in this order, passed.
+#: Change a list = change PREFLIGHT_VERSION and the README with it.
+PREFLIGHT_VERSION = 1
+PREFLIGHT = {
+    "deploy test": ("release folder intact", "on the pushed integration branch", "this branch's release tool",
+                    "reviewer acceptance and local CI", "qualified: passing tests recorded for this tree",
+                    "no dropped tests", "no integrated work removed"),
+    "deploy": ("release folder intact", "no integrated work removed"),
+    "promote": ("release folder intact", "reviewer acceptance and local CI",
+                "promotion gates: review, tests, browser, owner, TEST verification, deployment contract"),
+    "production": ("release folder intact", "reviewer acceptance and local CI",
+                   "promotion gates: review, tests, browser, owner, TEST verification, deployment contract",
+                   "integrated and pushed to main",
+                   "promotion gates after the push"),
+}
+
+
+def deployment_record(kind: str, passed: dict) -> dict:
+    """What a deploy went through, for its serving.json entry. `passed` = {check name: note or ""}
+    and must be exactly PREFLIGHT[kind], in order: a deploy that skipped or invented a check does
+    not switch (the list, not the caller, defines the preflight)."""
+    want = list(PREFLIGHT[kind])
+    if list(passed) != want:
+        raise Failed(f"preflight {kind!r} v{PREFLIGHT_VERSION}: passed {list(passed)}, the list is {want}. "
+                     f"Nothing was switched")
+    return {"sequence_version": SEQUENCE_VERSION, "sequence": list(SEQUENCE),
+            "preflight": kind, "preflight_version": PREFLIGHT_VERSION, "preflight_passed": want,
+            "preflight_notes": {k: v for k, v in passed.items() if v}}
+
+
+# -- QUALIFICATION (owner section 8, 2026-12-04): "qualify a release" is the comprehensive test
+# gate, run ONCE and recorded with the commit's TREE; "deploy a qualified release" only checks that
+# record. The integration entry points (integrate.coord.sh / integrate.sh) run the gate, keep its
+# log naming the tree, and write it with `mentis_env.py record <rid> tests` before `deploy test`;
+# `deploy test` refuses a release whose tree has no passing record. Reuse: a record is per TREE,
+# so an identical tree gated before (PRE_GATED_TREE) is qualified without a second gate run.
+# Exception: only the owner's words (--qualification-override), recorded before use.
+
+def _qual_dir(cfg: "Config") -> pathlib.Path:
+    doc = getattr(cfg, "qualification_doc", None) or {}
+    return pathlib.Path(doc.get("records") or (cfg.root / "qualification"))
+
+
+def release_tree(cfg: "Config", rid: str) -> str:
+    src = cfg.release(rid).get("source") or {}
+    commit, repo = str(src.get("commit") or ""), str(src.get("repository") or "")
+    r = _gitr(repo, "rev-parse", "--verify", "--quiet", commit + "^{tree}") if commit and repo else None
+    tree = (r.stdout.strip() if r is not None and r.returncode == 0 else "")
+    if not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise Refused(f"release {rid}: the tree of its commit {commit[:12] or '(none)'} cannot be read in "
+                      f"{repo or '(no repository)'}")
+    return tree
+
+
+def qualification_records(cfg: "Config", tree: str) -> list[dict]:
+    path = _qual_dir(cfg) / f"{tree}.jsonl"
+    if not path.is_file():
+        return []
+    out = []
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        if line.strip():
+            try:
+                out.append(json.loads(line))
+            except ValueError as exc:
+                raise Refused(f"{path} line {n} is damaged ({exc}): no qualification can be read from it")
+    return out
+
+
+def record_qualification(cfg: "Config", rid: str, result: str, by: str, evidence: str,
+                         basis: dict | None = None) -> dict:
+    """Append a qualification record for release `rid`'s tree. The evidence is the gate's log: it
+    must exist and name the full tree id (the integration scripts write it in the log's header),
+    and a copy is kept beside the record, so a record cannot point at another tree's run or at
+    nothing."""
+    tree = release_tree(cfg, rid)
+    log = pathlib.Path(evidence)
+    if not log.is_file():
+        raise Refused(f"a qualification's evidence is the gate log, a file: {evidence} is not one")
+    body = log.read_bytes()
+    if tree.encode() not in body:
+        raise Refused(f"{evidence} does not name tree {tree} (release {rid}'s): a gate log is evidence only "
+                      f"for the tree it ran on")
+    top = _qual_dir(cfg)
+    (top / "logs").mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    kept = top / "logs" / f"{tree}-{stamp}-{result}.log"
+    kept.write_bytes(body)
+    doc = {"at": now(), "release": rid, "commit": cfg.release(rid)["source"]["commit"], "tree": tree,
+           "result": result, "by": by, "evidence": str(kept), "evidence_from": str(log),
+           "evidence_sha256": hashlib.sha256(body).hexdigest()}
+    if basis is not None:
+        doc["basis"] = basis             # a focused qualification's references (demoE E2-5)
+    with open(top / f"{tree}.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    return doc
+
+
+def qualification_blockers(cfg: "Config", rid: str, role: str) -> list[str]:
+    """Why release `rid` is not qualified for an environment of `role`; [] when it is (the LATEST
+    record for its tree is a pass whose kept log is intact) or when no gate is configured for
+    the role (said on stderr every time)."""
+    doc = getattr(cfg, "qualification_doc", None)
+    if doc is None or role not in (doc.get("required_for") or []):
+        print(f"note: {cfg.path} requires no qualification for {role}: recorded tests are not checked",
+              file=sys.stderr)
+        return []
+    tree = release_tree(cfg, rid)
+    recs = qualification_records(cfg, tree)
+    if not recs:
+        return [f"qualification: no tests recorded for tree {tree[:12]} (release {rid}): run the gate and "
+                f"`mentis_env.py record {rid} tests --result pass --by WHO --evidence <gate log naming the tree>`"]
+    last = recs[-1]
+    if last.get("result") != "pass":
+        return [f"qualification: the latest tests record for tree {tree[:12]} is {last.get('result')} "
+                f"({last.get('at')}, {last.get('evidence')})"]
+    kept = pathlib.Path(str(last.get("evidence") or ""))
+    if not kept.is_file() or sha_file(kept) != last.get("evidence_sha256"):
+        return [f"qualification: the gate log kept for tree {tree[:12]} ({kept}) is missing or changed"]
+    return []
+
+
+def qualification_gate(cfg: "Config", rid: str, role: str, what: str,
+                       override: str | None) -> tuple[list[str], str]:
+    """(qualification_blockers, note). With blockers and the owner's words, the words are recorded
+    first (a failure to record refuses), then the blockers are waived and the note says so."""
+    doc = getattr(cfg, "qualification_doc", None)
+    if doc is None or role not in (doc.get("required_for") or []):
+        qualification_blockers(cfg, rid, role)                     # says so on stderr
+        return [], "not required by this configuration"
+    why = qualification_blockers(cfg, rid, role)
+    if not why or not (override or "").strip():
+        return why, ""
+    doc = {"at": now(), "what": what, "release": rid, "owner_words": override.strip(),
+           "would_have_refused": " | ".join(why),
+           "user": os.environ.get("USERNAME") or os.environ.get("USER")}
+    try:
+        top = _qual_dir(cfg)
+        top.mkdir(parents=True, exist_ok=True)
+        with open(top / "overrides.jsonl", "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as exc:
+        return [f"qualification: the owner's override could not be recorded ({exc}): nothing done"], ""
+    lifecycle_log(cfg, rid, what, "QUALIFICATION OVERRIDDEN on the owner's recorded words",
+                  {"words": override, "waived": why})
+    print(f"QUALIFICATION OVERRIDDEN on the owner's recorded words: {'; '.join(why)}", file=sys.stderr)
+    return [], "OWNER OVERRIDE recorded"
+
+
+BOUNDED_BACKUP = HERE.parent / "release_modernize" / "bounded_backup.py"
+#: how many of this tool's own pre-migration backups each environment keeps (resources.backups_keep)
+BACKUPS_KEEP = 3
+
+
+def _backup_before_migration(cfg: Config, env: dict, rid: str) -> dict:
+    """THE BACKUP STEP (opsmech item 4, 2026-12-04): before a release migrates an environment's
+    Brain, with the server already stopped, a BOUNDED backup (tools/release_modernize/
+    bounded_backup.py: corpus.db through SQLite's backup API, artifacts hard-linked, small folders
+    copied) is made in the environment's own `backups/`, its restore is verified, and this tool's
+    backups beyond `resources.backups_keep` are removed (never fewer than two verified ones; never
+    another helper's). Any failure raises before the migration, so the switch goes back to the
+    release that was running, on the Brain as it was."""
+    root = cfg.state(env["name"]) / "backups"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = root / f"pre-{rid}-{stamp}"
+    keep = int(cfg.resources.get("backups_keep") or BACKUPS_KEEP)
+    py = [cfg.python, "-I", str(BOUNDED_BACKUP)]
+    made = run([*py, "backup", env["brain"], str(dest), "--label", f"before {rid} on {env['name']}"],
+               timeout=3600)
+    run([*py, "verify-restore", str(dest), str(root / f".restore-check-{stamp}")], timeout=3600)
+    kept = run([*py, "retain", str(root), "pre-", str(keep)], check=False, timeout=600)
+    return {"backup": str(dest), "restore_verified": True, "made": (made.stdout or "").strip()[-600:],
+            "retain": (kept.stdout or kept.stderr or "").strip()[-600:]}
 
 
 def _repoint_start_script(cfg: Config, env: dict, rid: str):
@@ -2616,6 +3087,540 @@ def off_integration(cfg: Config, name: str, rid: str) -> str | None:
                     f"{str(was)[:12]}): the branch was rewound or work was deployed without being "
                     f"integrated. Integrate {str(was)[:12]} into {branch} first")
     return None
+
+
+# -- INTEGRATION BY MENTIS (demonstration E, 2026-12-05): a governed, gated fast-forward ----------
+# `integrate-test --commit C` moves the test environment's integration branch ON THE REMOTE forward
+# to C, and nothing else: C must contain the branch's head (a fast-forward; never a merge, rebase or
+# rewind made here), be covered by current reviewer ACCEPTs and pass local CI where configured
+# (tools/env/acceptance.py, the same check as every protected push), and the push goes through the
+# repository's INSTALLED pre-push hook, which checks once more at the moment of the push (no
+# --no-verify; a repository without the hook in force refuses). It never touches main or any
+# production branch: only the branch a TEST environment names. The run that asked is recorded
+# (`--initiated-by`, as for a governed deploy). The governed operation is `initiate_release`
+# with `action: "integrate"` (crates/mentis-server/src/front/release.rs), offered only to a Work
+# whose owner-granted authority names initiate_release.
+
+def _integrations_log(cfg: Config) -> pathlib.Path:
+    return cfg.root / "lifecycle" / "integrations.jsonl"
+
+
+def _log_integration(cfg: Config, doc: dict) -> None:
+    path = _integrations_log(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def cmd_integrate_test(cfg: Config, a) -> int:
+    name = a.environment or next((n for n, e in cfg.envs.items() if e.get("role") == "test"), None)
+    if not name or cfg.env(name).get("role") != "test":
+        raise Refused("integrate-test moves only a TEST environment's integration branch. Nothing was pushed")
+    env = cfg.env(name)
+    branch = integration_branch(env)
+    guarded = {f"refs/heads/{(src or {}).get('branch') or 'main'}" for src in cfg.sources.values()} | {"refs/heads/main"}
+    if f"refs/heads/{branch}" in guarded:
+        raise Refused(f"{branch} is a production source branch: it is never moved from here. Nothing was pushed")
+    who = initiator(getattr(a, "initiated_by", None))
+    if not re.fullmatch(r"[0-9a-f]{7,40}", str(a.commit or "")):
+        raise Refused("--commit is a commit id (7 to 40 hex digits). Nothing was pushed")
+    repo = str(cfg.repo)
+    acc_mod = _acceptance_module()
+    hook = acc_mod.hook_installed(repo)
+    if hook:
+        raise Refused(f"the acceptance gate's pre-push hook is not in force in {repo} ({hook}): an "
+                      f"integration is pushed only through it. Nothing was pushed")
+    head = remote_integration_head(cfg, env)
+    if not head:
+        raise Refused(f"origin/{branch} could not be read. Nothing was pushed")
+    full = acc_mod._resolve(repo, a.commit)
+    if not full:
+        _gitr(repo, "fetch", "--quiet", "origin", timeout=600)
+        full = acc_mod._resolve(repo, a.commit)
+    if not full:
+        raise Refused(f"{a.commit} is not a commit in {repo}, even after fetching origin: push the "
+                      f"branch that holds it first. Nothing was pushed")
+    record = {"at": now(), "environment": name, "branch": branch, "from": head, "to": full,
+              "initiated_by": who}
+    if full == head:
+        print(json.dumps({**record, "result": "already there", "pushed": False}, indent=1))
+        return 0
+    if _gitr(repo, "merge-base", "--is-ancestor", head, full).returncode != 0:
+        raise Refused(f"{full[:12]} does not contain origin/{branch} ({head[:12]}): an integration from "
+                      f"here is a fast-forward only. Merge {branch} into the work, have the result "
+                      f"reviewed, and integrate that. Nothing was pushed")
+    if getattr(cfg, "acceptance_doc", None) is None:
+        raise Refused(f"{cfg.path} configures no acceptance gate: nothing is integrated without one. "
+                      f"Nothing was pushed")
+    try:
+        s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
+    except acc_mod.NotCovered as exc:
+        raise Refused(f"acceptance: {exc}. Nothing was pushed") from exc
+    why = acc_mod.uncovered(s, repo, full, exclude=[head]) + acc_mod.ci_blockers(s, repo, full)
+    if why:
+        _log_integration(cfg, {**record, "result": "refused", "why": why})
+        raise Refused(f"{full[:12]} is not integrated into {branch}: " + "; ".join(why)
+                      + ". Nothing was pushed")
+    r = _gitr(repo, "push", "--porcelain", "origin", f"{full}:refs/heads/{branch}", timeout=600)
+    if r.returncode != 0:
+        _log_integration(cfg, {**record, "result": "push refused", "said": (r.stderr or r.stdout)[-2000:]})
+        raise Refused(f"the push of {full[:12]} to {branch} was refused (the installed hook checks at "
+                      f"the moment of the push; the remote takes fast-forwards only): "
+                      f"{' '.join((r.stderr or r.stdout).split())[:1500]}. Nothing was pushed")
+    now_head = remote_integration_head(cfg, env)
+    done = {**record, "result": "integrated" if now_head == full else "pushed, remote now at "
+            + str(now_head), "pushed": True, "remote_now": now_head}
+    _log_integration(cfg, done)
+    print(json.dumps(done, indent=1))
+    return 0 if now_head == full else 1
+
+
+# -- BUILD AND QUALIFY A RELEASE FROM A MENTIS RUN (demonstration E, item 2, 2026-12-05) ----------
+# `release-test --commit C [--qualification-job OP]...` is what the integration scripts did by
+# hand between the push and `deploy test`, as one mechanical step a governed run can start
+# (initiate_release, action "build"): C must be on the pushed integration line and covered by
+# current acceptance; the release is built from exactly C (the front reused when crates/ is the
+# same tree as the front TEST serves, else built from C; MARS from the head of its integration
+# branch, which must be covered too, built when no binary from it exists); then it is QUALIFIED:
+# an identical tree already qualified needs nothing, else the named node job's report (written by
+# the server, `reported_by: mentis-job`, read from the Brain the test environment serves,
+# read-only) must be the configured qualification gate (`qualification.job`: its repository, its
+# steps word for word, its platform) run on a checkout of C's tree; its log, composed from the
+# report and naming the tree, is recorded with `record_qualification` (a failed job records a
+# failure). A release from C that exists already is reused, not built again.
+
+def _quiet_call(fn, *args) -> tuple[int, str]:
+    """Run one of this tool's commands, keeping what it prints (the command's JSON answer)."""
+    import contextlib
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = fn(*args)
+    return rc, out.getvalue()
+
+
+def _built(text: str) -> str:
+    m = re.search(r'"built": "([^"]+)"', text)
+    if not m:
+        raise Failed(f"the build said nothing about what it built: {text[-400:]}")
+    return m.group(1)
+
+
+class _Args:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def qualification_job_spec(cfg: Config) -> dict:
+    doc = (getattr(cfg, "qualification_doc", None) or {}).get("job")
+    if not isinstance(doc, dict) or not doc.get("repo") or not isinstance(doc.get("steps"), list) or not doc["steps"]:
+        raise Refused(f"{cfg.path} names no qualification gate a node job may run (qualification.job: repo, "
+                      f"steps): a job cannot qualify a release")
+    return doc
+
+
+def _job_brain(cfg: Config, env: dict) -> pathlib.Path:
+    return pathlib.Path(env["brain"])
+
+
+def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dict | None) -> dict:
+    """Record release `rid`'s qualification from node job `op`'s report (see the section comment).
+    Refused when the report is not the configured gate run on the release's tree."""
+    import ci_from_job as cj                                    # tools/env/ci_from_job.py
+    spec = qualification_job_spec(cfg)
+    tree = release_tree(cfg, rid)
+    con = cj.open_brain(_job_brain(cfg, env))
+    try:
+        reports = cj.job_reports(con, [op])
+        if not reports:
+            raise Refused(f"{op}: no report of a node job by that operation on {env['name']}'s Brain (not "
+                          f"ended yet, or not a job)")
+        act_id, _seq, report = reports[-1]
+        try:
+            job = cj.armed_job(con, op)
+        except cj.Refused as exc:
+            raise Refused(str(exc)) from exc
+    finally:
+        con.close()
+    want = [(str(s.get("name") or ""), list(s["argv"])) for s in spec["steps"]]
+    got = [(str(s.get("name") or ""), s.get("argv")) for s in job.get("steps") or [] if isinstance(s, dict)]
+    in_checkout = not any(str(s.get("cwd", ".")) != "." for s in job.get("steps") or [] if isinstance(s, dict))
+    focused = None
+    if [g[1] for g in got] != [w[1] for w in want] or not in_checkout:
+        not_gate = (f"{op}: the job's steps are not the configured qualification gate (qualification.job.steps, "
+                    f"word for word, in the checkout): {[w[1] for w in want]}")
+        fdoc = (getattr(cfg, "qualification_doc", None) or {}).get("focused")
+        if not isinstance(fdoc, dict):
+            raise Refused(not_gate)
+        if not in_checkout:
+            raise Refused(f"{not_gate}; nor a focused qualification: a step runs outside the checkout")
+        try:
+            focused = _focused_basis(cfg, rid, job)
+        except Refused as exc:
+            raise Refused(f"{not_gate}; nor a focused qualification (qualification.focused): {exc}") from exc
+        spec = {**spec, "requires": list(fdoc.get("requires") or [])}
+        want = [(n, a) for n, a in got]
+    env_set = job.get("env") or {}
+    steering = sorted(k for k in env_set if str(k).upper() not in cj.QUIET_ENV) if isinstance(env_set, dict) else ["env"]
+    if steering:
+        raise Refused(f"{op}: the job sets {', '.join(steering)} for the gate's steps")
+    ws = job.get("workspace") or {}
+    if str(ws.get("repo") or "").casefold() != str(spec["repo"]).casefold():
+        raise Refused(f"{op}: the job checked out {ws.get('repo')!r}, the gate is of {spec['repo']!r}")
+    if spec.get("platform") and job.get("platform") != spec["platform"]:
+        raise Refused(f"{op}: the job asked for platform {job.get('platform')!r}, the gate runs on {spec['platform']!r}")
+    # B7a (2026-12-05): what the gate's tests need of the node (R1's Brain-data fixtures) is a
+    # capability only a node holding it declares; a job that did not require it may have been placed
+    # where those tests cannot pass, so it is not the configured gate.
+    asked_req = job.get("requires") if isinstance(job.get("requires"), list) else []
+    for need in spec.get("requires") or []:
+        if need not in asked_req:
+            raise Refused(f"{op}: the job does not require {need} (qualification.job.requires): it may have run on "
+                          f"a node without what the gate's tests need")
+    asked = str(ws.get("commit") or "")
+    r = _gitr(cfg.repo, "rev-parse", "--verify", "--quiet", f"{asked}^{{tree}}") if re.fullmatch(
+        r"[0-9a-f]{7,40}", asked) else None
+    job_tree = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+    if job_tree != tree:
+        raise Refused(f"{op}: the job checked out {asked or 'nothing'} (tree {job_tree[:12] or 'unknown'}), "
+                      f"release {rid} is tree {tree[:12]}: a gate is evidence only for the tree it ran on")
+    ran = report.get("job") or {}
+    steps = [s for s in ran.get("steps") or [] if isinstance(s, dict)]
+    result = str(report.get("result") or "").lower()
+    passed = result == "succeeded" and str(ran.get("outcome") or result) == "succeeded" and steps and all(
+        s.get("exitCode") == 0 for s in steps)
+    lines = [f"== mentis gate log: commit {cfg.release(rid)['source']['commit']} tree {tree} "
+             f"(job checkout {asked}) at {now()} on node {ran.get('node')} via node job {op}",
+             f"report {act_id} (reported_by {report.get('reported_by')}), result {result}, "
+             f"duration {ran.get('durationMs')} ms, node log {(ran.get('placed') or {}).get('log')}",
+             "tests: " + " && ".join(" ".join(map(str, a)) for _n, a in want)]
+    if focused is not None:
+        b = focused["base"]
+        lines += [f"FOCUSED qualification (qualification.focused, demoE E2-5): this job on tree {tree} plus the "
+                  f"per-tree record of base tree {b['tree']} (commit {b['commit']}, {b['result']} {b['at']}, "
+                  f"evidence {b['evidence']})",
+                  "changed since the base, each covered by the job:"]
+        lines += [f"  {p}  <- {focused['covered_by'][p]}" for p in focused["changed"]]
+    for s in steps:
+        lines.append(f"step {s.get('name')!r} ({s.get('program')}): exit {s.get('exitCode')}, "
+                     f"{s.get('durationMs')} ms")
+        for k in ("stdoutTail", "stderrTail", "tail", "outputTail"):
+            if s.get(k):
+                lines.append(f"--- {k}\n{s[k]}")
+    if report.get("summary"):
+        lines.append(f"summary: {report['summary']}")
+    top = _qual_dir(cfg) / "from-jobs"
+    top.mkdir(parents=True, exist_ok=True)
+    log = top / f"{tree}-{op}.log"
+    log.write_text("\n".join(lines) + "\n", "utf-8")
+    by = f"node job {op} on {ran.get('node')}" + (f", started by {initiator_words(who)}" if who else "")
+    basis = None if focused is None else {"form": "focused", "job": op, "report": act_id, **focused}
+    return record_qualification(cfg, rid, "pass" if passed else "fail", by, str(log), basis=basis)
+
+
+# -- FOCUSED QUALIFICATION (demoE E2-5, 2026-12-06) -----------------------------------------------
+# With `qualification.focused` configured, a node job that is NOT the full gate still qualifies a
+# tree when it passed on exactly that tree and its steps cover every path changed since the nearest
+# first-parent ancestor whose tree has a passing, intact qualification record (the base). What a step
+# covers is read from its words, never assumed: `cargo test` covers the directory of each package it
+# names (-p/--package, found by the package's name in the tree's Cargo.toml files), and with
+# --workspace/--all every package plus the workspace's own Cargo.toml/Cargo.lock (less each
+# --exclude'd package, and then not Cargo.toml/Cargo.lock); `--no-run`, `-- --list` and the like run
+# no test and cover nothing. A pytest step covers only the test files it runs: a named test file
+# (test_*.py, *_test.py) and the test files and conftest.py beneath a named directory, less
+# --ignore/--deselect; a named non-test module or a Rust crate is never covered by pytest (a Python
+# source change is not focusable: it needs the full gate). Nothing else covers anything (a build or
+# a `cat` runs no tests). Recorded with both references (the job and the base's record); a change the job did
+# not cover is refused, naming it. `requires` of the focused form is `qualification.focused.requires`.
+
+FOCUSED_BASE_DEPTH = 200
+
+
+def tree_qualified(cfg: "Config", tree: str) -> dict | None:
+    """The latest qualification record of `tree` when it is a pass whose kept log is intact."""
+    recs = qualification_records(cfg, tree)
+    if not recs or recs[-1].get("result") != "pass":
+        return None
+    kept = pathlib.Path(str(recs[-1].get("evidence") or ""))
+    if not kept.is_file() or sha_file(kept) != recs[-1].get("evidence_sha256"):
+        return None
+    return recs[-1]
+
+
+def _packages(repo: str, commit: str) -> dict:
+    """{package name: its directory + "/"} from every Cargo.toml in `commit`'s tree."""
+    import tomllib
+    out = {}
+    listed = _gitr(repo, "ls-tree", "-r", "--name-only", commit).stdout.splitlines()
+    for path in listed:
+        if path != "Cargo.toml" and not path.endswith("/Cargo.toml"):
+            continue
+        body = _gitr(repo, "show", f"{commit}:{path}").stdout
+        try:
+            name = (tomllib.loads(body).get("package") or {}).get("name")
+        except tomllib.TOMLDecodeError:
+            continue
+        if isinstance(name, str) and name and path != "Cargo.toml":
+            out[name] = path[: -len("Cargo.toml")]
+    return out
+
+
+# Words that make a `cargo test` run no test: compile only, list, help (cargo's own flags) and the
+# test binary's list/ignored-only/help flags after `--`. A filter (`-- name`, `--lib`, `--test t`)
+# still runs the package's selected tests and counts (owner: "the targets/tests the change touches").
+CARGO_RUNS_NOTHING = {"--no-run", "--help", "-h", "--version", "-V"}
+CARGO_HARNESS_RUNS_NOTHING = {"--list", "--ignored", "--help", "-h"}
+# pytest options that run no test, read option values, or select tests by something the words cannot
+# be checked against (an import name, a glob): such a step covers nothing.
+PYTEST_RUNS_NOTHING = {"--collect-only", "--co", "--setup-plan", "--setup-only", "--fixtures", "--fixtures-per-test",
+                       "--markers", "--help", "-h", "--version", "-V", "--pyargs", "--ignore-glob", "--trace-config"}
+PYTEST_TAKES_VALUE = {"-k", "-m", "-p", "-c", "-o", "-n", "-W", "--rootdir", "--confcutdir", "--basetemp",
+                      "--junitxml", "--junit-xml", "--maxfail", "--dist", "--tb", "--durations", "--log-level",
+                      "--override-ini", "--ignore", "--deselect", "--import-mode", "--capture", "-r", "--timeout",
+                      "--maxprocesses", "--numprocesses", "--cov", "--cov-report", "--log-file", "--color"}
+
+
+def _pytest_test_file(path: str, under_dir: bool) -> bool:
+    """A file pytest collects tests from by its default patterns; a conftest.py counts only inside
+    a directory the step runs (pytest loads it for that directory's tests)."""
+    name = path.rsplit("/", 1)[-1]
+    if name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")):
+        return True
+    return under_dir and name == "conftest.py"
+
+
+def _step_covers(argv: list, packages: dict, files) -> tuple[list[str], str]:
+    """(paths a job step covers: a directory ends in "/"; what it is, in words). `files` is the set
+    of file paths of the tree the job ran on."""
+    words = [str(a) for a in argv]
+    prog = pathlib.PurePath(words[0]).name.lower() if words else ""
+    if prog in ("cargo", "cargo.exe"):
+        rest = [w for w in words[1:] if not w.startswith("+")]
+        sub = next((w for w in rest if not w.startswith("-")), "")
+        if sub != "test":
+            return [], f"cargo {sub or '(nothing)'} runs no tests"
+        harness = rest[rest.index("--") + 1:] if "--" in rest else []
+        rest = rest[: rest.index("--")] if "--" in rest else rest
+        stops = sorted({w.split("=", 1)[0] for w in rest} & CARGO_RUNS_NOTHING
+                       | {w for w in harness} & CARGO_HARNESS_RUNS_NOTHING)
+        if stops:
+            return [], f"cargo test with {' '.join(stops)} runs no tests"
+        named, excluded, whole = [], [], False
+        for i, w in enumerate(rest):
+            if w in ("-p", "--package") and i + 1 < len(rest):
+                named.append(rest[i + 1])
+            elif w.startswith("--package="):
+                named.append(w.split("=", 1)[1])
+            elif w.startswith("-p") and len(w) > 2:
+                named.append(w[2:])
+            elif w == "--exclude" and i + 1 < len(rest):
+                excluded.append(rest[i + 1])
+            elif w.startswith("--exclude="):
+                excluded.append(w.split("=", 1)[1])
+            elif w in ("--workspace", "--all"):
+                whole = True
+        if whole:
+            if excluded:
+                # cargo also excludes by glob (`al*`) and by spec (`name@ver`); only an exact package
+                # name is known to remove exactly that package, anything else fails closed.
+                odd = [x for x in excluded if x not in packages]
+                if odd:
+                    return [], ("cargo test --exclude " + ", ".join(odd)
+                                + " is not exactly a package name of this tree (cargo also reads globs and "
+                                "name@version specs), so what it leaves out cannot be told")
+                kept = sorted(d for n, d in packages.items() if n not in excluded)
+                return kept, "cargo test --workspace --exclude " + " --exclude ".join(excluded)
+            return sorted(packages.values()) + ["Cargo.toml", "Cargo.lock"], "cargo test --workspace"
+        unknown = [n for n in named if n not in packages]
+        if unknown:
+            return [], f"cargo test names packages not in this tree: {', '.join(unknown)}"
+        if not named:
+            return [], "cargo test names no package (-p) and is not --workspace"
+        return [packages[n] for n in named], "cargo test -p " + " -p ".join(named)
+    is_pytest = prog in ("pytest", "pytest.exe", "py.test") or (
+        prog.startswith(("python", "py")) and "-m" in words and words[words.index("-m") + 1:][:1] == ["pytest"])
+    if not is_pytest:
+        return [], f"{words[0] if words else '(empty)'} is not a test run the focused form reads"
+    args = words[words.index("-m") + 2:] if prog not in ("pytest", "pytest.exe", "py.test") else words[1:]
+    stops = sorted({w.split("=", 1)[0] for w in args} & PYTEST_RUNS_NOTHING)
+    if stops:
+        return [], f"pytest with {' '.join(stops)} runs no test the words can be checked against"
+    named, left_out, skip = [], [], False
+    for i, w in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if w.startswith("-"):
+            opt = w.split("=", 1)[0]
+            value = w.split("=", 1)[1] if "=" in w else (args[i + 1] if i + 1 < len(args) else "")
+            skip = "=" not in w and opt in PYTEST_TAKES_VALUE
+            if opt in ("--ignore", "--deselect"):
+                left_out.append(value.split("::", 1)[0].replace("\\", "/").strip("/"))
+            continue
+        named.append(w.split("::", 1)[0].replace("\\", "/").strip("/"))
+    paths = set()
+    for p in filter(None, named):
+        if p in files:
+            if _pytest_test_file(p, under_dir=False):
+                paths.add(p)
+        else:
+            paths.update(f for f in files if f.startswith(p + "/") and _pytest_test_file(f, under_dir=True))
+    paths = sorted(f for f in paths if not any(f == o or f.startswith(o + "/") for o in left_out if o))
+    return paths, "pytest " + " ".join(paths) if paths else "pytest names no test file of this tree"
+
+
+def _focused_basis(cfg: "Config", rid: str, job: dict) -> dict:
+    """The focused form's basis for release `rid` from `job`'s steps, or Refused saying why not."""
+    repo = str(cfg.repo)
+    commit = cfg.release(rid)["source"]["commit"]
+    base = None
+    listed = _gitr(repo, "rev-list", "--first-parent", f"--max-count={FOCUSED_BASE_DEPTH}", f"{commit}^")
+    for anc in listed.stdout.split() if listed.returncode == 0 else []:
+        t = _gitr(repo, "rev-parse", f"{anc}^{{tree}}").stdout.strip()
+        rec = tree_qualified(cfg, t) if re.fullmatch(r"[0-9a-f]{40}", t) else None
+        if rec is not None:
+            base = {"commit": anc, "tree": t, "release": rec.get("release"), "result": rec.get("result"),
+                    "at": rec.get("at"), "by": rec.get("by"), "evidence": rec.get("evidence"),
+                    "evidence_sha256": rec.get("evidence_sha256")}
+            break
+    if base is None:
+        raise Refused(f"no ancestor of {commit} within {FOCUSED_BASE_DEPTH} first-parent commits has a passing, "
+                      f"intact qualification record to build on")
+    diff = _gitr(repo, "diff", "--no-renames", "--name-only", base["commit"], commit)
+    if diff.returncode != 0:
+        raise Refused(f"the change from {base['commit']} to {commit} could not be listed")
+    changed = sorted(p for p in diff.stdout.splitlines() if p.strip())
+    packages = _packages(repo, commit)
+    files = set(_gitr(repo, "ls-tree", "-r", "--name-only", commit).stdout.splitlines())
+
+    covers, said = [], []
+    for s in job.get("steps") or []:
+        if not isinstance(s, dict) or not isinstance(s.get("argv"), list):
+            continue
+        paths, words = _step_covers(s["argv"], packages, files)
+        said.append(f"{s.get('name') or '?'}: {words}")
+        covers += [(p, words) for p in paths]
+    covered_by, uncovered = {}, []
+    for p in changed:
+        hit = next((w for c, w in covers if (p.startswith(c) if c.endswith("/") else p == c)), None)
+        if hit is None:
+            uncovered.append(p)
+        else:
+            covered_by[p] = hit
+    if uncovered:
+        raise Refused(f"changed since base {base['commit'][:12]} (tree {base['tree'][:12]}) and not covered by the "
+                      f"job's steps: {', '.join(uncovered)} (the steps cover: {'; '.join(said) or 'nothing'})")
+    return {"base": base, "changed": changed, "covered_by": covered_by, "steps": said}
+
+
+def _mars_integration_head(cfg: Config, env: dict, s) -> str | None:
+    """The head of MARS's integration branch a TEST release takes its MARS from, covered by current
+    acceptance and local CI like Mentis; None when no MARS repository is configured."""
+    mars = cfg.sources.get("mars") or {}
+    if not mars.get("repo"):
+        return None
+    remote = mars.get("remote") or "origin"
+    mb = env.get("mars_integration_branch") or "mars-integration"
+    if _gitr(mars["repo"], "fetch", "--quiet", remote, mb).returncode != 0:
+        raise Refused(f"MARS {mb} could not be fetched. Nothing was built")
+    m = _gitr(mars["repo"], "rev-parse", f"{remote}/{mb}").stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", m):
+        raise Refused(f"MARS {mb} could not be read. Nothing was built")
+    if s is not None:
+        acc_mod = _acceptance_module()
+        why = acc_mod.uncovered(s, mars["repo"], m) + acc_mod.ci_blockers(s, mars["repo"], m)
+        if why:
+            raise Refused(f"MARS {mb} ({m[:12]}) is not covered by current acceptance: " + "; ".join(why)
+                          + ". Nothing was built")
+    return m
+
+
+def cmd_release_test(cfg: Config, a) -> int:
+    name = a.environment or next((n for n, e in cfg.envs.items() if e.get("role") == "test"), None)
+    if not name or cfg.env(name).get("role") != "test":
+        raise Refused("release-test builds a release for a TEST environment only. Nothing was built")
+    env = cfg.env(name)
+    who = initiator(getattr(a, "initiated_by", None))
+    if not re.fullmatch(r"[0-9a-f]{7,40}", str(a.commit or "")):
+        raise Refused("--commit is a commit id (7 to 40 hex digits). Nothing was built")
+    for op in a.qualification_job or []:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", op):
+            raise Refused(f"--qualification-job {op!r} is a job's operation id. Nothing was built")
+    branch = integration_branch(env)
+    head = remote_integration_head(cfg, env)
+    if not head:
+        raise Refused(f"origin/{branch} could not be read. Nothing was built")
+    acc_mod = _acceptance_module()
+    commit = acc_mod._resolve(str(cfg.repo), a.commit)
+    if not commit or _gitr(cfg.repo, "merge-base", "--is-ancestor", commit, head).returncode != 0:
+        raise Refused(f"{a.commit} is not on origin/{branch} (at {head[:12]}): a release for TEST is built "
+                      f"only from the pushed integration line. Integrate it first. Nothing was built")
+    if getattr(cfg, "acceptance_doc", None) is not None:
+        s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
+        why = acc_mod.uncovered(s, str(cfg.repo), commit) + acc_mod.ci_blockers(s, str(cfg.repo), commit)
+        if why:
+            raise Refused(f"{commit[:12]} is not covered by current acceptance: " + "; ".join(why)
+                          + ". Nothing was built")
+    else:
+        s = None
+    existing = [r for r in cfg.all_releases() if (r.get("source") or {}).get("commit") == commit
+                and not verify_release(cfg, r["id"])]
+    mars_head = None if existing else _mars_integration_head(cfg, env, s)
+    if getattr(a, "check_only", False):
+        # CHECKS ONLY: the governed operation's preflight (initiate_release action build); the
+        # build itself repeats every check
+        print(json.dumps({"ok": True, "commit": commit, "environment": name, "preflight": "release-test",
+                          "reuses": existing[-1]["id"] if existing else None}, indent=1))
+        return 0
+    if existing:
+        rid = existing[-1]["id"]
+        how = "reused: a release from exactly this commit exists and is intact"
+    else:
+        # the front: reused when crates/ at C is the tree the serving release's front was built from
+        serving = (cfg.serving(name).get("current") or {}).get("release")
+        front = None
+        if serving:
+            prov = read_json(cfg.release_dir(serving) / "bin" / "FRONT-PROVENANCE.json") or {}
+            was = str(prov.get("commit") or "")
+            t1 = _gitr(cfg.repo, "rev-parse", f"{was}:crates").stdout.strip() if was else ""
+            t2 = _gitr(cfg.repo, "rev-parse", f"{commit}:crates").stdout.strip()
+            if t1 and t1 == t2 and (cfg.root / "binaries" / f"front-{was[:12]}").is_dir():
+                front = cfg.root / "binaries" / f"front-{was[:12]}"
+        if front is None:
+            front = cfg.root / "binaries" / f"front-{commit[:12]}"
+            if not front.is_dir():
+                _quiet_call(cmd_build_binaries, cfg, _Args(component="front", commit=commit))
+        # MARS: the head of its integration branch, covered like Mentis
+        m = mars_head or _mars_integration_head(cfg, env, s)
+        mars_from = None
+        if m:
+            mars_dir = cfg.root / "binaries" / f"mars-{m[:12]}"
+            if not (mars_dir / "mars.exe").is_file():
+                _quiet_call(cmd_build_binaries, cfg, _Args(component="mars", commit=m))
+            mars_from = str(mars_dir / "mars.exe")
+        subject = _git(cfg, "log", "-1", "--format=%s", commit)
+        rc, said = _quiet_call(cmd_build, cfg, _Args(
+            commit=commit, describe=(getattr(a, "describe", None) or f"TEST release of {branch} at {commit[:12]}: "
+                                     f"{subject}"),
+            front_from=str(front), mars_from=mars_from, front_differs_ok=None, dist_from=None, dist_reason=None))
+        rid = _built(said)
+        how = "built"
+    lifecycle_log(cfg, rid, "release-test", how, {"commit": commit, "initiated_by": who})
+    qualified, records = not qualification_blockers(cfg, rid, "test"), []
+    for op in a.qualification_job or []:       # every named job is imported, even for a tree qualified before
+        records.append(import_qualification_job(cfg, rid, op, env, who))
+    qualified = not qualification_blockers(cfg, rid, "test")
+    answer = {"built": rid, "commit": commit, "how": how, "qualified": qualified,
+              "qualification": records or ("an identical tree was qualified before" if qualified else
+                                           "not qualified: run the configured qualification gate as a node "
+                                           "job on this commit (qualification.job), or (qualification.focused "
+                                           "configured) a node job on this commit whose tests cover what "
+                                           "changed since the last qualified ancestor, and name its operation "
+                                           "with --qualification-job"),
+              "initiated_by": who}
+    print(json.dumps(answer, indent=1))
+    return 0 if qualified else 3
 
 
 def tool_differs(cfg: Config, env: dict) -> str | None:
@@ -2784,19 +3789,104 @@ def reclaim_after_switch(cfg: Config, what: str) -> None:
         print(f"reclaim after {what} did not run: {exc}", file=sys.stderr)
 
 
+#: E-22 (demonstration E, 2026-12-05): WHO initiated a governed deploy. `initiate_release`
+#: (crates/mentis-server/src/front/release.rs) passes the calling run's identity as
+#: `--initiated-by <JSON object>`; the record names that run, never "the owner". It is a
+#: statement of provenance from the server that checked the run's grant, not authority: it
+#: carries no words and waives nothing.
+INITIATOR_FIELDS = ("execution", "participant", "runtime", "work", "conversation", "run", "persona")
+
+
+def initiator(text: str | None) -> dict | None:
+    """The `--initiated-by` object, checked; None when not given. Refused (nothing changed) when
+    it is not an object of known text fields that names the run (`execution` or `participant`)."""
+    if text is None or not str(text).strip():
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise Refused("--initiated-by is a JSON object naming the run that initiated this deploy. "
+                      "Nothing was changed")
+    unknown = sorted(k for k in doc if k not in INITIATOR_FIELDS)
+    if unknown:
+        raise Refused(f"--initiated-by names {', '.join(unknown)}: it holds only {', '.join(INITIATOR_FIELDS)} "
+                      f"(provenance, never authority or words). Nothing was changed")
+    out = {}
+    for k, v in doc.items():
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            raise Refused(f"--initiated-by {k} is text. Nothing was changed")
+        if len(v) > 200:
+            raise Refused(f"--initiated-by {k} is at most 200 characters. Nothing was changed")
+        if v.strip():
+            out[k] = v.strip()
+    if not (out.get("execution") or out.get("participant")):
+        raise Refused("--initiated-by names the run (its execution or participant). Nothing was changed")
+    return {**out, "through": "initiate_release"}
+
+
+def initiator_words(who: dict) -> str:
+    parts = [f"the run {who['execution']}" if who.get("execution") else "a run"]
+    if who.get("participant"):
+        parts.append(f"of participant {who['participant']}")
+    if who.get("runtime"):
+        parts.append(f"on {who['runtime']}")
+    if who.get("work"):
+        parts.append(f"carrying Work {who['work']}")
+    return " ".join(parts) + f", through {who.get('through') or 'initiate_release'}"
+
+
+def release_of(cfg: Config, given: str) -> str:
+    """A release id, or -- given a commit id (7 to 40 hex digits; release ids never are) -- the
+    newest intact release built from exactly that commit, so a run that started `release-test`
+    can deploy what it built without knowing its id."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", given or "") or cfg.release_dir(given).is_dir():
+        return given
+    full = _gitr(cfg.repo, "rev-parse", "--verify", "--quiet", f"{given}^{{commit}}").stdout.strip()
+    built = [r["id"] for r in cfg.all_releases()
+             if full and (r.get("source") or {}).get("commit") == full and not verify_release(cfg, r["id"])]
+    if not built:
+        raise Refused(f"no intact release is built from commit {given} (release-test builds one). Nothing was changed")
+    return built[-1]
+
+
 def cmd_deploy(cfg: Config, a) -> int:
     env = cfg.env(a.environment)
     if env["role"] == "production":
         raise Refused("production takes releases through `promote`, which checks the gates")
+    if env["role"] == "test":
+        a.release = release_of(cfg, a.release)
     cfg.release(a.release)
+    who = initiator(getattr(a, "initiated_by", None))
+    if who and env["role"] != "test":
+        raise Refused("only a TEST deploy is initiated by a run (--initiated-by). Nothing was changed")
+    check_only = getattr(a, "check_only", False)
+    if check_only:
+        # CHECKS ONLY: the governed operation's preflight. It carries no owner's words (nothing
+        # it could record) and is never followed by the reclaim sweep: it changes nothing.
+        given = [flag for flag, value in (
+            ("--acceptance-override", getattr(a, "acceptance_override", None)),
+            ("--qualification-override", getattr(a, "qualification_override", None)),
+            ("--owner-approved", getattr(a, "owner_approved", None)),
+            ("--replaces-integration", getattr(a, "replaces_integration", None)),
+            ("--removes-test", getattr(a, "removes_test", None)),
+            ("--interrupt-runs", getattr(a, "interrupt_runs", False)),
+            ("--migrate", getattr(a, "migrate", False))) if value]
+        if given:
+            raise Refused(f"--check-only only checks: it takes none of {', '.join(given)}. Nothing was changed")
     with _EnvLock(cfg, a.environment, f"deploy {a.release}"):
         rc = _deploy_locked(cfg, env, a)
-    if rc == 0:
+    if rc == 0 and not check_only:
         reclaim_after_switch(cfg, f"deploy {a.environment} {a.release}")
     return rc
 
 
 def _deploy_locked(cfg: Config, env: dict, a) -> int:
+    passed = {"release folder intact": ""}
+    kind = "deploy test" if env["role"] == "test" else "deploy"
     if env["role"] == "test":
         # the integration check fetches the branch, so the tool check reads it fresh
         for check in (lambda: off_integration(cfg, a.environment, a.release),
@@ -2805,6 +3895,24 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
             if why:
                 raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
                               f"Nothing was changed")
+        unaccepted = acceptance_gate(cfg, a.release, f"deploy {a.environment}",
+                                     getattr(a, "acceptance_override", None))
+        if unaccepted:
+            raise Refused(f"release {a.release} is not deployed to {a.environment}: its commit is not "
+                          f"covered by current reviewer ACCEPTs: " + "; ".join(unaccepted)
+                          + ". Nothing was changed. Only the owner's words override this: "
+                            "--acceptance-override \"the owner's words\" (recorded)")
+        passed["on the pushed integration branch"] = ""
+        passed["this branch's release tool"] = ""
+        passed["reviewer acceptance and local CI"] = (
+            "OWNER OVERRIDE recorded" if (getattr(a, "acceptance_override", None) or "").strip() else "")
+        unqualified, q_note = qualification_gate(cfg, a.release, env["role"], f"deploy {a.environment}",
+                                                 getattr(a, "qualification_override", None))
+        if unqualified:
+            raise Refused(f"release {a.release} is not deployed to {a.environment}: it is not qualified: "
+                          + "; ".join(unqualified) + ". Nothing was changed. Only the owner's words override "
+                            "this: --qualification-override \"the owner's words\" (recorded)")
+        passed["qualified: passing tests recorded for this tree"] = q_note
         removes_tests = [x.strip() for x in (getattr(a, "removes_test", None) or []) if x.strip()]
         serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
         gone = dropped_tests(cfg, a.release, serving_now, removes_tests)
@@ -2816,6 +3924,7 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
         if removes_tests:
             lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES TESTS",
                           {"tests": removes_tests})
+        passed["no dropped tests"] = "removals named" if removes_tests else ""
     dropped = integration_dropped(cfg, a.environment, a.release)
     replaces = (getattr(a, "replaces_integration", None) or "").strip()
     if dropped and not (replaces and (a.owner_approved or "").strip()):
@@ -2830,12 +3939,25 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
     if dropped:
         lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REPLACES INTEGRATED WORK, on the owner's words",
                       {"dropped": dropped, "said": replaces, "approved": a.owner_approved})
-    print(json.dumps(switch(cfg, a.environment, a.release,
+    passed["no integrated work removed"] = "owner's words" if dropped else ""
+    # The native governed operation asks the release tool itself to say whether this exact call
+    # would be refused, then starts the same command detached. This check changes nothing and the
+    # real deploy repeats every check under the environment lock before it switches anything.
+    if getattr(a, "check_only", False):
+        print(json.dumps({"ok": True, "release": a.release, "environment": a.environment,
+                          "preflight": kind}, indent=1))
+        return 0
+    who = initiator(getattr(a, "initiated_by", None))
+    extra = {"deployment": deployment_record(kind, passed)}
+    if who:
+        extra["initiated_by"] = who
+        lifecycle_log(cfg, a.release, f"deploy {a.environment}", "initiated by a run", who)
+    print(json.dumps(switch(cfg, a.environment, a.release, extra=extra,
                             why="candidate deployed for testing"
                                 + (f" (REPLACES integrated work: {replaces})" if dropped else ""),
                             approved=a.owner_approved, interrupt_runs=a.interrupt_runs,
                             migrate=a.migrate,
-                            wait_for_runs=getattr(a, "wait_for_runs", 0.0)), indent=1))
+                            wait_for_runs=getattr(a, "wait_for_runs", 0.0), initiated_by=who), indent=1))
     return 0
 
 
@@ -2848,7 +3970,9 @@ def cmd_promote(cfg: Config, a) -> int:
     if a.interrupt_runs:
         raise Refused("a promotion never interrupts runs: wait until production has none in flight")
     main_ahead_ok, emergency = getattr(a, "main_ahead_ok", None), getattr(a, "emergency", None)
-    blockers = promotion_blockers(cfg, a.release, main_ahead_ok=main_ahead_ok, emergency=emergency)
+    blockers = acceptance_gate(cfg, a.release, "promote", getattr(a, "acceptance_override", None))
+    blockers += promotion_blockers(cfg, a.release, main_ahead_ok=main_ahead_ok, emergency=emergency,
+                                   acceptance_checked=True)
     if blockers:
         lifecycle_log(cfg, a.release, "promote", "refused, nothing was switched", blockers)
         raise Refused(f"release {a.release} is not ready: " + "; ".join(blockers))
@@ -2860,6 +3984,12 @@ def cmd_promote(cfg: Config, a) -> int:
         # next promotion all keep saying so until the source is on its remote main
         extra["emergency"] = {"words": emergency, "at": now(), "waived": [
             f["text"] for f in contract_findings(cfg, a.release) if f["kind"] in ("main", "ahead")]}
+    p_gates = PREFLIGHT["promote"][2]
+    extra["deployment"] = deployment_record("promote", {
+        "release folder intact": "",
+        "reviewer acceptance and local CI": "OWNER OVERRIDE recorded"
+        if (getattr(a, "acceptance_override", None) or "").strip() else "",
+        p_gates: "EMERGENCY EXCEPTION" if extra.get("emergency") else ""})
     result = switch(cfg, name, a.release, why="promoted from TEST" + (" (EMERGENCY EXCEPTION)" if extra.get("emergency") else ""),
                     approved=a.owner_approved, interrupt_runs=False, migrate=a.migrate, extra=extra or None,
                     wait_for_runs=getattr(a, "wait_for_runs", 0.0))
@@ -2969,8 +4099,8 @@ def cmd_start(cfg: Config, a) -> int:
 def cmd_stop(cfg: Config, a) -> int:
     """Stop an environment. THE SAME RUN GATE AS A SWITCH (M1: the front is MARS's parent, so
     stopping it ends every run, a front-only stop included): with runs held it refuses, unless
-    `--wait-for-runs SECONDS` drains to quiet first (child work continues, new work is held and
-    resumes on the next start) or `--interrupt-runs` with the owner's words ends them."""
+    `--wait-for-runs SECONDS` drains to quiet first (child work continues, new work is held -- for
+    DRAIN_HOLD_MAX_S at most -- and resumes on the next start) or `--interrupt-runs` with the owner's words ends them."""
     env = cfg.env(a.environment)
     approved = (a.owner_approved or "").strip()
     if env["role"] == "production" and not approved:
@@ -3021,6 +4151,14 @@ def cmd_record(cfg: Config, a) -> int:
                       "a reviewer other than the author; for `owner`, the owner), and --evidence says "
                       "what was run or read and where its output is. Neither can be blank")
     acc = cfg.acceptance(a.release)
+    if a.gate == "tests" and not any(s["role"] == "test" and s.get("verified")
+                                     for s in acc.get("served_in", [])):
+        # before TEST: this IS the release's qualification (the gate run on its tree), which
+        # `deploy test` requires; it is not the promotion `tests` gate (that is said about the
+        # release as TEST ran it, below)
+        doc = record_qualification(cfg, a.release, a.result, a.by, a.evidence)
+        print(json.dumps({"release": a.release, "qualification": doc}, indent=1))
+        return 0
     if not any(s["role"] == "test" and s.get("verified") for s in acc.get("served_in", [])):
         raise Refused(f"release {a.release} has not been served and verified in TEST yet: a gate is "
                       f"recorded about the release as TEST ran it, so deploy it there first")
@@ -3052,6 +4190,9 @@ def main(argv=None) -> int:
     b.add_argument("--front-differs-ok")
     b.add_argument("--dist-from")
     b.add_argument("--dist-reason")
+    b.add_argument("--node-from", action="append", default=[], metavar="PLATFORM=DIR",
+                   help="another platform's node binaries (mentis-server, mars, mentis-mcp + "
+                        "PROVENANCE.json) for linked nodes to update from; repeatable")
     sub.add_parser("releases")
     sub.add_parser("verify").add_argument("release")
 
@@ -3062,8 +4203,10 @@ def main(argv=None) -> int:
         p.add_argument("--owner-approved")
         p.add_argument("--wait-for-runs", type=float, default=0.0, metavar="SECONDS",
                        help="how long to wait for runs in flight (and their child work) to "
-                            "finish, with the server holding new work meanwhile; held work "
-                            "starts after the switch, or at once if the wait runs out "
+                            "finish; the server holds new work only for the last "
+                            f"{int(DRAIN_HOLD_MAX_S)} s of it at most (or once none is in flight); "
+                            "held work starts after the switch, or at once if the wait runs out; "
+                            "a refusal lists the runs in flight with their last activity "
                             "(default 0: refuse at once)")
 
     d = sub.add_parser("deploy")
@@ -3072,6 +4215,13 @@ def main(argv=None) -> int:
     d.add_argument("--migrate", action="store_true")
     d.add_argument("--removes-test", action="append",
                    help="a test (FILE or FILE::NAME) this release removes on purpose (repeatable); recorded")
+    d.add_argument("--acceptance-override", help="the owner's words for deploying a release whose "
+                   "commit is not covered by current reviewer ACCEPTs; recorded before anything is done")
+    d.add_argument("--qualification-override", help="the owner's words for deploying to TEST a release "
+                   "whose tree has no passing recorded tests (`record RELEASE tests` before TEST); recorded first")
+    d.add_argument("--check-only", action="store_true", help=argparse.SUPPRESS)
+    d.add_argument("--initiated-by", help="TEST only: a JSON object naming the run that initiated this "
+                   "deploy (initiate_release passes it); recorded as provenance, never authority")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")
@@ -3081,6 +4231,8 @@ def main(argv=None) -> int:
     switching(p, env=False)
     p.add_argument("--migrate", action="store_true")
     p.add_argument("--main-ahead-ok", help="why a commit that main has moved past is the one to run")
+    p.add_argument("--acceptance-override", help="the owner's words: promote although the commit is "
+                   "not covered by current reviewer ACCEPTs; recorded")
     p.add_argument("--emergency", help="the owner's words for an emergency exception: the source "
                                        "is not on its remote main yet, and main is reconciled after")
     pr = sub.add_parser("production")
@@ -3089,6 +4241,8 @@ def main(argv=None) -> int:
     pr.add_argument("--migrate", action="store_true")
     pr.add_argument("--main-ahead-ok")
     pr.add_argument("--wait-for-runs", type=float, default=0.0, metavar="SECONDS")
+    pr.add_argument("--acceptance-override", help="the owner's words: deploy to production although "
+                    "the commit is not covered by current reviewer ACCEPTs; recorded")
     lc = sub.add_parser("lifecycle")
     lc.add_argument("release")
     lc.add_argument("--json", action="store_true")
@@ -3123,6 +4277,21 @@ def main(argv=None) -> int:
     rec.add_argument("--result", required=True, choices=("pass", "fail"))
     rec.add_argument("--by", required=True)
     rec.add_argument("--evidence", required=True)
+    it = sub.add_parser("integrate-test", help="fast-forward a TEST environment's integration branch, "
+                        "on the remote, to an accepted commit (the gate and the installed hook decide)")
+    it.add_argument("--commit", required=True)
+    it.add_argument("--environment")
+    it.add_argument("--initiated-by", help="a JSON object naming the run that asked (initiate_release)")
+    rt = sub.add_parser("release-test", help="build (or reuse) the release of an accepted commit on TEST's "
+                        "integration line, and qualify it from a node job's gate report")
+    rt.add_argument("--commit", required=True)
+    rt.add_argument("--environment")
+    rt.add_argument("--describe")
+    rt.add_argument("--qualification-job", action="append", default=[], metavar="OPERATION",
+                    help="a node job (its operation id on the test environment's Brain) that ran the "
+                         "configured qualification gate on this commit's tree (repeatable)")
+    rt.add_argument("--initiated-by", help="a JSON object naming the run that asked (initiate_release)")
+    rt.add_argument("--check-only", action="store_true", help=argparse.SUPPRESS)
     sn = sub.add_parser("snapshot")
     sn.add_argument("--owner-authorized", required=True)
     sn.add_argument("--source", default=None)
@@ -3136,7 +4305,8 @@ def main(argv=None) -> int:
                 "rollback": cmd_rollback, "start": cmd_start, "stop": cmd_stop,
                 "record": cmd_record, "snapshot": cmd_snapshot, "production": cmd_production,
                 "lifecycle": cmd_lifecycle, "build-binaries": cmd_build_binaries,
-                "attest-binary": cmd_attest_binary}[a.cmd](cfg, a)
+                "attest-binary": cmd_attest_binary,
+                "integrate-test": cmd_integrate_test, "release-test": cmd_release_test}[a.cmd](cfg, a)
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

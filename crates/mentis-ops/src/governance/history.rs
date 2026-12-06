@@ -276,24 +276,7 @@ impl Governance<'_, '_> {
 
     /// `disputes_of`'s rows, whole.
     fn disputes(&mut self, id: &str) -> Result<Vec<Py>, OpError> {
-        let mut out = Vec::new();
-        for dispute in facts::disputes_of(&mut self.rec, id)? {
-            let mut row = facts::link_view(&mut self.rec, &dispute.link)?;
-            row.set("disputed_by", Py::opt_str(dispute.link.from.as_deref()));
-            let aside = match &dispute.aside {
-                Some(link) => facts::link_view(&mut self.rec, link)?,
-                None => Py::None,
-            };
-            let back = match &dispute.back {
-                Some(link) => facts::link_view(&mut self.rec, link)?,
-                None => Py::None,
-            };
-            row.set("set_aside", aside);
-            row.set("withdrawn", back);
-            row.set("open", Py::Bool(dispute.open()));
-            out.push(row);
-        }
-        Ok(out)
+        facts::dispute_rows(&mut self.rec, id)
     }
 
     /// `governance.proposed_supersessions`, unlimited but by the spine's own cap.

@@ -126,6 +126,62 @@ def test_held_runs_counts_only_open_runs_held_here(monkeypatch):
         ml.held_runs("http://x")
 
 
+@pytest.mark.parametrize("code,body,words", [
+    (401, b'{"error": "this is an owner operation", "kind": "OwnerAuthRequired"}', "MENTIS_OWNER_TOKEN"),
+    (403, b'{"error": "no"}', "MENTIS_OWNER_TOKEN"),
+    (404, b'{"error": "not found"}', "HTTP 404"),
+    (503, b'{"error": "busy"}', "HTTP 503"),
+    (-1, b"timed out", "did not answer"),
+    (200, b"<html>", "in JSON"),
+    (200, b'{"error": "x"}', "without a list"),
+    (200, b"[]", "without a list"),
+])
+def test_an_unread_list_of_runs_is_never_an_empty_one(monkeypatch, code, body, words):
+    monkeypatch.setattr(ml, "_get", lambda url, timeout=10: (code, body))
+    with pytest.raises(ml.Refused, match=words):
+        ml.held_runs("http://x")
+
+
+def test_the_open_runs_are_read_with_the_owners_session_and_only_a_refused_connection_is_stopped(monkeypatch):
+    """Against a real listener that asks for a session, as an exposed instance does."""
+    import http.server
+    import threading
+
+    class Gated(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            ok = self.headers.get("Authorization") == "Bearer t0k"
+            body = (b'{"open": [{"held_here": true, "state": "running"}]}' if ok else
+                    b'{"error": "this is an owner operation", "kind": "OwnerAuthRequired"}')
+            self.send_response(200 if ok else 401)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gated)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        monkeypatch.delenv("MENTIS_OWNER_TOKEN", raising=False)
+        with pytest.raises(ml.Refused, match="HTTP 401"):
+            ml.held_runs(base)
+        monkeypatch.setenv("MENTIS_OWNER_TOKEN", "t0k")
+        assert len(ml.held_runs(base)) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert ml.held_runs(base) is None
+
+
+def test_an_instance_is_asked_where_it_is_bound():
+    assert ml.local_base({"MENTIS_PORT": "1"}) == "http://127.0.0.1:1"
+    assert ml.local_base({"MENTIS_PORT": "1", "MENTIS_HOST": "0.0.0.0"}) == "http://127.0.0.1:1"
+    assert ml.local_base({"MENTIS_PORT": "1", "MENTIS_HOST": "10.0.0.5"}) == "http://10.0.0.5:1"
+    assert ml.local_base({"MENTIS_PORT": "1", "MENTIS_HOST": "::1"}) == "http://[::1]:1"
+
+
 @pytest.mark.parametrize("status,ok", [("open", True), ("open-with-warning", True),
                                        ("needs-newer-mentis", False), ("needs-migrate", False)])
 def test_a_rollback_target_must_open_the_brain_as_it_is(monkeypatch, status, ok):
@@ -210,6 +266,20 @@ def test_an_unhealthy_update_switches_back_and_starts_the_old_release(tmp_path, 
     with pytest.raises(ml.Failed, match="switched back to r1, which is serving again"):
         ml.move(m.root, m.args(), "r2", migrate=True)
     assert m.root.current() == "r1"
+
+
+@pytest.mark.parametrize("state,moves", [("inactive", True), ("failed", True), ("active", False),
+                                         ("activating", False), (None, False)])
+def test_silence_is_a_stopped_server_only_where_systemd_says_so(tmp_path, monkeypatch, state, moves):
+    m = Moves(tmp_path, monkeypatch)
+    monkeypatch.setattr(ml, "held_runs", lambda base: None)
+    monkeypatch.setattr(ml, "unit_show", lambda unit: {"ActiveState": state} if state else {})
+    if moves:
+        assert ml.move(m.root, m.args(), "r2", migrate=True) == 0
+    else:
+        with pytest.raises(ml.Refused, match="is not known"):
+            ml.move(m.root, m.args(), "r2", migrate=True)
+        assert m.root.current() == "r1" and not m.calls, "nothing was stopped"
 
 
 def test_a_move_is_refused_while_a_run_is_held(tmp_path, monkeypatch):

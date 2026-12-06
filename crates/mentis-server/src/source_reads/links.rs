@@ -472,7 +472,7 @@ pub(super) fn status(
 // -- links ----------------------------------------------------------------------------------------
 
 /// `observation(e)["object"]` of every Admission through the last one of a capture.
-fn captured_latest(
+pub(super) fn captured_latest(
     scope: &mut dyn ReadScope,
     declaration: &Declaration,
     batch: Option<&Stored>,
@@ -524,7 +524,7 @@ fn at_capture(
 ) -> Answered {
     let me = match bulk_admission(scope, reference)? {
         Ok(me) => me,
-        Err(why) => return refused("source_links", &why),
+        Err(why) => return refused(&why),
     };
     let named = |key: &str, word: &str| {
         me.obs
@@ -534,15 +534,11 @@ fn at_capture(
             == Some(word)
     };
     if !named("collection", given) || !named("object", path) {
-        return refused(
-            "source_links",
-            "capture-time reference must name this collection and key",
+        return refused("capture-time reference must name this collection and key",
         );
     }
     let Some(lat) = captured_latest(scope, declaration, me.obs.get("batch"))? else {
-        return refused(
-            "source_links",
-            "capture batch is not reconstructable from this collection's record",
+        return refused("capture batch is not reconstructable from this collection's record",
         );
     };
     let mut out_links = Vec::new();
@@ -736,17 +732,27 @@ pub(super) fn source_links(args: &Map<String, Value>, record: &dyn RecordReader)
     let (collection, path, reference) = match parsed {
         Ok((Some(collection), Some(path), reference)) => (collection, path, reference),
         Ok(_) => return Err(Forward::Case),
-        Err(Stop::Say(why)) => return refused("source_links", &why),
+        Err(Stop::Say(why)) => return refused(&why),
         Err(Stop::Forward) => return Err(Forward::Case),
     };
-    let mut scope = record.read_scope(ReadClass::Agent)?;
-    let declaration = match the_collection(&mut *scope, &collection)? {
-        Err(why) => return refused("source_links", &why),
+    links_of(record, &collection, &path, reference.as_deref())
+}
+
+/// `reading.links(corpus, collection, path, ref=reference)`, its arguments as given.
+pub(super) fn links_of(
+    record: &dyn RecordReader,
+    collection: &str,
+    path: &str,
+    reference: Option<&str>,
+) -> Answered {
+    let mut scope = record.read_scope(class())?;
+    let declaration = match the_collection(&mut *scope, collection)? {
+        Err(why) => return refused(&why),
         Ok(declaration) => declaration,
     };
-    let path = key_of(&declaration, &path);
+    let path = key_of(&declaration, path);
     match reference {
-        Some(reference) => at_capture(&mut *scope, &declaration, &collection, &path, &reference),
+        Some(reference) => at_capture(&mut *scope, &declaration, collection, &path, reference),
         None => latest_links(&mut *scope, &declaration, &path),
     }
 }

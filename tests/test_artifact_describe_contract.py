@@ -122,3 +122,26 @@ def test_a_claim_does_not_decide_what_the_bytes_are(world):
     _, d = _describe(world, a["admission"])
     assert d["state"] == "held"
     assert d["treatment"]["view"] == "text"
+
+
+@pytest.mark.parametrize("data, name, claim, drawn", [
+    (b"<svg/>", None, "image/svg+xml", True),
+    (b'\xef\xbb\xbf  <?xml version="1.0"?>\n<!-- a > b -->\n<svg >', "a.svg", None, True),
+    (b'<!DOCTYPE svg [ <!ENTITY a "b"> ]>\n<svg>', "a.SVG", "application/octet-stream", True),
+    (b"<svg/>", "a.txt", "application/octet-stream", False),
+    (b"<svg/>", "a.svg", "text/plain", False),
+    (b"<svg/>", "a.svg", "text/html", False),
+    (b"<html><svg/></html>", "a.svg", "image/svg+xml", False),
+    (b"<!-- <svg>", "a.svg", "image/svg+xml", False),
+    (b"<svgx>", "a.svg", "image/svg+xml", False),
+])
+def test_the_owner_is_shown_an_svg_as_a_picture_and_an_agent_is_not(
+        data, name, claim, drawn):
+    treated = _artifacts.treatment(data, claim)
+    shown = _artifacts.pictured(
+        {"name": name, "treatment": treated, "_bytes": data})["treatment"]
+    assert (shown["content_type"], shown["view"]) == (
+        ("image/svg+xml", "image") if drawn
+        else (treated["content_type"], treated["view"]))
+    # `treatment` itself, which the agent door and a Turn part read, is unchanged.
+    assert _artifacts.treatment(data, claim)["view"] != "image"

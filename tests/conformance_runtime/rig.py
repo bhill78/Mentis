@@ -20,6 +20,7 @@ consent narrowing and continuity.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -45,6 +46,18 @@ MARS_ENV = "MENTIS_CONFORMANCE_MARS"
 FRONT_ENV = "MENTIS_CONFORMANCE_FRONT"
 ROOT_ENV = "MENTIS_CONFORMANCE_ROOT"
 PORT_ENV = "MENTIS_CONFORMANCE_PORT"
+
+# R1.1 containment: these runtimes report tools they run without asking, so the
+# protocol scenarios must use a consent that asks and refuses nothing. Keep this
+# decision in one place: an owner-configured exception can replace this blanket
+# containment policy here without changing the scenarios or their assertions.
+CONTAINED_RUNTIMES = frozenset(("antigravity", "kimi-k3"))
+
+
+def protocol_consent(runtime: str) -> dict[str, str] | None:
+    """Consent under which the rig may exercise a runtime's protocol behavior."""
+    return {"mode": "all"} if runtime in CONTAINED_RUNTIMES else None
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NO_PYTHON_TABLE = REPO_ROOT / "crates" / "mentis-server" / "route-table.no-python.json"
@@ -356,13 +369,14 @@ class Rig:
 
     def __init__(self, runtime: str, *, root: Path, model: str | None = None,
                  profile: dict | None = None, mars: list[str] | None = None,
-                 port: int = 0) -> None:
+                 port: int = 0, consent: dict | None = None) -> None:
         from mentis import owner_auth
         from mentis.api import open_corpus
         from mentis.conversation import Conversations
         from mentis.web import fixture
 
         self.runtime, self.model, self.profile = runtime, model, profile
+        self.consent = copy.deepcopy(consent)
         self.live = mars is not None
         self.root = Path(root)
         corpus = self.root / "corpus"
@@ -692,29 +706,13 @@ class Rig:
 
     # the owner ------------------------------------------------------------------------------
     def conversation(self, name: str) -> str:
-        """Open a fresh Conversation and join `@brian`.
-
-        Workaround for Python-free core (`route-table.no-python.json`): both owner doors
-        `POST /api/conversations` and `POST /fluid/api/conversations` currently answer
-        `503 CapabilityUnavailable` in no-Python core, so the rig opens the Conversation
-        through a native worker session (`POST /api/worker` `open_conversation`) and joins
-        the owner (`@brian`) via native `POST /api/conversations/{cid}/participants`.
-        """
-        grant = self._ensure_setup_grant()
+        """Open a fresh Conversation through the native production owner door."""
         opened = self.post(
-            "/api/worker",
-            {"op": "open_conversation",
-             "args": {"name": name, "op_key": f"conv-{secrets.token_hex(8)}"}},
-            owner=False,
-            grant=grant,
+            "/api/conversations",
+            {"name": name, "author": self.owner,
+             "op": f"conv-{secrets.token_hex(8)}"},
         )
-        cid = opened["conversation"]
-        # Join the owner (`@brian`) natively so owner posts/decisions belong here.
-        self.post(
-            f"/api/conversations/{cid}/participants",
-            {"alias": "@brian", "author": self.owner},
-        )
-        return cid
+        return opened["conversation"]
 
     def participant(self, cid: str, alias: str) -> str:
         out = self.post(
@@ -745,6 +743,8 @@ class Rig:
         """The owner asks `who` for `work`, bound to this rig's runtime (and model); the native
         Rust dispatcher runs it. Returns the request (expectation)."""
         spec: dict[str, Any] = {"participant": who, "runtime": self.runtime}
+        if self.consent is not None:
+            spec["consent"] = copy.deepcopy(self.consent)
         m = self.model if model is ... else model
         if m:
             spec["model"] = m

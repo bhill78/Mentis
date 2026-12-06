@@ -42,7 +42,7 @@ const NODES_OF: &str = "SELECT id, body FROM entry \
 pub const STATEMENTS: &[&str] = &[NODES_OF];
 
 /// A stored definition value as Python holds it.
-pub(super) fn held(value: &Stored) -> Result<Py, OpError> {
+pub(crate) fn held(value: &Stored) -> Result<Py, OpError> {
     loads(value.text()).ok_or_else(|| python_says("a definition value this can't hold"))
 }
 

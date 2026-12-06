@@ -446,6 +446,7 @@ fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
                     token: &token,
                     offers: None,
                     exact: None,
+                    job_nodes: None,
                 };
                 detached::report(tx, &root, &operation, &body, &mut world)
             });
@@ -1011,6 +1012,156 @@ fn a_dependency_changing_outside_a_run_resumes_what_waited_once() {
     let act = &first.resumed.iter().find(|(w, _)| *w == id("aw_met")).unwrap().1;
     let conn = rusqlite_free_read(&base, act);
     assert!(conn.contains("awaited-changed") && conn.contains("claim-reconciled"), "{conn}");
+}
+
+/// THE OWNER STOPPING AWAITED WORK RELEASES WHAT WAITED ON IT (native only, e2e S2b on TEST
+/// 20261203-fee329f): the awaited request has its own question open, so it never reads as ended;
+/// before the stop the waiter stays suspended, the owner's stop resumes it once, said as the
+/// change `owner-stopped`, and asked again nothing more is written.
+#[test]
+fn the_owner_stopping_awaited_work_resumes_what_waited_once() {
+    let (base, ids) = seeded("parked_awaited");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut n = 0;
+    let mut fresh = |_: &str| {
+        n += 1;
+        format!("opr-parkaw{n:04}")
+    };
+    let change = resumption::Change::OwnerStopped;
+    let before = resumption::after_change(&writer, &base, &id("aw_park_o"), change, &mut || T0, &mut fresh)
+        .expect("read");
+    assert!(
+        !before.resumed.iter().any(|(w, _)| *w == id("aw_park")),
+        "not stopped yet, its open question keeps the waiter suspended: {before:?}"
+    );
+    let stopped = mentis_server::mars::stop::NativeOwnerStop {
+        writer: writer.clone(),
+        control: mentis_server::mars::control::Control::default(),
+        root: base.clone(),
+        request: id("aw_park_o"),
+        at: T0 + 1.0,
+        because: "e2e: not wanted".into(),
+        new_id: Box::new(|prefix| format!("{prefix}-parkaw-{}", uuid_like())),
+    }
+    .commit()
+    .expect("the owner's stop");
+    assert!(!stopped.parked.is_empty());
+    let first = resumption::after_change(&writer, &base, &id("aw_park_o"), change, &mut || T0 + 2.0, &mut fresh)
+        .expect("read");
+    assert!(first.unread.is_empty(), "{:?}", first.unread);
+    let act = first
+        .resumed
+        .iter()
+        .find(|(w, _)| *w == id("aw_park"))
+        .unwrap_or_else(|| panic!("the waiter resumes: {first:?}"))
+        .1
+        .clone();
+    let again = resumption::after_change(&writer, &base, &id("aw_park_o"), change, &mut || T0 + 3.0, &mut fresh)
+        .expect("read");
+    assert!(
+        !again.resumed.iter().any(|(w, _)| *w == id("aw_park")),
+        "asked again, nothing more is written for it: {again:?}"
+    );
+    drop(writer);
+    task.join();
+    let conn = rusqlite_free_read(&base, &act);
+    assert!(conn.contains("awaited-changed") && conn.contains("owner-stopped"), "{conn}");
+}
+
+/// The same stop as the waiter's other readers see it (native `outstanding`: restart, standing,
+/// contracts, the liveness pass): restarting the waiter is refused while it waits on the awaited
+/// work, and accepted once the owner has stopped that work.
+#[test]
+fn work_waiting_only_on_stopped_work_may_be_restarted() {
+    let (base, ids) = seeded("parked_restart");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let restart = json!({"action": "restart", "because": "e2e: what it waited on was stopped"});
+    let fresh = || -> Box<dyn FnMut(&str) -> String + Send> {
+        Box::new(|prefix| format!("{prefix}-parkrs-{}", uuid_like()))
+    };
+    let refused = mentis_server::dependency::owner_coordinate(&writer, &base, id("aw_park"), &restart, T0, fresh())
+        .expect("read");
+    let Err((status, why)) = refused else {
+        panic!("it still waits on aw_park_o, so a restart is refused");
+    };
+    assert_eq!(status, 409, "{why}");
+    assert!(why.to_string().contains("still waits on"), "{why}");
+    mentis_server::mars::stop::NativeOwnerStop {
+        writer: writer.clone(),
+        control: mentis_server::mars::control::Control::default(),
+        root: base.clone(),
+        request: id("aw_park_o"),
+        at: T0 + 1.0,
+        because: "e2e: not wanted".into(),
+        new_id: fresh(),
+    }
+    .commit()
+    .expect("the owner's stop");
+    let done = mentis_server::dependency::owner_coordinate(&writer, &base, id("aw_park"), &restart, T0 + 2.0, fresh())
+        .expect("read");
+    if let Err((status, why)) = &done {
+        panic!("restart once what it waited on is stopped: {status} {why}");
+    }
+    drop(writer);
+    task.join();
+}
+
+/// rev2 F1: the owner stops the PARENT of awaited work. The stop holds the child too, so the
+/// owner-stop route asks after every request the stop holds (`OwnerStopped::held`), as
+/// front/dispatch.rs does: the waiter outside the stopped work resumes once; a waiter under the
+/// stopped work stays held.
+#[test]
+fn the_owner_stopping_the_parent_of_awaited_work_resumes_what_waited_once() {
+    let (base, ids) = seeded("parent_stop");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut n = 0;
+    let mut fresh = |_: &str| {
+        n += 1;
+        format!("opr-pstop{n:04}")
+    };
+    let change = resumption::Change::OwnerStopped;
+    let stopped = mentis_server::mars::stop::NativeOwnerStop {
+        writer: writer.clone(),
+        control: mentis_server::mars::control::Control::default(),
+        root: base.clone(),
+        request: id("aw_pk2_p"),
+        at: T0 + 1.0,
+        because: "e2e: the parent is not wanted".into(),
+        new_id: Box::new(|prefix| format!("{prefix}-pstop-{}", uuid_like())),
+    }
+    .commit()
+    .expect("the owner's stop");
+    assert_eq!(stopped.held.len(), stopped.requests_held, "{stopped:?}");
+    assert_eq!(stopped.held.first(), Some(&id("aw_pk2_p")), "{stopped:?}");
+    assert!(stopped.held.contains(&id("aw_pk2_c")), "the stop holds the awaited child: {stopped:?}");
+    let mut resumed = Vec::new();
+    for request in &stopped.held {
+        let after = resumption::after_change(&writer, &base, request, change, &mut || T0 + 2.0, &mut fresh)
+            .expect("read");
+        assert!(after.unread.is_empty() && after.raised.is_none(), "{after:?}");
+        resumed.extend(after.resumed);
+    }
+    let waiter: Vec<_> = resumed.iter().filter(|(w, _)| *w == id("aw_pk2")).collect();
+    assert_eq!(waiter.len(), 1, "the waiter outside the stopped work resumes once: {resumed:?}");
+    assert!(
+        !resumed.iter().any(|(w, _)| stopped.held.contains(w)),
+        "nothing under the stopped work resumes: {resumed:?}"
+    );
+    // Asked again (another stop of the same parent, a repeated event), nothing more is written.
+    let again = resumption::after_change(&writer, &base, &id("aw_pk2_c"), change, &mut || T0 + 3.0, &mut fresh)
+        .expect("read");
+    assert!(!again.resumed.iter().any(|(w, _)| *w == id("aw_pk2")), "{again:?}");
+    drop(writer);
+    task.join();
+}
+
+fn uuid_like() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    format!("{:04}", N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// The detail of one act, read with the oracle (as [`rows`] reads the corpus).

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use mentis_ops::window::Window;
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::{Flow, Param};
 use mentis_server::artifacts::Grant;
 use mentis_server::leases::Answer;
 use mentis_server::turns::{self, World};
@@ -474,6 +475,12 @@ fn steps(ids: &Value) -> Vec<Value> {
                            "body": {"text": "tried the cache", "result": "partial",
                                     "attempted": true},
                            "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
+    // A Conversation is where an outcome happened, never the material ordinary work evaluated.
+    step(&plain, op, json!({"kind": "outcome",
+                           "body": {"text": "tried the conversation", "result": "partial",
+                                    "attempted": true},
+                           "outcome_of": c1, "in_context": ids["runs"]["r1"]["turn"],
+                           "op_key": "m-conversation"}));
 
     // `propose_suitability`: validation, held evidence and caller provenance are decided in the
     // same keyed writer transaction. A proposal never establishes suitability.
@@ -1547,7 +1554,42 @@ empty:
     let fits: Vec<Value> = (0..16).map(|n| question(format!("Ship piece {n}?"))).collect();
     step(&folding, "request_decision", json!({"questions": fits, "op_key": "fo_full"}));
     step(&folding, "respond", json!({"text": "all asked", "op_key": "fo_answer"}));
-    step(&folding, "request_decision", one_choice("fo4"));
+    let fo4 = step(&folding, "request_decision", one_choice("fo4"));
+    // `withdraw_decision`: only whoever asked, only while open, written as a lapse that keeps the
+    // question. Every id the ask could have written is tried, so the question itself is among
+    // them: by somebody else, by its asker, and again once closed.
+    let op = "withdraw_decision";
+    let written = |i: usize| json!([format!("id-{fo4:04}-{i}")]);
+    for i in 0..8 {
+        step(&found, op, json!({"questions": written(i), "because": "not mine", "op_key": format!("wd_other{i}")}));
+    }
+    // rev2 F1: the same participant's run dispatched into another Conversation may not act in
+    // this one, so it cannot close the question asked here (refused in `_where`'s words).
+    let mut elsewhere = folding.clone();
+    elsewhere["instance"] = json!("E-elsewhere");
+    elsewhere["conversation"] = json!(s("c2"));
+    for i in 0..8 {
+        step(&elsewhere, op, json!({"questions": written(i), "because": "from elsewhere",
+                                    "op_key": format!("wd_there{i}")}));
+    }
+    for i in 0..8 {
+        step(&folding, op, json!({"questions": written(i), "because": "  folded into fo3  ",
+                                  "superseded_by": ["ent-ffffffffffff"], "op_key": format!("wd{i}")}));
+    }
+    for i in 0..8 {
+        step(&folding, op, json!({"questions": written(i), "because": "again", "op_key": format!("wd_again{i}")}));
+    }
+    for (n, args) in [
+        json!({"questions": [], "because": "x"}),
+        json!({"questions": "id-0001-0", "because": "x"}),
+        json!({"questions": ["id-0001-0"], "because": "  "}),
+        json!({"questions": ["id-0001-0"], "because": "x", "superseded_by": "ent-1"}),
+        json!({"questions": ["ent-ffffffffffff"], "because": "x"}),
+    ].into_iter().enumerate() {
+        let mut args = args;
+        args["op_key"] = json!(format!("wd_bad{n}"));
+        step(&folding, op, args);
+    }
     // `await_work`: the carried request waits on other work still moving; what the record alone
     // refuses is refused in Python's words.
     let op = "await_work";
@@ -1597,6 +1639,11 @@ empty:
     step(&waiter, op, awaited(json!(s("fu_child")), "aw_running_piece"));
     // `delegate`: a run hands part of the work it carries to another Participant.
     let op = "delegate";
+    let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
+    coordinating["scope"] = json!("organising");
+    coordinating["operations"] = json!(["coordinate"]);
+    step(&coordinating, op, json!({"participant": s("builder"),
+        "work": "Carry the governed part", "op_key": "dl_governed"}));
     let mut handing = answering(ids, "dg");
     handing["delivered"] = json!([s("build_workflow")]);
     let builder = s("builder");
@@ -1675,6 +1722,10 @@ empty:
     // that is not absolute; and the one the work itself declared, where it declared one.
     step(&handing, op, to(json!({"participant": s("reviewer"),
         "repository": " /srv/work//repo/./sub/../other/ "}), "dl_repo"));
+    // A Linux node's directory, named from a server on any platform (probe defect B3c): kept
+    // POSIX, as that node names it.
+    step(&handing, op, to(json!({"participant": s("reviewer"),
+        "repository": "/home/dev/mentis-node-test/workspace/x/../probe-e"}), "dl_repo_linux"));
     step(&handing, op, to(json!({"repository": "srv/relative"}), "dl_repo_rel"));
     step(&handing, op, to(json!({"repository": "   "}), "dl_repo_blank"));
     step(&handing, op, to(json!({"repository": true}), "dl_repo_none"));
@@ -2030,6 +2081,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             token: &token,
             offers: None,
             exact: None,
+            job_nodes: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -2188,6 +2240,14 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     let live = answered("af_live");
     assert!(live[0]["resumed"].is_null() && live[0]["when"].is_string());
     assert_eq!(live[0]["dispatches"], json!([]));
+    // rev2 F1: the run elsewhere was refused where it may act, and the question stayed open for
+    // its asker's own withdrawal.
+    let said_by = |prefix: &str| -> Vec<String> {
+        (0..8).map(|i| answered(&format!("{prefix}{i}"))[0].to_string()).collect()
+    };
+    assert!(said_by("wd_there").iter().any(|b| b.contains("may act there")), "{:?}", said_by("wd_there"));
+    assert!(said_by("wd_there").iter().all(|b| !b.contains("\"withdrawn\"")));
+    assert!(said_by("wd").iter().any(|b| b.contains("\"withdrawn\"")), "{:?}", said_by("wd"));
     let refused = |key: &str| answered(key)[0]["error"].as_str().unwrap_or("").to_owned();
     assert!(refused("aw_stopped").contains("has already stopped: its last run returned"));
     assert!(refused("aw_returned").contains("was delegated work and has already returned"));
@@ -2275,6 +2335,17 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert_eq!(opened_in(&base), 6, "the seed's sets");
     assert_eq!(opened_in(&b), 7, "the seed's sets and the one a wait opened");
     same_rows(&a, &b);
+    // The Linux node's directory a delegation named is recorded as that node names it
+    // (`dl_repo_linux`), never with this server's Windows separators.
+    let written: Vec<String> = rows(&b).into_values().flatten().collect();
+    assert!(
+        written.iter().any(|r| r.contains("/home/dev/mentis-node-test/workspace/probe-e\\\"")),
+        "the child's Linux directory, as the node names it"
+    );
+    assert!(
+        !written.iter().any(|r| r.contains("\\probe-e")),
+        "no Windows-normalised Linux path"
+    );
 
     // What Rust wrote, Python answers again from its key, and the other way round.
     let d2 = steps
@@ -4026,6 +4097,30 @@ fn a_delegation_that_continues_another_inherits_from_it() {
     let first = rust_answer(&writer, &w, &step("first", 1, json!({"solution": "open",
         "reasoning": "deep"})));
     assert_eq!(first["status"], 200, "{first}");
+    let child = first["body"]["expectation"].as_str().unwrap().to_owned();
+    let inherited = writer
+        .run(move |tx| {
+            let mut got = None;
+            tx.query(
+                "SELECT detail FROM operational WHERE act = 'authority-granted' AND caused_by = ?1 ORDER BY seq DESC LIMIT 1",
+                &[Param::Text(&child)],
+                &mut |row| {
+                    got = row
+                        .value(0)?
+                        .text()
+                        .and_then(|detail| serde_json::from_str::<Value>(detail).ok());
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap()
+        .expect("the delegated Work inherits its parent's governed grant");
+    assert_eq!(
+        inherited["operations"],
+        json!(["initiate_release", "submit_job"]),
+        "the child receives exactly the parent's in-force authority: {inherited}"
+    );
     let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
     drop(writer);
     task.join();
@@ -4037,6 +4132,80 @@ fn a_delegation_that_continues_another_inherits_from_it() {
             && warned.contains("solution 'open' and reasoning 'deep'"),
         "{second}"
     );
+}
+
+/// E-4, bounded: a delegation hands down only the GOVERNED operations in force on the Work that
+/// delegates (here `initiate_release`), never `coordinate` or organising authority, and never a
+/// governed operation the parent was not granted. Refusal rows at the door for each.
+#[test]
+fn a_delegation_passes_on_only_the_governed_authority_its_parent_holds() {
+    let (base, ids) = seeded("delegate-governed-only");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut g = answering(&ids, "dgm");
+    g["delivered"] = json!([ids["build_workflow"]]);
+    let parent = ids["runs"]["dgm"]["exp"].as_str().unwrap().to_owned();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut n = 0;
+    let mut ask = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        rust_answer(&writer, &w, &json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+            "ids": (0..20).map(|i| format!("go{n}-{i}")).collect::<Vec<_>>()}))
+    };
+    let first = ask(&g, "delegate", json!({"participant": s("builder"), "work": "build it",
+        "activity": format!("{}#build", s("build_workflow")), "op_key": "go-first"}));
+    assert_eq!(first["status"], 200, "{first}");
+    let child = first["body"]["expectation"].as_str().unwrap().to_owned();
+    let of_child = child.clone();
+    let rows = writer
+        .run(move |tx| {
+            let mut got = Vec::new();
+            tx.query(
+                "SELECT detail, execution, runtime, about FROM operational WHERE act = 'authority-granted' AND caused_by = ?1",
+                &[Param::Text(&of_child)],
+                &mut |row| {
+                    let col = |i| row.value(i).map(|v| v.text().map(str::to_owned));
+                    got.push((col(0)?, col(1)?, col(2)?, col(3)?));
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1, "exactly one inherited grant: {rows:?}");
+    let (detail, execution, runtime, about) = &rows[0];
+    let detail: Value = serde_json::from_str(detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["operations"], json!(["initiate_release"]),
+        "only the governed operation in force is handed down: {detail}");
+    assert_eq!(detail["origin"], json!(parent), "{detail}");
+    assert_eq!((execution, runtime), (&None, &None), "Conversations.grant_authority's columns");
+    let about: Value = serde_json::from_str(about.as_deref().unwrap()).unwrap();
+    assert_eq!(about, json!([parent]), "about its origin only");
+
+    // The child's run: whatever its grant claims, the door reads the authority in force.
+    let mut run = grant(&s("builder"), "E-go-child", Some(&child), &s("c1"));
+    run["scope"] = json!("organising");
+    run["operations"] = json!(["coordinate", "open_conversation", "initiate_release", "submit_job"]);
+    let boundary = |got: &Value| got["body"]["refusal"]["boundary"].as_str().map(str::to_owned);
+    // `coordinate` is not handed down: the child's run may not organise its own lineage's
+    // coordination (its parent, holding `coordinate`, does).
+    let got = ask(&run, "transfer_coordination",
+        json!({"to": s("builder"), "because": "b", "op_key": "go-t"}));
+    assert_eq!(got["status"], 403, "{got}");
+    assert!(matches!(boundary(&got).as_deref(), Some("coordination" | "lineage")), "{got}");
+    // Organising authority (`open_conversation`) is not handed down: not admitted, so the refusal
+    // is left to Python's words (the Python door's refusal row is in
+    // `test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds`).
+    let got = ask(&run, "open_conversation", json!({"name": "elsewhere", "op_key": "go-o"}));
+    assert!(got["forwarded"].as_str().unwrap_or_default()
+        .contains("open_conversation not admitted by the authority in force"), "{got}");
+    // A governed operation the parent never held is not handed down either.
+    let got = ask(&run, "submit_job", json!({"command": "true", "op_key": "go-j"}));
+    assert_eq!(got["status"], 403, "{got}");
+    assert!(got["body"]["error"].as_str().unwrap_or_default().contains("submit_job is held only"),
+        "{got}");
+    drop(writer);
+    task.join();
 }
 
 #[test]
@@ -5182,6 +5351,28 @@ fn propose_material_is_held_to_the_authority_in_force_not_the_minted_grant() {
     assert!(turns::admits_in_job("propose_material"));
 }
 
+/// Every R-class authority site reconB named is stopped by the same pre-shape door gate. The
+/// operation modules still repeat this check at the writer's record position; this list prevents
+/// any one of those forwards becoming a compatibility/availability answer at the front again.
+#[test]
+fn every_r_class_authority_site_is_admitted_at_the_native_door() {
+    for op in [
+        "open_conversation",
+        "open_topic",
+        "respond",
+        "summon_participant",
+        "propose_material",
+        "deep_dive",
+        "resume_intake",
+        "change_workflow",
+        "delegate",
+        "attach_follow_up",
+        "workspace_objects",
+    ] {
+        assert!(turns::admits_in_job(op), "R-class site omitted: {op}");
+    }
+}
+
 /// SECVERIFY (area 2, narrowing by what a run was delivered): a dispatched run proposes successors
 /// only to material it was delivered -- by `of` (a revision) or by `replaces` -- so a run can
 /// improve the Discipline it worked under and reach no other (`worker.py`, "ONE GATE FOR BOTH
@@ -5529,6 +5720,14 @@ fn coordinate_work_holds_restarts_and_routes_only_as_the_record_allows() {
     let got = ask(&builder, "coordinate_work", json!({"action": "affected", "expectation": dep, "op_key": "a2"}));
     let awaiting = got["body"]["awaiting"].as_array().unwrap();
     assert!(awaiting.iter().any(|a| a["expectation"] == json!(work)), "{got}");
+    // "affected on X" reads X, named in `on` as in `expectation` (e2e S4 on TEST: it read the
+    // carried request instead); naming two different requests is refused.
+    let got = ask(&builder, "coordinate_work", json!({"action": "affected", "on": dep, "op_key": "a3"}));
+    assert_eq!(got["body"]["expectation"]["expectation"], json!(dep), "{got}");
+    assert!(got["body"]["awaiting"].as_array().unwrap().iter().any(|a| a["expectation"] == json!(work)), "{got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "affected", "on": dep, "expectation": other, "op_key": "a4"}));
+    assert_eq!(boundary(&got).as_deref(), Some("arguments"), "{got}");
+    assert!(got["body"].to_string().contains("affected reads one request"), "{got}");
     // It still waits, so it is not restarted now: it is released when the dependency changes.
     let got = ask(&builder, "coordinate_work", json!({"action": "restart", "on": dep, "because": "b", "op_key": "r1"}));
     assert_eq!(boundary(&got).as_deref(), Some("state"), "{got}");
@@ -5609,4 +5808,238 @@ fn coordinate_work_holds_restarts_and_routes_only_as_the_record_allows() {
     assert_eq!(count("assignment-unbounded"), 1);
     drop(writer);
     task.join();
+}
+
+/// `ladder_writes.outcome_refs` on any Kind (non-contextual and contextual): happy paths
+/// (`in_context` naming a held Conversation or Turn, `outcome_of` naming a held entry, both
+/// together with and without `basis`, falsy values ignored, `propose_material` with omitted
+/// `because` defaulting to `"proposed for owner adoption"`), refusals (missing ref, non-string
+/// truthy ref, non-Turn/Conversation `in_context`, inert targets: deleted Turn/note, earlier
+/// version, deletion record, deletion link, anchor into deleted Turn, blank `because` rollback,
+/// check ordering vs `basis` and declared fields), and missing `in-context` / `outcome-of`
+/// vocabulary on Brains predating the ladder.
+#[test]
+fn outcome_refs_on_any_kind_match_python() {
+    let run_pair = |label: &str, missing_rel: Option<&str>, build: &dyn Fn(&Value) -> Vec<Value>| {
+        let dir = scratch(label);
+        let base = dir.join("base");
+        let mut seed_args = vec!["seed-context", base.to_str().unwrap()];
+        if let Some(rel) = missing_rel {
+            seed_args.push(rel);
+        }
+        let ids: Value = serde_json::from_str(&side(&seed_args)).unwrap();
+        let script = build(&ids);
+        let py_copy = dir.join("python");
+        let rs_copy = dir.join("rust");
+        copy(&base, &py_copy);
+        copy(&base, &rs_copy);
+        let file = dir.join("steps.json");
+        std::fs::write(&file, Value::from(script.clone()).to_string()).unwrap();
+        let python_says: Vec<Value> = serde_json::from_str(&side(&[
+            "run",
+            py_copy.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        let rs_w = window(&rs_copy);
+        let (writer, task) = Writer::open(&rs_copy, WriterConfig::default()).unwrap();
+        let rust_says: Vec<Value> = script.iter().map(|st| rust_answer(&writer, &rs_w, st)).collect();
+        drop(writer);
+        task.join();
+
+        for (i, (py, rs)) in python_says.iter().zip(rust_says.iter()).enumerate() {
+            assert!(
+                rs.get("forwarded").is_none(),
+                "{label} step {i} forwarded: {rs}"
+            );
+            assert_eq!(rs, py, "{label} step {i} differs");
+        }
+        assert_eq!(rows(&rs_copy), rows(&py_copy), "{label} database rows differ");
+    };
+
+    run_pair("outcome-refs-full", None, &|ids| {
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let session = session_grant(ids, "S-ctx", Some("devbox"));
+        let mut run = grant(&s("coach"), "E-ctx", Some(&s("exp")), &s("c1"));
+        run["scope"] = json!("organising");
+        run["operations"] = json!(["propose_material", "record_material"]);
+        let c1 = s("c1");
+        let turn = s("turn");
+        let lesson = s("lesson");
+
+        let mut steps = Vec::new();
+        let mut push = |g: &Value, op: &str, args: Value| {
+            let i = steps.len();
+            steps.push(json!({
+                "grant": g,
+                "op": op,
+                "args": args,
+                "at": T0 + (i as f64),
+                "ids": (0..24).map(|n| format!("ctx-{i:02}-{n}")).collect::<Vec<_>>(),
+            }));
+        };
+
+        // Happy paths on non-contextual Kinds (including the exact `agent-bridge` flow:
+        // session `propose_material` of a `rule` with `in_context` and no `because`).
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "Count waders at low water."},
+            "in_context": c1, "op_key": "oc1"
+        }));
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "Count waders at the turn."},
+            "in_context": turn, "because": "observed on the turn", "op_key": "oc2"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note in conversation"},
+            "in_context": c1, "op_key": "oc3"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note on turn"},
+            "in_context": turn, "op_key": "oc4"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note as outcome_of"},
+            "outcome_of": lesson, "op_key": "oc5"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note with both links"},
+            "outcome_of": lesson, "in_context": c1, "op_key": "oc6"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "lesson", "body": {"text": "lesson with basis and context"},
+            "basis": [turn], "outcome_of": lesson, "in_context": c1, "op_key": "oc7"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "falsy links ignored"},
+            "outcome_of": "", "in_context": false, "op_key": "oc8"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "live anchor as outcome_of"},
+            "outcome_of": s("live_anchor"), "op_key": "oc9"
+        }));
+
+        // Refusals: missing refs, non-string truthy refs, wrong kind for `in_context`,
+        // inert targets, check ordering, and blank `because` rollback on `propose_material`.
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "Count waders at high water."},
+            "in_context": "ent-000000000000", "op_key": "or1"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "in_context not turn or conv"},
+            "in_context": lesson, "op_key": "or2"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "missing outcome_of"},
+            "outcome_of": "ent-000000000000", "op_key": "or3"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "int outcome_of"},
+            "outcome_of": 42, "op_key": "or4"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "bool in_context"},
+            "in_context": true, "op_key": "or5"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "outcome_of checked before in_context"},
+            "outcome_of": "ent-111111111111", "in_context": "ent-222222222222", "op_key": "or6"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "lesson", "body": {"text": "requires_basis before outcome_refs"},
+            "in_context": "ent-000000000000", "op_key": "or7"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "basis ref before outcome_refs"},
+            "basis": ["ent-333333333333"], "in_context": "ent-000000000000", "op_key": "or8"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "outcome_refs before extra body fields", "bogus": 1},
+            "in_context": lesson, "op_key": "or9"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deleted turn as in_context"},
+            "in_context": s("deleted_turn"), "op_key": "or10"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deleted note as outcome_of"},
+            "outcome_of": s("deleted_note"), "op_key": "or11"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "earlier version of deleted note"},
+            "outcome_of": s("earlier_version"), "op_key": "or12"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deletion record as outcome_of"},
+            "outcome_of": s("deletion_record"), "op_key": "or13"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deletion link as outcome_of"},
+            "outcome_of": s("deletion_link"), "op_key": "or14"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "anchor into deleted turn"},
+            "outcome_of": s("dead_anchor"), "op_key": "or15"
+        }));
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "whitespace because rolls back"},
+            "in_context": c1, "because": "   ", "op_key": "or16"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "outcome", "body": {"text": "contextual non-string outcome_of",
+                                        "result": "worked", "attempted": true},
+            "outcome_of": 7, "in_context": c1, "op_key": "or17"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "outcome", "body": {"text": "contextual deleted in_context",
+                                        "result": "worked", "attempted": true},
+            "outcome_of": lesson, "in_context": s("deleted_turn"), "op_key": "or18"
+        }));
+        steps
+    });
+
+    // Missing `in-context` relation vocabulary: refused in `outcome_refs` BEFORE held/kind/body-field checks.
+    run_pair("outcome-refs-no-in-context", Some("in-context"), &|ids| {
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let session = session_grant(ids, "S-ctx", Some("devbox"));
+        let c1 = s("c1");
+        let lesson = s("lesson");
+        vec![
+            json!({"grant": session.clone(), "op": "propose_material",
+                   "args": {"kind": "rule", "body": {"text": "needs in-context"}, "in_context": c1, "op_key": "vi1"},
+                   "at": T0 + 1.0, "ids": (0..24).map(|n| format!("vi1-{n}")).collect::<Vec<_>>()}),
+            json!({"grant": session.clone(), "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "vocab before held and extra", "bogus": 1},
+                            "in_context": "ent-000000000000", "op_key": "vi2"},
+                   "at": T0 + 2.0, "ids": (0..24).map(|n| format!("vi2-{n}")).collect::<Vec<_>>()}),
+            // `outcome_of` alone still succeeds when only `in-context` is absent.
+            json!({"grant": session, "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "outcome_of still works"},
+                            "outcome_of": lesson, "op_key": "vi3"},
+                   "at": T0 + 3.0, "ids": (0..24).map(|n| format!("vi3-{n}")).collect::<Vec<_>>()}),
+        ]
+    });
+
+    // Missing `outcome-of` relation vocabulary: refused in `write_grounds` AFTER declared-fields check.
+    run_pair("outcome-refs-no-outcome-of", Some("outcome-of"), &|ids| {
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let session = session_grant(ids, "S-ctx", Some("devbox"));
+        let c1 = s("c1");
+        let lesson = s("lesson");
+        vec![
+            json!({"grant": session.clone(), "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "missing outcome-of vocab"},
+                            "outcome_of": lesson, "op_key": "vo1"},
+                   "at": T0 + 1.0, "ids": (0..24).map(|n| format!("vo1-{n}")).collect::<Vec<_>>()}),
+            json!({"grant": session.clone(), "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "extra field before outcome-of vocab", "bogus": 1},
+                            "outcome_of": lesson, "op_key": "vo2"},
+                   "at": T0 + 2.0, "ids": (0..24).map(|n| format!("vo2-{n}")).collect::<Vec<_>>()}),
+            // `in_context` alone still succeeds when only `outcome-of` is absent.
+            json!({"grant": session, "op": "propose_material",
+                   "args": {"kind": "rule", "body": {"text": "in_context still works"},
+                            "in_context": c1, "op_key": "vo3"},
+                   "at": T0 + 3.0, "ids": (0..24).map(|n| format!("vo3-{n}")).collect::<Vec<_>>()}),
+        ]
+    });
 }

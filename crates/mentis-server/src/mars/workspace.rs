@@ -23,15 +23,42 @@ pub fn resolve(
             .map(PathBuf::from)
             .or_else(|| local_default.map(Path::to_path_buf))
             .ok_or_else(|| "the local execution node has no workspace".to_owned())?;
-        if !path.is_absolute() || !path.is_dir() {
-            return Err(format!(
-                "this request declares the repository directory {:?}, which is not an existing absolute directory on this machine",
-                path.to_string_lossy()
-            ));
-        }
-        return Ok(normalize_local(&path).to_string_lossy().into_owned());
+        return local(&path, REPOSITORY);
     }
+    remote(offer, declared, REPOSITORY)
+}
 
+/// What a checked directory is, for the reason a node does not hold it.
+pub const REPOSITORY: &str = "repository directory";
+/// A directory the request's consent approves (distaccept F9).
+pub const CONSENT_WORKSPACE: &str = "consent workspace";
+
+/// Whether `offer`'s node holds the directory `declared` (`what` it is: [`REPOSITORY`] or
+/// [`CONSENT_WORKSPACE`]), by the same checks
+/// [`resolve`] applies once that node is selected: here, an existing absolute directory; on a
+/// linked node, a path within a workspace root the node declared. Selection uses it so a request
+/// that declares its repository is placed only on a node that holds it (accept6 D5), never on one
+/// where the start is then refused. A consent workspace is checked the same way: the node's MARS
+/// refuses a session whose consent names a directory it does not have (distaccept F9).
+pub fn holds(offer: &NodeOffer, declared: &str, what: &str) -> Result<(), String> {
+    if offer.node == LOCAL {
+        local(Path::new(declared), what).map(|_| ())
+    } else {
+        remote(offer, Some(declared), what).map(|_| ())
+    }
+}
+
+fn local(path: &Path, what: &str) -> Result<String, String> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(format!(
+            "this request declares the {what} {:?}, which is not an existing absolute directory on this machine",
+            path.to_string_lossy()
+        ));
+    }
+    Ok(normalize_local(path).to_string_lossy().into_owned())
+}
+
+fn remote(offer: &NodeOffer, declared: Option<&str>, what: &str) -> Result<String, String> {
     let facts = offer
         .facts
         .as_ref()
@@ -72,7 +99,7 @@ pub fn resolve(
         .any(|root| normalize(root, flavour).is_ok_and(|root| within(&normalized, &root, flavour)));
     if !inside {
         return Err(format!(
-            "repository directory {selected:?} is outside execution node {}'s declared workspaces",
+            "{what} {selected:?} is outside execution node {}'s declared workspaces",
             offer.node
         ));
     }
@@ -173,7 +200,8 @@ mod tests {
             NodeOffer {
                 node: node.clone(),
                 generation: 7,
-                facts: Some(json!({"flavour": flavour, "workspaces": workspaces})),
+                facts: Some(json!({"flavour": flavour, "workspaces": workspaces,
+                    "commit": super::super::build_commit()})),
                 backends: vec![],
                 capacity: json!({}),
                 backends_error: None,

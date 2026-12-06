@@ -190,6 +190,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let root = std::path::PathBuf::from(args.next().expect("a Brain directory"));
     let commit = args.next();
+    let conversation = args.next();
     let reader: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
     let inner = KeptItems::new(root.clone());
     if let Some(commit) = commit {
@@ -204,10 +205,23 @@ fn main() {
     let kept = CurrentWork::new();
     kept.set_projector(timed.clone());
     let started = Instant::now();
-    let got = kept.refresh(reader.as_ref());
-    say("build", started, &timed);
+    let got = kept.refresh_bounded(reader.as_ref());
+    say("core published", started, &timed);
     println!("    {got:?} {:?}", kept.stats());
     got.unwrap();
+    if let Some(conversation) = conversation.as_deref() {
+        kept.prioritize_conversation(Some(conversation));
+        let requested = Instant::now();
+        while kept.with(|model| model.expect("core").trunks.in_order()
+            .filter(|act| act.conversation.as_deref() == Some(conversation))
+            .any(|act| model.expect("core").items.get(&act.id).is_none())) {
+            kept.refresh_bounded(reader.as_ref()).unwrap();
+        }
+        say("requested conversation ready", requested, &timed);
+    }
+    let warming = Instant::now();
+    while kept.is_warming() { kept.refresh_bounded(reader.as_ref()).unwrap(); }
+    say("full background warm", warming, &timed);
     for pass in 1..=3 {
         kept.git_overdue();
         let started = Instant::now();

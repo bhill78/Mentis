@@ -79,6 +79,10 @@ pub fn record(
     if let Some(withdrawal) = withdrawal {
         detail.set("withdrawal", Py::str(withdrawal));
     }
+    // WHY IT NEVER STARTED, in the act's own evidence (B3b): a placement refusal's words
+    // ("execution node X runs build ...") were only `because` and the front's log, while a
+    // reader of the detail saw `causes: environment` and an empty traceback.
+    detail.set("reason", Py::str(&error));
     let causes = mentis_ops::evidence::terminal_causes(
         Some(&error), &detail, &identity.request,
     );
@@ -221,6 +225,74 @@ pub fn unstarted_resumption(
             tx.append_act(&record).map(Some)
         })
         .map_err(|error| format!("the resumed run's failure was not recorded: {error}"))
+}
+
+/// An accepted ordinary dispatch that returned before it made a start says so under its durable
+/// request. This is the fresh-request counterpart of [`unstarted_resumption`]: the transaction
+/// writes at most once and writes nothing if another path already started or ended the hand-off.
+pub fn unstarted_dispatch(
+    writer: &Writer,
+    root: &Path,
+    request: &str,
+    stage: &str,
+    error: &str,
+    id: String,
+    at: f64,
+) -> Result<Option<Appended>, String> {
+    let (root, request, stage) =
+        (root.to_path_buf(), request.to_owned(), stage.to_owned());
+    let error = if error.is_empty() {
+        "the accepted run could not be started".to_owned()
+    } else {
+        error.to_owned()
+    };
+    writer
+        .run(move |tx| {
+            let record = {
+                let mut rec = Rec::new(tx, &root);
+                let Some(exp) = rec.expectation(Some(&request)).map_err(unread)? else {
+                    return Ok(None);
+                };
+                let children = rec.children(&request).map_err(unread)?;
+                if children.iter().any(|act| {
+                    act.is("execution-started") || act.is("delivery-failed")
+                }) {
+                    return Ok(None);
+                }
+                let participant = assigned_carrier(&mut rec, &exp)
+                    .map_err(unread)?
+                    .0
+                    .filter(|carrier| !carrier.is_empty())
+                    .unwrap_or_else(|| "mentis".into());
+                let constraints = exp.detail_get("constraints")
+                    .map_err(unread)?
+                    .filter(|value| matches!(value, Py::Dict(_)))
+                    .cloned()
+                    .unwrap_or_else(|| pyjson::dict([
+                        ("runtime", Py::None),
+                        ("model", Py::None),
+                        ("effort", Py::None),
+                        ("requires", Py::List(Vec::new())),
+                    ]));
+                record(
+                    FailureIdentity {
+                        id,
+                        at,
+                        participant,
+                        conversation: exp.conversation.clone().unwrap_or_default(),
+                        turn: exp.turn.clone().unwrap_or_default(),
+                        request: request.clone(),
+                    },
+                    stage,
+                    &error,
+                    constraints,
+                    None,
+                    String::new(),
+                ).map_err(refused)?
+            };
+            tx.append_act(&record).map(Some)
+        })
+        .map_err(|error| format!("the accepted run's failure was not recorded: {error}"))
 }
 
 /// Whether a hold has been released or ended, so nothing still waits to start from it. Both acts

@@ -1,6 +1,6 @@
 {
   "contract": "ent-40166218c575",
-  "canonical_sha256": "24ef6beefb1c856f9f6bb87816fcbcf61bda9b2edd43fdd262b17b69b13aeb3b",
+  "canonical_sha256": "9f184cda17e48c861597c16240c91d57f05b1fdea05fe234036e566cb4fcd71a",
   "cases": [
     {
       "name": "choice",
@@ -2911,6 +2911,759 @@
             {
               "path": "question",
               "code": "max_length_1000"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "inbox-recommended",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "summary": "Which plan guides implementation",
+          "group": "Implementation plan",
+          "recommended": {
+            "answer": "Plan B",
+            "because": "It keeps the review's order."
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": true,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "summary": "Which plan guides implementation",
+          "group": "Implementation plan",
+          "recommended": {
+            "answer": "Plan B",
+            "because": "It keeps the review's order."
+          }
+        },
+        "presentation_status": {
+          "state": "complete",
+          "problems": []
+        }
+      }
+    },
+    {
+      "name": "inbox-recommended-casefold",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "plan b",
+            "because": "It keeps the review's order."
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": true,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "plan b",
+            "because": "It keeps the review's order."
+          }
+        },
+        "presentation_status": {
+          "state": "complete",
+          "problems": []
+        }
+      }
+    },
+    {
+      "name": "inbox-free-response",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "presentation": {
+          "version": 1,
+          "type": "free_response",
+          "scope": "Select the plan for implementation.",
+          "stages": [],
+          "primary": null,
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "primary_reason": "The answer supplies information.",
+          "group": "Implementation plan",
+          "recommended": {
+            "answer": "Start with the review notes.",
+            "because": "They are settled."
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": true,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "free_response",
+          "scope": "Select the plan for implementation.",
+          "stages": [],
+          "primary": null,
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "primary_reason": "The answer supplies information.",
+          "group": "Implementation plan",
+          "recommended": {
+            "answer": "Start with the review notes.",
+            "because": "They are settled."
+          }
+        },
+        "presentation_status": {
+          "state": "complete",
+          "problems": []
+        }
+      }
+    },
+    {
+      "name": "forward-recommended-not-an-option",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Plan C",
+            "because": "x"
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Plan C",
+            "because": "x"
+          }
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.recommended.answer",
+              "code": "recommended_not_an_option"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "forward-recommended-unknown",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Plan A",
+            "because": "x",
+            "weight": 1
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Plan A",
+            "because": "x",
+            "weight": 1
+          }
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.recommended.weight",
+              "code": "unknown_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "forward-recommended-no-because",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Plan A"
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Plan A"
+          }
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.recommended.because",
+              "code": "required"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "forward-recommended-text",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": "Plan A"
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": "Plan A"
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.recommended",
+              "code": "object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "forward-summary-blank",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "summary": " "
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "summary": " "
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.summary",
+              "code": "nonblank_string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "forward-group-long",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "group": "ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "group": "ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.group",
+              "code": "max_length_120"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "forward-recommended-unicode",
+      "detail": {
+        "question": "Which plan should guide implementation?",
+        "options": [
+          {
+            "label": "Plan A",
+            "consequence": "Build plan A after the review."
+          },
+          {
+            "label": "Plan B",
+            "consequence": "Build plan B after the review."
+          }
+        ],
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Pl\u00e1n A",
+            "because": "x"
+          }
+        }
+      },
+      "because": "A plan is needed before implementation.",
+      "native": false,
+      "generated": false,
+      "fields": {
+        "presentation": {
+          "version": 1,
+          "type": "choice",
+          "scope": "Select the plan for implementation.",
+          "stages": [
+            "implementation"
+          ],
+          "primary": {
+            "kind": "record",
+            "id": "ent-012345abcdef",
+            "label": "Proposal"
+          },
+          "supporting": [
+            {
+              "kind": "record",
+              "id": "opr-012345abcdef",
+              "label": "Review"
+            }
+          ],
+          "applies_when": "If implementation proceeds.",
+          "recommended": {
+            "answer": "Pl\u00e1n A",
+            "because": "x"
+          }
+        },
+        "presentation_status": {
+          "state": "incomplete",
+          "problems": [
+            {
+              "path": "presentation.recommended.answer",
+              "code": "recommended_not_an_option"
             }
           ]
         }

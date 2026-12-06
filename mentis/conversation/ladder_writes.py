@@ -255,9 +255,40 @@ def proposed_predecessors(corpus, eid):
             if not corpus.stands(e["id"])["superseded_by"]]
 
 
+#: An adoption request's presentation, for Needs You: what it is in one line,
+#: the group it is listed under, and the asker's recommendation. Confers nothing.
+ADOPTION_PRESENTATION = (
+    'presentation is an object of summary (at most 200 characters), group (at '
+    'most 120) and recommended {answer: "adopt" or "decline", because (at most '
+    '1000)}, each optional and non-blank')
+
+
+def adoption_presentation(value):
+    """The presentation as kept, or ValueError(ADOPTION_PRESENTATION)."""
+    def text(v, limit):
+        if not isinstance(v, str) or not v.strip() or len(v.strip()) > limit:
+            raise ValueError(ADOPTION_PRESENTATION)
+        return v.strip()
+    if not isinstance(value, dict) or value.keys() - {"summary", "group", "recommended"}:
+        raise ValueError(ADOPTION_PRESENTATION)
+    out = {}
+    for k, limit in (("summary", 200), ("group", 120)):
+        if k in value:
+            out[k] = text(value[k], limit)
+    if "recommended" in value:
+        r = value["recommended"]
+        if not isinstance(r, dict) or set(r.keys()) != {"answer", "because"}:
+            raise ValueError(ADOPTION_PRESENTATION)
+        answer = text(r["answer"], 20).lower()
+        if answer not in ("adopt", "decline"):
+            raise ValueError(ADOPTION_PRESENTATION)
+        out["recommended"] = {"answer": answer, "because": text(r["because"], 1000)}
+    return out
+
+
 def request(cv, *, by, because, entry=None, of=None, body=None, scope=None,
             replaces=None, writer=None, context=None, persona=None,
-            requested_by=None):
+            requested_by=None, presentation=None):
     """Ask the owner to adopt `entry`, or a revision of `of` written from
     `body`. `by` is who performs this act; `requested_by` is whose request it
     is, when that is somebody else -- the migration writes old proposals'
@@ -276,6 +307,7 @@ def request(cv, *, by, because, entry=None, of=None, body=None, scope=None,
         raise ValueError("a revision needs its whole new body")
     if scope is not None and not isinstance(scope, dict):
         raise ValueError("scope must be an object")
+    shown = adoption_presentation(presentation) if presentation is not None else None
     if replaces is not None and (not isinstance(replaces, list) or not all(isinstance(r, str) for r in replaces)):
         raise ValueError("replaces must be a list of held references")
     replaced = list(dict.fromkeys(replaces if replaces is not None else ([of] if of else proposed_predecessors(corpus, entry))))
@@ -332,6 +364,7 @@ def request(cv, *, by, because, entry=None, of=None, body=None, scope=None,
         link = edge(corpus, note, entry, "proposes", by=asker, writer=writer,
                     body={"scope": scope, "replaces": replaced,
                           "wording": body if of else None, "requested_by": asker,
+                          **({"presentation": shown} if shown else {}),
                           **migrated})
         from mentis.conversation import text as text_part
         turn = cv.say(conversation, by, [text_part(_adoption_words(cv, entry, said))],

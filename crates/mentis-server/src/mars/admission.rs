@@ -55,6 +55,99 @@ pub struct Restarted {
     pub because: String,
 }
 
+/// Where the Work a request continues is (distaccept E-15), read from the requests it continues
+/// (`caused_by`, nearest first): placement only, never what the work may do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkPlace {
+    /// The repository the nearest request it continues declared, as recorded there: placed on any
+    /// node that holds it, as a repository the request declared itself is.
+    Declared { repository: Py, from: String },
+    /// Where this participant's latest run of the nearest request it continues ran (the start's
+    /// `workspace`, on its `node`): the continuation runs in that workspace on that node.
+    Ran {
+        workspace: String,
+        node: String,
+        run: String,
+    },
+}
+
+/// Whether a request's `repository` names a directory to place the work by (a path, or a mapping
+/// with a `path`), rather than only describing the work (`{review_of: ...}`).
+pub fn names_a_place(repository: &Py) -> bool {
+    match repository {
+        Py::Str(_) => true,
+        Py::Dict(_) => repository.get("path").and_then(Py::as_str).is_some(),
+        _ => false,
+    }
+}
+
+/// The most requests walked back for [`WorkPlace`].
+const LINEAGE_MOST: usize = 16;
+
+/// [`WorkPlace`] of `request`, walking back through the requests it continues; `None` where none
+/// declares a repository and none was run by `participant` with a recorded workspace.
+fn inherited_place(
+    rec: &mut Rec<'_, '_>,
+    request: &Act,
+    participant: &str,
+) -> Result<Option<WorkPlace>, WriteError> {
+    let mut next = request.caused_by.clone();
+    let mut seen = vec![request.id.clone()];
+    while let Some(id) = next.take() {
+        if seen.len() > LINEAGE_MOST || seen.contains(&id) {
+            break;
+        }
+        seen.push(id.clone());
+        let Some(earlier) = rec.expectation(Some(&id)).map_err(policy_read)? else {
+            break;
+        };
+        // Only a repository that names a directory places the work; metadata such as a review's
+        // `{review_of: ...}` names no place, so the walk goes on to where the Work ran (rev3).
+        if let Some(repository) = earlier
+            .detail_get("repository")
+            .map_err(policy_read)?
+            .filter(|value| names_a_place(value))
+        {
+            return Ok(Some(WorkPlace::Declared {
+                repository: repository.clone(),
+                from: earlier.id.clone(),
+            }));
+        }
+        let ran = rec
+            .children(&earlier.id)
+            .map_err(policy_read)?
+            .into_iter()
+            .filter(|act| act.is("execution-started") && act.actor.as_deref() == Some(participant))
+            .max_by_key(|act| act.seq);
+        if let Some(run) = ran
+            && let Some(workspace) = run
+                .detail_get("workspace")
+                .map_err(policy_read)?
+                .and_then(Py::as_str)
+                .filter(|workspace| !workspace.is_empty())
+        {
+            let node = run
+                .detail_get("node")
+                .map_err(policy_read)?
+                .and_then(Py::as_str)
+                .filter(|node| !node.is_empty())
+                .unwrap_or(super::LOCAL)
+                .to_owned();
+            // A workspace of this machine that is gone (a removed worktree) keeps nothing here.
+            if node == super::LOCAL && !std::path::Path::new(workspace).is_dir() {
+                return Ok(None);
+            }
+            return Ok(Some(WorkPlace::Ran {
+                workspace: workspace.to_owned(),
+                node,
+                run: run.id.clone(),
+            }));
+        }
+        next = earlier.caused_by.clone();
+    }
+    Ok(None)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
     pub expectation: String,
@@ -102,7 +195,18 @@ pub struct Authored {
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
+    /// The workspaces the request's consent approves (`consent.of_request`), each of which the
+    /// chosen node's MARS must have: selection offers only a node holding all (distaccept F9).
+    /// Unreadable here, none: the start's own consent read still decides, as before.
+    pub consent_workspaces: Vec<String>,
+    /// Where the Work this request continues is, when the request names neither a repository nor
+    /// a node (distaccept E-15): placement keeps the continuation there. Never authority.
+    pub inherited: Option<WorkPlace>,
     pub execution_mode: Option<mode::Selection>,
+    /// Whether the consent this work stands under asks or refuses anything (every mode but
+    /// `all`; a consent that cannot be read counts as asking): such work goes only to a runtime
+    /// that enforces it (`chooser::ENFORCE_CONSENT`, R1.1).
+    pub consent_asks: bool,
     pub managed: Option<Py>,
     /// What the owner opened for this one managed exchange, each as the run is told it
     /// (`message_context.authorized`).
@@ -264,7 +368,7 @@ fn read_in(
         },
         None => None,
     };
-    let previous_reply = if resumed_from.is_some() {
+    let previous_reply = if resumed_from.is_some() || restarted.is_some() {
         previous_reply(&mut rec, &children, &participant)?
     } else {
         None
@@ -311,6 +415,12 @@ fn read_in(
     let model = optional_field(constraints.as_ref(), "model")?;
     let effort = optional_field(constraints.as_ref(), "effort")?;
     let node = optional_field(constraints.as_ref(), "node")?;
+    // Placement only: a request that names its own repository or node is placed by what it names.
+    let inherited = if !repository.as_ref().is_some_and(names_a_place) && node.is_none() {
+        inherited_place(&mut rec, &exp, &participant)?
+    } else {
+        None
+    };
     let need = model_need(routing.as_ref())?;
     let exploratory = exploratory(routing.as_ref(), &need);
     let mut requires = string_list(exp.detail_get("requires").map_err(policy_read)?, "requires")?;
@@ -348,6 +458,7 @@ fn read_in(
         review,
         said: review_said,
         avoid_runtime,
+        avoid_participant: _,
         default_yields: review_default_yields,
     } = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
     let runtime_default = if runtime.is_none() {
@@ -379,6 +490,10 @@ fn read_in(
         None => Vec::new(),
     };
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
+    let consent_asks = match super::workflow::request_consent(&mut rec, expectation) {
+        Ok(consent) => consent.get("mode").and_then(Py::as_str) != Some("all"),
+        Err(_) => true,
+    };
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
@@ -401,6 +516,27 @@ fn read_in(
         }
     } else {
         None
+    };
+    let consent_workspaces = {
+        let mut scope = crate::artifacts::InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        mentis_ops::asked::request_consent(&mut scope, expectation)
+            .ok()
+            .and_then(|consent| {
+                consent
+                    .get("workspaces")
+                    .and_then(Py::as_list)
+                    .map(|workspaces| {
+                        workspaces
+                            .iter()
+                            .filter_map(Py::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+            })
+            .unwrap_or_default()
     };
     let mut capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
     // MEASURED WEIGHTS where the owner's policy is in force and states none for a model (evidsel
@@ -538,7 +674,10 @@ fn read_in(
         routing,
         constraints,
         repository,
+        consent_workspaces,
+        inherited,
         execution_mode,
+        consent_asks,
         managed,
         managed_opens,
         need,
@@ -655,6 +794,7 @@ pub(crate) struct ReviewSignal {
     review: bool,
     said: String,
     pub(crate) avoid_runtime: Option<String>,
+    pub(crate) avoid_participant: Option<String>,
     default_yields: bool,
 }
 
@@ -688,6 +828,7 @@ pub(crate) fn review_signal(
              so no runtime was avoided"
         ),
         avoid_runtime: None,
+        avoid_participant: None,
         default_yields: persona.is_none() || worn,
     };
     let Some(author) = author else {
@@ -739,11 +880,22 @@ pub(crate) fn review_signal(
         review: true,
         said: format!("review work ({label}) of {author}, which ran on {ran}{by}"),
         avoid_runtime: last.runtime,
+        avoid_participant: last.actor,
         default_yields: persona.is_none() || worn,
     })
 }
 
 fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, WriteError> {
+    if rec
+        .expectation(Some(request))
+        .map_err(policy_read)?
+        .and_then(|exp| exp.detail_get("repository").ok().flatten().cloned())
+        .filter(Py::is_dict)
+        .and_then(|repository| repository.get("review_of").cloned())
+        .is_some_and(|reviewed| reviewed.truthy())
+    {
+        return Ok(Vec::new());
+    }
     let mut runs = Vec::new();
     for act in rec.children(request).map_err(policy_read)? {
         if !act.is("execution-started") || act.runtime.as_deref().is_none_or(str::is_empty) {
@@ -764,7 +916,10 @@ fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, Writ
     Ok(runs)
 }
 
-pub(crate) fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&str>) -> Result<String, WriteError> {
+pub(crate) fn persona_name(
+    rec: &mut Rec<'_, '_>,
+    persona: Option<&str>,
+) -> Result<String, WriteError> {
     let Some(persona) = persona else {
         return Ok(String::new());
     };
@@ -1024,18 +1179,110 @@ fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, Wri
 
 /// The restart this hand-off is, when the newest `work-restarted` has had no run or refusal since
 /// (`compiled_runs.restart_if_asked`): the same context the stopped run was given, in a fresh
-/// session. A stopped resumption is told its resume facts again.
+/// session. A stopped resumption is told its resume facts again. A continuation by the liveness
+/// pass (`work-supervised` `action: relaunch`, newer than any restart and with no run or refusal
+/// since) is told as one too. So is a bounded `work-continued` that has not started: both are
+/// fresh sessions continuing recorded work, and must check the record before repeating a step.
 fn restarted(
     rec: &mut Rec<'_, '_>,
     children: &[Act],
     resume_detail: &mut Option<Py>,
     resumption: &mut Option<String>,
 ) -> Result<Option<Restarted>, WriteError> {
-    let Some(act) = children
+    let relaunch = children
+        .iter()
+        .filter(|act| {
+            act.is(crate::supervision::SUPERVISED)
+                && act.detail_get("action").ok().flatten().and_then(Py::as_str) == Some("relaunch")
+        })
+        .max_by_key(|act| act.seq);
+    let continued = children
+        .iter()
+        .filter(|act| act.is(crate::dependency::CONTINUED))
+        .max_by_key(|act| act.seq);
+    let continuation = match (relaunch, continued) {
+        (Some(left), Some(right)) => Some(if left.seq > right.seq { left } else { right }),
+        (Some(act), None) | (None, Some(act)) => Some(act),
+        (None, None) => None,
+    };
+    let act = children
         .iter()
         .filter(|act| act.is(super::stale::RESTARTED))
-        .max_by_key(|act| act.seq)
-    else {
+        .max_by_key(|act| act.seq);
+    if let Some(relaunch) = continuation.filter(|r| act.is_none_or(|a| r.seq > a.seq)) {
+        if children.iter().any(|later| {
+            later.seq > relaunch.seq
+                && (later.is("execution-started") || later.is("delivery-failed"))
+        }) {
+            return Ok(None);
+        }
+        if relaunch.is(crate::dependency::CONTINUED) {
+            let contract = relaunch
+                .detail_get("contract")
+                .ok()
+                .flatten()
+                .and_then(Py::as_str)
+                .map(|id| format!(", contract {id}"))
+                .unwrap_or_default();
+            return Ok(Some(Restarted {
+                notice: format!(
+                    "This work was continued under its bounded contract ({}{contract}). An earlier run ended and this continuation starts in a fresh session: check in the record what earlier runs of this work already did (their acts, replies and changes) before you repeat any step, and do not repeat a step whose effect is already there. End your run with a written report.",
+                    relaunch.id
+                ),
+                shown: Vec::new(),
+                because: relaunch
+                    .because
+                    .clone()
+                    .unwrap_or_else(|| format!("bounded continuation ({})", relaunch.id)),
+            }));
+        }
+        let basis_id = relaunch
+            .detail_get("basis")
+            .ok()
+            .flatten()
+            .and_then(Py::as_str)
+            .map(str::to_owned);
+        let basis = basis_id
+            .as_deref()
+            .map(|basis| format!(", basis {basis}"))
+            .unwrap_or_default();
+        let why = relaunch
+            .because
+            .as_deref()
+            .and_then(|b| b.strip_prefix("liveness pass: "))
+            .unwrap_or("an earlier run of it did not finish");
+        // What the basis says happened, read from the basis act's own kind (`supervision::Stall`):
+        // only an abandoned start or a failed end was an interrupted run; a lost bounded
+        // continuation or resumption never started a run.
+        let basis_act = match basis_id.as_deref() {
+            Some(id) => rec.act(Some(id)).map_err(policy_read)?,
+            None => None,
+        };
+        let earlier = match basis_act {
+            Some(a) if a.is("execution-started") || a.is("delivery-failed") => {
+                "An earlier run of it was interrupted before it finished."
+            }
+            Some(a) if a.is(crate::dependency::CONTINUED) => {
+                "Its bounded continuation was recorded but no run of it started."
+            }
+            Some(a) if a.is("work-resumed") => "It was resumed but no run of it started.",
+            _ => "An earlier run of it did not finish.",
+        };
+        return Ok(Some(Restarted {
+            notice: format!(
+                "This work was continued by Mentis's liveness pass ({}{basis}): {why}. {earlier} You start in a fresh session: check in the record what earlier runs of this work already did (their acts, replies and changes) before you repeat any step, and do not repeat a step whose effect is already there. End your run with a written report.",
+                relaunch.id
+            ),
+            shown: Vec::new(),
+            // As the pass's own dispatch says it (`supervise_with`): its words, then the basis.
+            because: match (relaunch.because.as_deref(), basis_id.as_deref()) {
+                (Some(said), Some(basis)) => format!("{said} ({basis})"),
+                (Some(said), None) => said.to_owned(),
+                (None, _) => format!("liveness pass: continued ({})", relaunch.id),
+            },
+        }));
+    }
+    let Some(act) = act else {
         return Ok(None);
     };
     if children.iter().any(|later| {

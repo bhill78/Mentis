@@ -841,3 +841,19 @@ def test_authority_does_not_survive_the_run_it_was_minted_for(owner):
     assert "summon_participant" not in fnd.permits_for(iid), (
         "organising authority outlived the request it was granted for"
     )
+
+
+def test_a_return_reaches_the_door_with_its_op_key(tmp_path, monkeypatch):
+    """accept6 D1: `return_artifact` sends what `_read_for_return` read instead of
+    the agent's arguments, and the bridge's `op_key` must go with it: the native
+    door refuses a return without one ("a write with no op_key")."""
+    from mentis import worker as W
+    sent = []
+    monkeypatch.setattr(W, "_over", lambda via, record, name, args, cap:
+                        sent.append(args) or {"ok": True})
+    (tmp_path / "drawing.svg").write_text("<svg/>", encoding="utf-8")
+    W._over_for("http://127.0.0.1:9", "corpus", "return_artifact",
+                {"path": "drawing.svg", "media_type": "image/svg+xml",
+                 "op_key": "k-1"}, "cap", str(tmp_path))
+    assert sent[0]["op_key"] == "k-1"
+    assert "path" not in sent[0] and sent[0]["bytes_b64"]

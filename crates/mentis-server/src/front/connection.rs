@@ -256,6 +256,17 @@ async fn request(
                 None => (give(client, answer).await, "node-link:refused".into()),
             };
         }
+        if method == "GET"
+            && let Some(rest) = path.strip_prefix(crate::mars::node_update::BINARIES_PREFIX)
+        {
+            return match node_binary(peer, &head, &links, rest) {
+                Ok((file, length)) => {
+                    let next = stream_file(client, &file, length, client_closes).await;
+                    (next, "node-binaries".into())
+                }
+                Err(answer) => (give(client, answer).await, "node-binaries:refused".into()),
+            };
+        }
         if method == "POST" && path == crate::mars::node::PAIR_PATH {
             let answer = node_pair(client, peer, &head, buffer, still_unread, &links).await;
             return (give(client, answer).await, "node-pair".into());
@@ -396,6 +407,13 @@ async fn request(
         };
     }
 
+    // The job queue (`jobs.rs`): what is queued and running where, and what each node declares.
+    if method == "GET" && shared.native_dispatch() && path == super::jobs::VIEW_PATH {
+        let body = super::jobs::view(shared);
+        let answer = answers::send_json(200, &body.to_string(), false, true);
+        return (give(client, answer).await, "native-jobs".into());
+    }
+
     if method == "GET" && shared.native_dispatch() && path == super::dispatch::POLICY_PATH {
         let answer = super::dispatch::answer_policy_read(shared).await;
         return (give(client, answer).await, "native-capacity-policy".into());
@@ -458,6 +476,12 @@ async fn request(
     } else {
         Decision::Python { rule: None }
     };
+    // A RETIRED PYTHON HANDLER is absent only where this front answers that route natively as
+    // configured (`forwards::retired_route_answered_here`); otherwise Python answers as before.
+    let python_handler = table.python_upstream()
+        && (table.python_handler(&method, &path)
+            || !matches!(decision, Decision::Rust { handler }
+                if shared.answers_retired_route(handler)));
     let filed = match &decision {
         _ if path == "/api/worker" => unnamed_route(&path).to_owned(),
         Decision::Rust { handler } => (*handler).to_owned(),
@@ -513,6 +537,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("session-forward:{why}"));
                 let next = send_on(
@@ -567,6 +596,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("detached-report-forward:{why}"));
                 let next = send_on(
@@ -617,8 +651,21 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                // A REASON RETIRED AT THIS DOOR is answered here even with Python attached
+                // (`docs/rust/PY-RETIREMENT.md`); one met before the op is read, only where this
+                // front names every family the door writes.
+                let python_handler = python_handler
+                    && !forwards::retired_at_worker(why, door::names_every_family(shared));
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("door-forward:{why}"));
+                // THE GRANT BRIDGE, COUNTED: a forward that hands Python a native run's grant
+                // (`X-Mentis-Native-Grant`) is filed `:granted`, so its retirement can be measured.
+                let granted = if handed_over(&head, shared).is_some() { ":granted" } else { "" };
                 // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
                 let Some(_place) = shared.flights.lanes().admit(Lane::Agent).await else {
                     discard(client, buffer, &head, still_unread).await;
@@ -635,7 +682,7 @@ async fn request(
                     still_unread,
                 )
                 .await;
-                (next, format!("{filed}:{}:{why}", class.label()))
+                (next, format!("{filed}:{}:{why}{granted}", class.label()))
             }
         };
     }
@@ -676,9 +723,12 @@ async fn request(
                 | "source-sweep"
                 | "source-revise-sweep"
                 | "source-run"
+                | "source-list"
+                | "source-collection"
                 | "source-run-cancel"
                 | "source-bind"
                 | "source-unbind"
+                | "source-declare"
         )
         && let Some(route) = handlers::find(handler)
     {
@@ -693,6 +743,8 @@ async fn request(
         }
         let ended = if method == "GET" && handler == "source-run" {
             source::get_run(shared, &path, client_closes)
+        } else if method == "GET" && matches!(handler, "source-list" | "source-collection") {
+            source::get_overview(shared, &path, client_closes).await
         } else if method == "POST"
             && matches!(
                 handler,
@@ -702,6 +754,7 @@ async fn request(
                     | "source-run-cancel"
                     | "source-bind"
                     | "source-unbind"
+                    | "source-declare"
             )
         {
             if !shared.owner_write.admits_write(&head) {
@@ -750,6 +803,11 @@ async fn request(
             source::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
             source::Ended::NotOwned => {
                 let class = Class::Compat;
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(class);
                 let next = send_on(
                     client,
@@ -774,34 +832,148 @@ async fn request(
                 | "conversation-turns-compat"
                 | "conversation-participants"
                 | "conversation-participants-compat"
+                | "conversation-instructions"
+                | "conversation-instructions-compat"
+                | "participant-rename"
+                | "participant-rename-compat"
+                | "participant-runtime-default"
+                | "participant-runtime-default-compat"
+                | "participant-designated-persona"
+                | "participant-designated-persona-compat"
+                | "personas-create"
+                | "personas-create-compat"
                 | "suitability-new"
                 | "suitability-new-compat"
                 | "suitability-decide"
                 | "suitability-decide-compat"
                 | "governance-arrive"
                 | "governance-arrive-compat"
+                | "entry-governance"
+                | "entry-governance-compat"
                 | "ladder-summaries"
                 | "ladder-summaries-compat"
                 | "ladder-summary"
                 | "ladder-summary-compat"
+                | "entry-write"
+                | "entry-write-compat"
+                | "entry-delete"
+                | "entry-delete-compat"
+                | "entry-dispute"
+                | "entry-dispute-compat"
+                | "entry-derive-from"
+                | "entry-derive-from-compat"
+                | "entry-draw-on"
+                | "entry-draw-on-compat"
+                | "entry-edit"
+                | "entry-edit-compat"
+                | "entry-place"
+                | "entry-place-compat"
+                | "entry-propose-supersession"
+                | "entry-propose-supersession-compat"
+                | "entry-request-adoption"
+                | "entry-request-adoption-compat"
+                | "entry-revise"
+                | "entry-revise-compat"
+                | "entry-support"
+                | "entry-support-compat"
+                | "entry-unplace"
+                | "entry-unplace-compat"
+                | "entry-withdraw-challenge"
+                | "entry-withdraw-challenge-compat"
                 | "fluid-post-command"
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
+                | "response-set-open"
+                | "response-set-open-compat"
+                | "response-set-ready"
+                | "response-set-ready-compat"
+                | "response-set-send-back"
+                | "response-set-send-back-compat"
+                | "response-set-answers"
+                | "response-set-answers-compat"
+                | "response-set-own-words"
+                | "response-set-own-words-compat"
+                | "response-set-show"
+                | "response-set-show-compat"
+                | "response-set-start-new"
+                | "response-set-start-new-compat"
+                | "response-set-move"
+                | "response-set-move-compat"
+                | "interpretation-confirm"
+                | "interpretation-confirm-compat"
+                | "interpretation-change"
+                | "interpretation-change-compat"
+                | "interpretation-decline"
+                | "interpretation-decline-compat"
+                | "timer-mark"
+                | "timer-mark-compat"
+                | "operation-void"
+                | "api-anchors-create"
+                | "api-anchors-create-compat"
+                | "fluid-work-workflow"
+                | "fluid-work-workflow-compat"
+                | "conversation-open"
+                | "conversation-open-compat"
+                | "conversation-topics"
+                | "conversation-topics-compat"
+                | "fluid-conversation-open"
+                | "fluid-conversation-open-compat"
+                | "fluid-conversation-name"
+                | "fluid-conversation-name-compat"
+                | "fluid-conversation-archive"
+                | "fluid-conversation-archive-compat"
+                | "fluid-conversation-unarchive"
+                | "fluid-conversation-unarchive-compat"
+                | "fluid-conversation-trash"
+                | "fluid-conversation-trash-compat"
+                | "fluid-conversation-restore"
+                | "fluid-conversation-restore-compat"
+                | "fluid-conversation-delete"
+                | "fluid-conversation-delete-compat"
+                | "fluid-conversation-cleanup"
+                | "fluid-conversation-cleanup-compat"
+                | "fluid-conversation-members"
+                | "fluid-conversation-members-compat"
+                | "fluid-conversation-group"
+                | "fluid-conversation-group-compat"
+                | "fluid-needs-progress"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
             || handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar")
-            || handler.starts_with("fluid-"))
+            || handler.starts_with("entry-")
+            || handler.starts_with("fluid-")
+            || handler.starts_with("response-set-")
+            || handler.starts_with("interpretation-")
+            || handler.starts_with("timer-mark")
+            || handler == "operation-void"
+            || handler.starts_with("api-anchors-create"))
     {
         let participants = handler.starts_with("conversation-participants");
+        let persona_write = handler.starts_with("personas-create")
+            || handler.starts_with("conversation-instructions")
+            || handler.starts_with("participant-");
+        let anchors_create = handler.starts_with("api-anchors-create");
+        let work_workflow = handler.starts_with("fluid-work-workflow");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
-            || handler.starts_with("ladder-summar");
-        let door = if handler.starts_with("conversation-") || governance {
+            || handler.starts_with("ladder-summar")
+            || handler.starts_with("entry-");
+        let door = if handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
+            || governance
+            || handler == "operation-void"
+            || handler.starts_with("timer-mark")
+            || anchors_create
+        {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -827,13 +999,62 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
-        ) || (governance && !handler.ends_with("-compat"));
-        let ended = if governance {
+                | "response-set-open"
+                | "response-set-ready"
+                | "response-set-send-back"
+                | "response-set-answers"
+                | "response-set-own-words"
+                | "response-set-show"
+                | "response-set-start-new"
+                | "response-set-move"
+                | "interpretation-confirm"
+                | "interpretation-change"
+                | "interpretation-decline"
+                | "timer-mark"
+                | "operation-void"
+                | "entry-governance"
+                | "api-anchors-create"
+                | "fluid-work-workflow"
+                | "conversation-open"
+                | "conversation-topics"
+                | "fluid-conversation-open"
+                | "fluid-conversation-name"
+                | "fluid-conversation-archive"
+                | "fluid-conversation-unarchive"
+                | "fluid-conversation-trash"
+                | "fluid-conversation-restore"
+                | "fluid-conversation-delete"
+                | "fluid-conversation-cleanup"
+                | "fluid-conversation-members"
+                | "fluid-conversation-group"
+                | "fluid-needs-progress"
+        ) || ((governance || persona_write) && !handler.ends_with("-compat"));
+        let ended = if handler == "fluid-needs-progress" {
+            super::needs_progress::post(client, &head, &target, buffer, still_unread, shared,
+                                        client_closes).await
+        } else if handler == "operation-void" || handler.starts_with("timer-mark") {
+            super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
+                                          client_closes).await
+        } else if persona_write {
+            let family = if handler.starts_with("participant-") {
+                "participants"
+            } else {
+                "governance"
+            };
+            super::persona::post(client, &head, &target, buffer, still_unread, shared,
+                                 client_closes, core, family).await
+        } else if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
                                      client_closes, core).await
         } else if participants {
             super::participants::post(client, &head, &target, buffer, still_unread, shared,
                                       client_closes, core).await
+        } else if anchors_create {
+            super::post::create_anchor(client, &head, buffer, still_unread, shared,
+                                       client_closes, core).await
+        } else if work_workflow {
+            super::post::work_workflow(client, &head, &target, buffer, still_unread, shared,
+                                       client_closes, core).await
         } else {
             super::post::post(client, &head, &target, buffer, still_unread, shared,
                               client_closes, core).await
@@ -844,10 +1065,31 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if governance {
+                let capability = if handler == "fluid-needs-progress" {
+                    "needs-progress-shape"
+                } else if handler == "operation-void" {
+                    "operation-void-shape"
+                } else if handler == "timer-mark" {
+                    "timer-mark-shape"
+                } else if persona_write {
+                    if handler.starts_with("participant-") {
+                        "participant-shape"
+                    } else {
+                        "governance-write-shape"
+                    }
+                } else if governance {
                     "governance-write-shape"
                 } else if participants {
                     "participant-shape"
+                } else if anchors_create {
+                    "anchor-shape"
+                } else if work_workflow {
+                    "work-workflow-shape"
+                } else if handler.starts_with("conversation-open")
+                    || handler.starts_with("conversation-topics")
+                    || handler.starts_with("fluid-conversation-")
+                {
+                    "conversation-command-shape"
                 } else {
                     "record-only-post-shape"
                 };
@@ -855,6 +1097,11 @@ async fn request(
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes,
                                    still_unread).await;
@@ -880,6 +1127,11 @@ async fn request(
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes,
                                    still_unread).await;
@@ -920,11 +1172,59 @@ async fn request(
             super::perspective::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::perspective::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
             super::perspective::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes, still_unread).await;
                 return (next, format!("{filed}:compat:case"));
             }
         }
+    }
+    // `/api/server` speaks of this process, so it is answered here, behind the route's own door.
+    // A table that leaves other reads to Python has one attached, whose own identity it is.
+    if let Decision::Rust { handler } = decision
+        && handler == super::server::HANDLER
+        && method == "GET"
+        && !matches!(table.decide("GET", "/api/-"), Decision::Python { .. })
+        && let Some(route) = handlers::find(handler)
+    {
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer = match door_refuses(route.door, &head, &method, &path, body_unread, shared) {
+            Some(refused) => refused,
+            None => {
+                let draining = shared
+                    .native_drain
+                    .read()
+                    .0
+                    .draining
+                    .as_ref()
+                    .map(super::dispatch::public_drain)
+                    .and_then(|drain| mentis_record::pyjson::loads(&drain.to_string()))
+                    .unwrap_or(mentis_record::pyjson::Py::None);
+                // An exposed server says only what a readiness probe needs before a login.
+                let said = if shared.owner.as_ref().is_some_and(|gate| !gate.admits(&head)) {
+                    shared.identity.probe(draining)
+                } else {
+                    shared.identity.answer(super::server::Now {
+                        answers_at: &shared.native_via,
+                        workspace: &shared.workspace,
+                        brain: &shared.context.brain,
+                        corpus_id: shared.context.record.corpus_id(),
+                        draining,
+                    })
+                };
+                answers::send_json(200, &said.dumps(), body_unread, client_closes)
+            }
+        };
+        if answer.closes && !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        return (give(client, answer).await, filed);
     }
     // `/api/capacity` asks MARS, so it is answered here, behind the route's own door.
     if let Decision::Rust { handler } = decision
@@ -941,6 +1241,36 @@ async fn request(
             Some(refused) => refused,
             None => {
                 let body = shared.capacity.answer(&shared.mars);
+                answers::send(200, "application/json", &body, body_unread, client_closes)
+            }
+        };
+        if answer.closes && !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        return (give(client, answer).await, filed);
+    }
+    // `/api/execution` reads MARS's catalogue (held as Python holds it), so it too is answered
+    // here, behind the route's own door (`front::execution`).
+    if let Decision::Rust { handler } = decision
+        && handler == super::execution::HANDLER
+        && method == "GET"
+        && shared.mars.configured()
+        && let Some(route) = handlers::find(handler)
+    {
+        let refused = door_refuses(route.door, &head, &method, &path, body_unread, shared);
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer = match refused {
+            Some(refused) => refused,
+            None => {
+                let body = super::execution::answer(
+                    &shared.execution,
+                    &shared.capacity,
+                    &shared.mars,
+                    &shared.workspace,
+                )
+                .await;
                 answers::send(200, "application/json", &body, body_unread, client_closes)
             }
         };
@@ -992,21 +1322,83 @@ async fn request(
         };
         let context = shared.context.clone();
         let answer = route.answer;
+        // `/api/who/<id>` also says which runtimes MARS lists (`svc.runtime_names()`), read from
+        // the held catalogue here, where it can be waited for.
+        let runtimes_known = if handler == "record-who" && shared.mars.configured() {
+            Some(shared.execution.runtime_names(&shared.mars).await)
+        } else {
+            None
+        };
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.
         let lane = Lane::of(&head, &path);
         let patience = shared.flights.lanes().read_patience(lane);
-        let task = tokio::task::spawn_blocking(move || {
-            crate::pressure::within(patience, || answer(&context, &ask))
-        });
-        let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
-            until_it_leaves(client, task, &gone).await
+        let replied = if handler == super::artifact_serve::HANDLER {
+            // Its headers are its own (`front::artifact_serve`): written here, not as a `Reply`.
+            let task = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || {
+                    super::artifact_serve::read(&context, &ask.path, &ask.query)
+                })
+            });
+            match task.await {
+                Ok(Ok(ready)) => {
+                    if head.expects_continue() {
+                        let _ = client.write_all(CONTINUE).await;
+                    }
+                    let answer = ready.written(body_unread, client_closes);
+                    if answer.closes && !head.has_value("Transfer-Encoding") {
+                        discard(client, buffer, &head, still_unread).await;
+                    }
+                    return (give(client, answer).await, filed);
+                }
+                Ok(Err(reply)) => reply,
+                Err(panicked) => {
+                    super::say(&format!("handler {handler} panicked: {panicked}"));
+                    Reply::NotOwned
+                }
+            }
         } else {
-            task.await
+            let task = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || match &runtimes_known {
+                    Some(known) => handlers::who_knowing(&context, &ask, known.clone()),
+                    None => answer(&context, &ask),
+                })
+            });
+            let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
+                until_it_leaves(client, task, &gone).await
+            } else {
+                task.await
+            };
+            joined.unwrap_or_else(|panicked| {
+                super::say(&format!("handler {handler} panicked: {panicked}"));
+                Reply::NotOwned
+            })
         };
-        let replied = joined.unwrap_or_else(|panicked| {
-            super::say(&format!("handler {handler} panicked: {panicked}"));
-            Reply::NotOwned
-        });
+        if let Reply::Download {
+            path,
+            filename,
+            length,
+        } = replied
+        {
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            if body_unread && !head.has_value("Transfer-Encoding") {
+                discard(client, buffer, &head, still_unread).await;
+            }
+            let next = stream_download(
+                client,
+                &path,
+                length,
+                &filename,
+                body_unread || client_closes,
+            )
+            .await;
+            let _ = tokio::fs::remove_file(&path).await;
+            if let Some(parent) = path.parent() {
+                let _ = tokio::fs::remove_dir(parent).await;
+            }
+            return (next, filed);
+        }
         if let Reply::Answer {
             status,
             content_type,
@@ -1016,10 +1408,10 @@ async fn request(
             if head.expects_continue() {
                 let _ = client.write_all(CONTINUE).await;
             }
-            let send = if route.door == handlers::Door::Document {
-                answers::send_artifact
-            } else {
-                answers::send
+            let send = match route.door {
+                handlers::Door::Document => answers::send_artifact,
+                handlers::Door::PresentationPicture => answers::send_presentation_picture,
+                _ => answers::send,
             };
             let answer = send(status, content_type, &body, body_unread, client_closes);
             if answer.closes && !head.has_value("Transfer-Encoding") {
@@ -1044,8 +1436,14 @@ async fn request(
                 );
             }
             Reply::Unavailable => Class::Availability,
-            Reply::NotOwned | Reply::Answer { .. } => Class::Compat,
+            Reply::NotOwned | Reply::Answer { .. } | Reply::Download { .. } => Class::Compat,
         };
+        if let Some(next) = terminal_compat(
+            client, &head, buffer, still_unread, python_handler, class,
+            if class == Class::Availability { "record" } else { "case" },
+        ).await {
+            return (next, format!("{filed}:unsupported:case"));
+        }
         shared.forwards.forwarded(class);
         let reason = if class == Class::Availability { "record" } else { "case" };
         let (next, how) = send_on_shared(
@@ -1168,6 +1566,41 @@ fn node_link(
     }
 }
 
+/// `GET /api/node/binaries/<platform>/<name>`: one file of the serving release's node binaries
+/// (`mars/node_update.rs`), to a live node token, from loopback or the tailnet only.
+fn node_binary(
+    peer: SocketAddr,
+    head: &Head,
+    links: &crate::mars::links::Links,
+    rest: &str,
+) -> Result<(std::path::PathBuf, u64), Written> {
+    let refuse = |code: u16, why: &str| {
+        let body = format!("{{\"error\": {}}}", answers::json_string(why));
+        answers::send_json(code, &body, head.content_length_if_framed() > 0, true)
+    };
+    if !crate::mars::node::loopback_or_tailnet(peer.ip()) {
+        return Err(refuse(403, "a node downloads over loopback (an SSH tunnel) or the tailnet"));
+    }
+    let token = head
+        .get("Authorization")
+        .and_then(|auth| {
+            auth.get(..7)
+                .filter(|scheme| scheme.eq_ignore_ascii_case("bearer "))
+                .map(|_| auth[7..].trim())
+        })
+        .unwrap_or("");
+    let Some(admitted) = links.admit(token) else {
+        return Err(refuse(401, "no live node token"));
+    };
+    match crate::mars::node_update::served_file(rest) {
+        Some(found) => {
+            say(&format!("node {}: downloading {rest}", admitted.node));
+            Ok(found)
+        }
+        None => Err(refuse(404, "the serving release carries no such node binary")),
+    }
+}
+
 /// `POST /api/node/pair` `{"code": <secret>}`: a one-time code for a node token, from loopback or
 /// the tailnet only. The token goes back once, in this answer; only its digest is kept.
 async fn node_pair(
@@ -1248,11 +1681,16 @@ async fn node_private(
             } else {
                 mars.remote(&id).is_some()
             };
+            let facts = mars.remote(&id).and_then(|link| link.facts());
+            // Whether it runs this server's release: a node that does not is offered no work.
+            let build_differs = crate::mars::build_differs(&id, facts.as_ref());
             let mut row = serde_json::json!({
                 "node": id,
                 "linked": linked,
                 "known": known,
-                "facts": mars.remote(&id).and_then(|link| link.facts()),
+                "facts": facts,
+                "server_commit": crate::mars::build_commit(),
+                "build_differs": build_differs,
                 "sessions": mars.runs().sessions_on(&id),
             });
             if param("ask").as_deref() == Some("capacity") && (linked && id != crate::mars::LOCAL) {
@@ -1331,7 +1769,15 @@ fn door_refuses(
     if let Some(wording) = door.grant_wording()
         && head.has_value(checks::GRANT_HEADER)
     {
-        return Some(if door == handlers::Door::Document {
+        return Some(if door == handlers::Door::Artifact {
+            answers::send_artifact(
+                403,
+                "application/json",
+                answers::json_object(&[("error", wording)]).as_bytes(),
+                body_unread,
+                true,
+            )
+        } else if matches!(door, handlers::Door::Document | handlers::Door::PresentationPicture) {
             answers::grant_refused_as_artifact(wording, path, body_unread)
         } else {
             answers::grant_refused(wording, path, body_unread)
@@ -1371,6 +1817,29 @@ fn sessions_held(head: &Head, shared: &Shared) -> Option<String> {
         return None;
     }
     shared.native_grants.sessions_said()
+}
+
+/// End a compatibility case at a native route whose Python handler is retired. Availability
+/// classes deliberately fall through to the ordinary retryable forward path.
+async fn terminal_compat(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    python_handler: bool,
+    class: Class,
+    reason: &str,
+) -> Option<Next> {
+    if python_handler || class != Class::Compat {
+        return None;
+    }
+    if head.expects_continue() {
+        let _ = client.write_all(CONTINUE).await;
+    }
+    if !head.has_value("Transfer-Encoding") {
+        discard(client, buffer, head, still_unread).await;
+    }
+    Some(give(client, answers::unsupported_shape(reason)).await)
 }
 
 async fn send_on(
@@ -1527,8 +1996,65 @@ async fn give(client: &mut TcpStream, answer: Written) -> Next {
     }
 }
 
+/// A file's bytes as `application/octet-stream`, `length` long.
+async fn stream_file(
+    client: &mut TcpStream,
+    path: &std::path::Path,
+    length: u64,
+    closes: bool,
+) -> Next {
+    use tokio::io::AsyncReadExt;
+
+    if client.write_all(&answers::binary_head(length)).await.is_err() {
+        return Next::End;
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return Next::End;
+    };
+    let mut buf = vec![0_u8; 64 * 1024];
+    let mut sent = 0_u64;
+    loop {
+        let Ok(n) = file.read(&mut buf).await else { return Next::End };
+        if n == 0 {
+            return if closes || sent != length { Next::End } else { Next::Another };
+        }
+        sent += n as u64;
+        if client.write_all(&buf[..n]).await.is_err() {
+            return Next::End;
+        }
+    }
+}
+
+async fn stream_download(
+    client: &mut TcpStream,
+    path: &std::path::Path,
+    length: u64,
+    filename: &str,
+    closes: bool,
+) -> Next {
+    use tokio::io::AsyncReadExt;
+
+    if client.write_all(&answers::download_head(length, filename)).await.is_err() {
+        return Next::End;
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return Next::End;
+    };
+    let mut buf = vec![0_u8; 64 * 1024];
+    loop {
+        let Ok(n) = file.read(&mut buf).await else { return Next::End };
+        if n == 0 {
+            return if closes { Next::End } else { Next::Another };
+        }
+        if client.write_all(&buf[..n]).await.is_err() {
+            return Next::End;
+        }
+    }
+}
+
 #[cfg(test)]
 mod watching {
+    use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -1538,6 +2064,29 @@ mod watching {
         let at = listening.local_addr().unwrap();
         let (accepted, there) = tokio::join!(listening.accept(), TcpStream::connect(at));
         (accepted.unwrap().0, there.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_download_is_streamed_before_its_whole_file_can_fit_in_the_socket() {
+        let path = std::env::temp_dir().join(format!(
+            "mentis-stream-check-{}.zip",
+            std::process::id()
+        ));
+        let bytes = vec![0x5a; 16 * 1024 * 1024];
+        std::fs::write(&path, &bytes).unwrap();
+        let (mut server, mut client) = pair().await;
+        let sent_path = path.clone();
+        let sending = tokio::spawn(async move {
+            stream_download(&mut server, &sent_path, bytes.len() as u64, "x.zip", true).await
+        });
+        let mut first = vec![0; 128 * 1024];
+        let n = client.read(&mut first).await.unwrap();
+        assert!(first[..n].starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(!sending.is_finished(), "the whole 16 MiB was buffered instead of streamed");
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        assert!(matches!(sending.await.unwrap(), Next::End));
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Runs until told, and says so: as a handler looking at `Ask::gone`.

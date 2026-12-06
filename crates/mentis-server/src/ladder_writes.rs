@@ -7,8 +7,9 @@
 //! optional `produced` edge share the op-key transaction.
 
 use mentis_ops::rules;
+use mentis_ops::window::objects::artifact_citation as citation;
 use mentis_record::Id;
-use mentis_record::pyjson::{self, Py};
+use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::EntryRecord;
 use mentis_record::{Flow, Param};
 
@@ -53,29 +54,6 @@ fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
         }
     }
     Ok(out)
-}
-
-/// `re.fullmatch(r"(adm-[0-9a-f]{12})(?:@([0-9a-f]{12,64})\[(\d+):(\d+)\])?", ref)`: the base
-/// reference, and a byte-range citation's digest prefix and range where it carries one.
-fn citation(reference: &str) -> Option<(&str, Option<(&str, &str, &str)>)> {
-    let lower_hex = |text: &str| text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let base = reference.get(..16)?;
-    if !base.starts_with("adm-") || !lower_hex(&base[4..]) {
-        return None;
-    }
-    let rest = &reference[16..];
-    if rest.is_empty() {
-        return Some((base, None));
-    }
-    let rest = rest.strip_prefix('@')?;
-    let (digest, range) = rest.split_once('[')?;
-    let range = range.strip_suffix(']')?;
-    let (start, end) = range.split_once(':')?;
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    if !(12..=64).contains(&digest.len()) || !lower_hex(digest) || !digits(start) || !digits(end) {
-        return None;
-    }
-    Some((base, Some((digest, start, end))))
 }
 
 /// A checked basis reference (`ladder_writes.basis_reference`): the base id to link to, whether
@@ -211,12 +189,103 @@ pub(crate) fn check_basis_reference(
     }))
 }
 
-fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
+pub(crate) fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
     Ok(definition(rec, name)?.is_some_and(|(_, body)| body.get("relation").is_some()))
 }
 
+/// `ladder_writes.vocabulary_refusal(corpus, relation)`: exact refusal words when this Brain's
+/// vocabulary predates a ladder relation.
+fn vocabulary_refusal(rec: &mut Rec<'_, '_>, relation: &str) -> R<Option<String>> {
+    if is_relation(rec, relation)? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "this Brain's vocabulary predates the ladder: it defines no {} relation, so this cannot be recorded. Apply the ladder vocabulary repair first (tools/ladder_vocabulary.py --apply, or the owner's POST /api/ladder/vocabulary); nothing was written",
+        crate::artifacts::repr(relation)?
+    )))
+}
+
+/// `ladder_writes.held(corpus, ref)`: returns the held id and entry, or Python's exact
+/// `ValueError` words when the reference is non-string, missing, or inert.
+fn held_entry(
+    rec: &mut Rec<'_, '_>,
+    reference: &Py,
+) -> R<Result<(String, crate::artifacts::Entry), String>> {
+    let Some(id) = reference.as_str() else {
+        let shown = crate::artifacts::py_repr(reference)?;
+        return Ok(Err(missing_words(&shown)));
+    };
+    let Some(entry) = rec.entry(id)? else {
+        let shown = crate::artifacts::repr(id)?;
+        return Ok(Err(missing_words(&shown)));
+    };
+    if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(id)])? {
+        let error = refusal
+            .get("error")
+            .and_then(Py::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        return Ok(Err(error));
+    }
+    Ok(Ok((id.to_owned(), entry)))
+}
+
+/// `ladder_writes.outcome_refs(corpus, kind, body, outcome_of, in_context)`:
+/// enforces contextual outcome grounds when `contextual`, and validates any truthy `outcome_of`
+/// and/or `in_context` on any Kind (held entry; `in_context` a held Turn or Conversation with
+/// `in-context` relation vocabulary), returning the `(relation, ref)` pairs in Python's order.
+fn outcome_refs(
+    rec: &mut Rec<'_, '_>,
+    contextual: bool,
+    body: &Py,
+    outcome_of: Option<&Py>,
+    in_context: Option<&Py>,
+) -> R<Result<Vec<(&'static str, String)>, String>> {
+    let outcome_of = outcome_of.filter(|v| v.truthy());
+    let in_context = in_context.filter(|v| v.truthy());
+    if contextual {
+        if outcome_of.is_none() || in_context.is_none() {
+            return Ok(Err(OUTCOME_NEEDS_BOTH.to_owned()));
+        }
+        if !body.get("result").is_some_and(Py::truthy)
+            || !matches!(body.get("attempted"), Some(Py::Bool(_)))
+        {
+            return Ok(Err(
+                "an outcome needs result and a boolean attempted".to_owned(),
+            ));
+        }
+    }
+    let mut pairs = Vec::new();
+    if let Some(target) = outcome_of {
+        match held_entry(rec, target)? {
+            Ok((id, _)) => pairs.push(("outcome-of", id)),
+            Err(said) => return Ok(Err(said)),
+        }
+    }
+    if let Some(place) = in_context {
+        if let Some(refusal) = vocabulary_refusal(rec, "in-context")? {
+            return Ok(Err(refusal));
+        }
+        match held_entry(rec, place)? {
+            Ok((id, entry)) => {
+                if !matches!(
+                    entry.def_name.as_deref(),
+                    Some("contribution" | "conversation")
+                ) {
+                    return Ok(Err(
+                        "in_context must name a held Turn or Conversation".to_owned(),
+                    ));
+                }
+                pairs.push(("in-context", id));
+            }
+            Err(said) => return Ok(Err(said)),
+        }
+    }
+    Ok(Ok(pairs))
+}
+
 /// `Corpus.stands`, read after the challenge is appended in the same transaction.
-fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
+pub(crate) fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
     let id = Id(entry.to_owned());
     let mut scope = InTxn { tx: &mut rec.tx, n: 0 };
     let got = rules::standing_many(&mut scope, std::slice::from_ref(&id), None)
@@ -246,8 +315,16 @@ fn stands(rec: &mut Rec<'_, '_>, entry: &str) -> R<bool> {
 
 /// `create_and_establish(kind="note", origin="human")`, used by ladder objections. A Brain
 /// whose establishing substrate relation has another name remains Python's compatibility case.
-fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
+pub(crate) fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
                     actor: &str, written_by: &Option<String>) -> R<String> {
+    established_note_at(rec, world.now, world.new_id, text, actor, written_by)
+}
+
+/// The shared owner/worker substrate for an established objection note.
+pub(crate) fn established_note_at(
+    rec: &mut Rec<'_, '_>, now: f64, new_id: &mut dyn FnMut(&str) -> String,
+    text: &str, actor: &str, written_by: &Option<String>,
+) -> R<String> {
     let Some((note_version, _)) = definition(rec, "note")? else {
         return fwd("a Brain without the note Kind");
     };
@@ -258,15 +335,15 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
             || role.get("substrate_role").and_then(Py::as_str) != Some(ESTABLISHES) {
         return fwd("a Brain whose establishing relation is Python's");
     }
-    let note = (world.new_id)("ent");
+    let note = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: note.clone(), family: "entry".into(), def_name: Some("note".into()),
         def_version: Some(note_version), body: pyjson::dict([("text", Py::str(text))]),
-        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: world.now,
+        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: now,
         origin: Some("human".into()), link_from: None, link_to: None, link_relation: None,
         link_relation_version: None,
     })?;
-    ladder_link(rec, world, &note, &note, ESTABLISHES,
+    crate::contribute::ladder_link_at(rec, now, new_id, &note, &note, ESTABLISHES,
         pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
     Ok(note)
 }
@@ -276,6 +353,48 @@ const REQUIRES_BASIS_TAIL: &str = "declares requires_basis: recording one needs 
 const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
 const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
 const REPLACES_SHAPE: &str = "replaces must be a list of held references";
+/// `ladder_writes.ADOPTION_PRESENTATION`.
+const ADOPTION_PRESENTATION: &str = "presentation is an object of summary (at most 200 \
+     characters), group (at most 120) and recommended {answer: \"adopt\" or \"decline\", because \
+     (at most 1000)}, each optional and non-blank";
+
+/// `ladder_writes.adoption_presentation(value)`: the presentation as kept, or `None` where Python
+/// raises `ValueError(ADOPTION_PRESENTATION)`.
+fn adoption_presentation(value: &Py) -> Option<Py> {
+    let text = |v: Option<&Py>, limit: usize| -> Option<String> {
+        let t = v?.as_str()?.trim_matches(is_py_space);
+        (!t.is_empty() && t.chars().count() <= limit).then(|| t.to_owned())
+    };
+    let Py::Dict(items) = value else { return None };
+    if items.iter().any(|(k, _)| !matches!(k.as_str(), "summary" | "group" | "recommended")) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (k, limit) in [("summary", 200), ("group", 120)] {
+        if value.get(k).is_some() {
+            out.push((k.to_owned(), Py::str(text(value.get(k), limit)?)));
+        }
+    }
+    if let Some(r) = value.get("recommended") {
+        let Py::Dict(fields) = r else { return None };
+        let mut keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        if keys != ["answer", "because"] {
+            return None;
+        }
+        let answer = text(r.get("answer"), 20)?.to_lowercase();
+        if !matches!(answer.as_str(), "adopt" | "decline") {
+            return None;
+        }
+        let because = text(r.get("because"), 1000)?;
+        out.push((
+            "recommended".to_owned(),
+            pyjson::dict([("answer", Py::str(answer)), ("because", Py::str(because))]),
+        ));
+    }
+    Some(Py::Dict(out))
+}
 const NAME_THE_DISPUTE: &str = "name the challenge to withdraw: a `disputes` link id";
 const NAME_THE_LINK: &str = "name the challenge: a `disputes` link recorded against this entry";
 
@@ -405,6 +524,42 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
 /// dispute and withdrawal remain readable; no standing is changed.
 pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
                        world: &mut World<'_>) -> R<Answer> {
+    withdraw_as(rec, grant, args, world, None, None)
+}
+
+/// The same challenge-withdrawal writer for the owner-authenticated entry route.
+pub(crate) fn withdraw_owner(
+    rec: &mut Rec<'_, '_>,
+    target: &str,
+    actor: &str,
+    args: &Py,
+    conversation: Option<String>,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let grant = Grant {
+        scope: "manual-session".into(),
+        participant: Some(actor.to_owned()),
+        conversation,
+        ..Grant::default()
+    };
+    withdraw_as(
+        rec,
+        &grant,
+        args,
+        world,
+        Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
+        Some(target),
+    )
+}
+
+fn withdraw_as(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    wrote: Option<Option<String>>,
+    expected_target: Option<&str>,
+) -> R<Answer> {
     let Some(dispute) = args.get("dispute").and_then(Py::as_str).filter(|d| !d.is_empty()) else {
         return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     };
@@ -433,6 +588,9 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
     if odd {
         return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     }
+    if expected_target.is_some_and(|expected| expected != target) {
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
+    }
     // `reason(because)` is said before the challenger is compared.
     let Some(because) = args.get("because").and_then(Py::as_str) else {
         return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
@@ -441,7 +599,10 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
     if because.is_empty() {
         return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
     }
-    let w = who(grant)?;
+    let mut w = who(grant)?;
+    if let Some(wrote) = wrote {
+        w.wrote = wrote;
+    }
     if challenger != w.actor {
         let Some(shown) = pyjson::repr(&challenger) else {
             return fwd("a challenger whose repr Python words");
@@ -503,13 +664,6 @@ pub(crate) fn record_material(
     record_material_as(Some("record_material"), rec, grant, args, world)
 }
 
-/// `op` names the worker operation whose refusals are said natively; `None` (the revision path's
-/// internal call, whose Python order differs) forwards them instead.
-enum FormSaid {
-    /// `body_refusal`'s own words, said natively.
-    Words(String),
-}
-
 fn declared_form(declared: &Py) -> &[(String, Py)] {
     match declared.get("form") {
         Some(Py::Dict(items)) => items,
@@ -517,9 +671,24 @@ fn declared_form(declared: &Py) -> &[(String, Py)] {
     }
 }
 
-/// `body_refusal` for the inputs a Kind's `form` declares (conversation/__init__.py:572).
-/// A `list` input is checked here; every other special input a body carries is Python's.
-fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Option<FormSaid>> {
+/// A `body_refusal` answer: `{error, field}`, as Python's checks begin theirs.
+fn refused_field(error: String, field: &str) -> Py {
+    dict([("error", Py::Str(error)), ("field", Py::str(field))])
+}
+
+fn and(mut refusal: Py, name: &str, value: Py) -> Py {
+    refusal.set(name, value);
+    refusal
+}
+
+/// `conversation.body_refusal` for the inputs a Kind's `form` declares
+/// (conversation/__init__.py:572): the whole refusal, whose `error` is its words.
+fn form_refusal(
+    rec: &mut Rec<'_, '_>,
+    kind: &str,
+    form: &[(String, Py)],
+    body: &Py,
+) -> R<Option<Py>> {
     let carried = |name: &str| match body.get(name) {
         None | Some(Py::None) => None,
         Some(Py::Str(text)) if text.is_empty() => None,
@@ -537,27 +706,36 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
             Some(Py::Str(text)) if text.is_empty() => continue,
             Some(value) => value,
         };
+        let mut known = mentis_ops::capabilities::NAMES.to_vec();
+        known.sort_unstable();
+        let known_list = Py::List(known.iter().map(|x| Py::str(*x)).collect());
         let names: Option<Vec<&str>> = match said {
             Py::List(items) => items.iter().map(Py::as_str).collect(),
             _ => None,
         };
+        let refusal = |error: String| {
+            dict([
+                ("error", Py::Str(error)),
+                ("kind", Py::str(kind)),
+                ("field", Py::str(name)),
+            ])
+        };
         let Some(names) = names else {
-            return Ok(Some(FormSaid::Words(format!("`{name}` is a list of capability names"))));
+            let answer = refusal(format!("`{name}` is a list of capability names"));
+            return Ok(Some(and(and(answer, "given", said.clone()), "known", known_list)));
         };
         let unknown: Vec<&str> = names
             .into_iter()
             .filter(|x| !mentis_ops::capabilities::NAMES.contains(x))
             .collect();
         if !unknown.is_empty() {
-            let spell = |items: &[&str]| -> R<String> {
-                let parts = items.iter().map(|x| crate::artifacts::repr(x)).collect::<R<Vec<_>>>()?;
-                Ok(format!("[{}]", parts.join(", ")))
-            };
-            return Ok(Some(FormSaid::Words(format!(
+            let answer = refusal(format!(
                 "{} name no capability any runtime can declare, so nothing could ever satisfy them. Known: {}",
-                spell(&unknown)?,
-                spell(&mentis_ops::capabilities::NAMES)?
-            ))));
+                spell_list(&unknown)?,
+                spell_list(&known)?
+            ));
+            let unknown = Py::List(unknown.into_iter().map(Py::str).collect());
+            return Ok(Some(and(and(answer, "unknown", unknown), "known", known_list)));
         }
     }
     // `reference_refusal`: one loop over the form in order, by input.
@@ -566,28 +744,67 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
         match declaration.get("input").and_then(Py::as_str) {
             Some("participant") => {
                 if let Some(said) = entry_of_kind_refusal(rec, value, name, Want::Participant)? {
-                    return Ok(Some(FormSaid::Words(said)));
+                    return Ok(Some(said));
                 }
             }
             Some("persona") => {
                 if let Some(said) = entry_of_kind_refusal(rec, value, name, Want::Persona)? {
-                    return Ok(Some(FormSaid::Words(said)));
+                    return Ok(Some(said));
                 }
             }
             Some("list") => {
                 if !matches!(value, Py::List(items) if items.iter().all(|x| matches!(x, Py::Str(_)))) {
-                    return Ok(Some(FormSaid::Words(format!("`{name}` is a list of lines"))));
+                    let answer = refused_field(format!("`{name}` is a list of lines"), name);
+                    return Ok(Some(and(answer, "given", value.clone())));
                 }
             }
             Some("activities") => {
                 if let Some(said) = rows_refusal(rec, name, value)? {
-                    return Ok(Some(FormSaid::Words(said)));
+                    return Ok(Some(said));
                 }
             }
             _ => {}
         }
     }
     Ok(None)
+}
+
+/// `conversation.body_refusal(corpus, kind, body, capability_names())`, for the generic owner
+/// writers. A Kind the record doesn't define declares nothing to check.
+pub(crate) fn body_refusal(rec: &mut Rec<'_, '_>, kind: &str, body: &Py) -> R<Option<Py>> {
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return Ok(None);
+    };
+    form_refusal(rec, kind, declared_form(&declared), body)
+}
+
+/// The Kind's own refusal of a body's field names (`spine.seam.write`), with the Kind version the
+/// entry is written against.
+pub(crate) fn validate_kind_fields(
+    rec: &mut Rec<'_, '_>, kind: &str, body: &Py,
+) -> R<Option<Result<(i64, Py), String>>> {
+    let Some((version, declared)) = definition(rec, kind)? else { return Ok(None); };
+    if let Some(Py::List(allowed)) = declared.get("fields") {
+        let mut names = Vec::new();
+        for name in allowed {
+            let Some(name) = name.as_str() else {
+                return fwd("a Kind whose declared fields aren't all words");
+            };
+            names.push(name.to_owned());
+        }
+        let Py::Dict(fields) = body else {
+            return Ok(Some(Err("an entry body is an object".to_owned())));
+        };
+        if fields.iter().any(|(given, _)| !names.contains(given)) {
+            names.sort();
+            let mut given: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            given.sort();
+            let allowed = names.iter().map(String::as_str).collect::<Vec<_>>();
+            return Ok(Some(Err(format!("{kind} allows {}, got {}",
+                spell_list(&allowed)?, spell_list(&given)?))));
+        }
+    }
+    Ok(Some(Ok((version, declared))))
 }
 
 #[derive(Clone, Copy)]
@@ -610,24 +827,27 @@ const ACTIVITY_KEYS: [&str; 8] = [
 const WHO_KEYS: [&str; 3] = ["persona", "participant", "role"];
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
-/// `_entry_of_kind_refusal`, in the words it says.
+/// `_entry_of_kind_refusal`.
 fn entry_of_kind_refusal(
     rec: &mut Rec<'_, '_>,
     reference: &Py,
     field: &str,
     want: Want,
-) -> R<Option<String>> {
+) -> R<Option<Py>> {
     let Some(id) = reference
         .as_str()
         .filter(|x| !x.trim_matches(is_py_space).is_empty())
     else {
-        return Ok(Some(format!("`{field}` is an entry reference")));
+        let answer = refused_field(format!("`{field}` is an entry reference"), field);
+        return Ok(Some(and(answer, "given", reference.clone())));
     };
     let ref_repr = crate::artifacts::repr(id)?;
     let Some(row) = crate::versions::entry_row(rec, id)? else {
-        return Ok(Some(format!(
-            "{ref_repr} is not something this record holds, so `{field}` cannot name it"
-        )));
+        let answer = refused_field(
+            format!("{ref_repr} is not something this record holds, so `{field}` cannot name it"),
+            field,
+        );
+        return Ok(Some(and(answer, "names", Py::str(id))));
     };
     let kind = row.def_name.clone();
     let ok_kind = match want {
@@ -658,26 +878,32 @@ fn entry_of_kind_refusal(
                 "procedural material a child is given -- a Kind that directs how work is done, not a Persona and not material that carries activities of its own"
             }
         };
-        return Ok(Some(format!("{ref_repr} is {kind_repr} material; `{field}` names {why}")));
+        let answer = refused_field(
+            format!("{ref_repr} is {kind_repr} material; `{field}` names {why}"),
+            field,
+        );
+        return Ok(Some(and(and(answer, "names", Py::str(id)), "kind", Py::opt_str(kind.as_deref()))));
     }
     if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(id)])? {
         let error = refusal.get("error").and_then(Py::as_str).unwrap_or_default().to_owned();
-        return Ok(Some(format!("{ref_repr} cannot be named in `{field}`: {error}")));
+        let answer = refused_field(format!("{ref_repr} cannot be named in `{field}`: {error}"), field);
+        return Ok(Some(and(answer, "names", Py::str(id))));
     }
     Ok(None)
 }
 
 /// `_rows_refusal` for one `activities` value.
-fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<String>> {
+fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Py>> {
     let Py::List(rows) = value else {
-        return Ok(Some(format!("`{name}` is a list of activities")));
+        let answer = refused_field(format!("`{name}` is a list of activities"), name);
+        return Ok(Some(and(answer, "given", value.clone())));
     };
     let keys = spell_list(&ACTIVITY_KEYS)?;
     let mut seen: Vec<&str> = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let at = format!("{name}[{i}]");
         let Py::Dict(fields) = row else {
-            return Ok(Some(format!("`{at}` is an activity: an object holding {keys}")));
+            return Ok(Some(refused_field(format!("`{at}` is an activity: an object holding {keys}"), &at)));
         };
         let mut extra: Vec<&str> = fields
             .iter()
@@ -686,10 +912,10 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             .collect();
         extra.sort_unstable();
         if !extra.is_empty() {
-            return Ok(Some(format!(
+            return Ok(Some(refused_field(format!(
                 "`{at}` says {}, which an activity does not hold; it holds {keys}",
                 spell_list(&extra)?
-            )));
+            ), &at)));
         }
         let key = row.get("key");
         let key_ok = match key {
@@ -703,31 +929,31 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             _ => false,
         };
         if !key_ok {
-            return Ok(Some(format!(
+            return Ok(Some(and(refused_field(format!(
                 "`{at}.key` names the activity: letters, digits, `_`, `.` or `-`, up to 40, starting with a letter or digit"
-            )));
+            ), &at), "given", row.get("key").cloned().unwrap_or(Py::None))));
         }
         let key = key.and_then(Py::as_str).unwrap_or_default();
         if seen.contains(&key) {
-            return Ok(Some(format!(
+            return Ok(Some(refused_field(format!(
                 "two activities are keyed {}; a key names one activity",
                 crate::artifacts::repr(key)?
-            )));
+            ), &at)));
         }
         seen.push(key);
         if !matches!(row.get("what"), Some(Py::Str(w)) if !w.trim_matches(is_py_space).is_empty()) {
-            return Ok(Some(format!("`{at}.what` says what the activity is")));
+            return Ok(Some(refused_field(format!("`{at}.what` says what the activity is"), &at)));
         }
         let words = |v: Option<&Py>| match v {
             None => true,
             Some(x) => !x.truthy() || matches!(x, Py::Str(_)),
         };
         if !words(row.get("done_when")) {
-            return Ok(Some(format!("`{at}.done_when` is words")));
+            return Ok(Some(refused_field(format!("`{at}.done_when` is words"), &at)));
         }
         for flag in ["coordinates", "authority_sensitive"] {
             if !matches!(row.get(flag), None | Some(Py::Bool(_))) {
-                return Ok(Some(format!("`{at}.{flag}` is true or false")));
+                return Ok(Some(refused_field(format!("`{at}.{flag}` is true or false"), &at)));
             }
         }
         let tier_ok = match row.get("default_tier") {
@@ -736,7 +962,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             _ => false,
         };
         if !tier_ok {
-            return Ok(Some(format!("`{at}.default_tier` is one of {}", spell_list(&TIERS)?)));
+            return Ok(Some(and(refused_field(format!("`{at}.default_tier` is one of {}", spell_list(&TIERS)?), &at), "given", row.get("default_tier").cloned().unwrap_or(Py::None))));
         }
         let empty = Py::Dict(Vec::new());
         let who = match row.get("who") {
@@ -745,7 +971,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
         };
         let who_ok = matches!(who, Py::Dict(items) if items.iter().all(|(k, _)| WHO_KEYS.contains(&k.as_str())));
         if !who_ok {
-            return Ok(Some(format!("`{at}.who` holds {}", spell_list(&WHO_KEYS)?)));
+            return Ok(Some(and(refused_field(format!("`{at}.who` holds {}", spell_list(&WHO_KEYS)?), &at), "given", who.clone())));
         }
         for (k, want) in [("persona", Want::Persona), ("participant", Want::Participant)] {
             if let Some(v) = who.get(k).filter(|v| v.truthy())
@@ -755,7 +981,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             }
         }
         if !words(who.get("role")) {
-            return Ok(Some(format!("`{at}.who.role` is words")));
+            return Ok(Some(refused_field(format!("`{at}.who.role` is words"), &at)));
         }
         let none = Py::List(Vec::new());
         let ds = match row.get("disciplines") {
@@ -763,7 +989,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             _ => &none,
         };
         let Py::List(ds) = ds else {
-            return Ok(Some(format!("`{at}.disciplines` is a list of references")));
+            return Ok(Some(refused_field(format!("`{at}.disciplines` is a list of references"), &at)));
         };
         for d in ds {
             if let Some(said) =
@@ -841,64 +1067,8 @@ fn record_material_as(
             && names.iter().any(|field| field.as_str() == Some("attempted")));
     // THE KIND'S OWN INPUTS (`body_refusal`): capabilities, participant/persona references, line
     // lists, and activity row groups.
-    if let Some(said_list) = form_refusal(rec, declared_form(&declared), body)? {
-        return match said_list {
-            FormSaid::Words(said) => say(said),
-        };
-    }
-    let mut context = Vec::new();
-    let mut outcome_unnamed = false;
-    let mut bad_outcome_body = false;
-    let mut ungrounded: Option<(String, String)> = None;
-    if contextual {
-        // `outcome_refs`: after both links are named, "an outcome needs result and a boolean
-        // attempted" -- said before either link is looked at.
-        let valid_body = body.get("result").is_some_and(Py::truthy)
-            && matches!(body.get("attempted"), Some(Py::Bool(_)));
-        let named = (
-            args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
-            args.get("in_context").and_then(Py::as_str).filter(|r| !r.is_empty()),
-        );
-        let (outcome_of, in_context) = match named {
-            (Some(outcome_of), Some(in_context)) => (outcome_of, in_context),
-            _ => {
-                // BOTH LINKS ARE REQUIRED, said after the basis checks (Python's order:
-                // basis_refs, then outcome_refs). Only a plainly absent link is said here;
-                // anything else truthy is held-checked by Python.
-                let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
-                if op.is_some() && (absent("outcome_of") || absent("in_context")) {
-                    outcome_unnamed = true;
-                } else {
-                    return fwd("a contextual outcome Python diagnoses");
-                }
-                ("", "")
-            }
-        };
-        if !outcome_unnamed && !valid_body {
-            if op.is_none() {
-                return fwd("a contextual outcome Python diagnoses");
-            }
-            bad_outcome_body = true;
-        } else if !outcome_unnamed {
-            let usable = rec.usable_basis(outcome_of)? && rec.usable_basis(in_context)?;
-            let place_kind = match rec.entry(in_context)? {
-                Some(place) if usable => place.def_name,
-                _ => None,
-            };
-            if usable && matches!(place_kind.as_deref(), Some("contribution" | "conversation")) {
-                context.push(("outcome-of", outcome_of.to_owned()));
-                context.push(("in-context", in_context.to_owned()));
-            } else if op.is_some() {
-                // Said after the basis checks, in Python's order (`outcome_refs`).
-                ungrounded = Some((outcome_of.to_owned(), in_context.to_owned()));
-            } else {
-                return fwd("a contextual outcome Python diagnoses");
-            }
-        }
-    } else if args.get("outcome_of").is_some_and(Py::truthy)
-        || args.get("in_context").is_some_and(Py::truthy)
-    {
-        return fwd("context links on non-contextual material");
+    if let Some(refusal) = form_refusal(rec, kind, declared_form(&declared), body)? {
+        return say(refusal.get("error").and_then(Py::as_str).unwrap_or_default().to_owned());
     }
     let basis = plain_basis(args.get("basis"))?;
     if declared.get("requires_basis") == Some(&Py::Bool(true)) && basis.is_empty() {
@@ -922,32 +1092,36 @@ fn record_material_as(
             }
         }
     }
-    if outcome_unnamed {
-        let Some(op) = op else {
-            return fwd("a contextual outcome Python diagnoses");
-        };
-        return Ok(ladder_value_error(op, OUTCOME_NEEDS_BOTH.to_owned()));
+    // `outcome_refs`: contextual requirements when `contextual`, and `outcome_of` / `in_context`
+    // on any Kind, checked in Python's order after `basis_refs`.
+    let context = match outcome_refs(
+        rec,
+        contextual,
+        body,
+        args.get("outcome_of"),
+        args.get("in_context"),
+    )? {
+        Ok(pairs) => pairs,
+        Err(said) => return say(said),
+    };
+    // A Conversation is the container in which work happened, not the material whose efficacy
+    // ordinary work may evaluate. An explicitly organising run can still use the generic ladder.
+    let mut evaluates_conversation = false;
+    for (relation, reference) in &context {
+        if *relation == "outcome-of"
+            && rec
+                .entry(reference)?
+                .is_some_and(|entry| entry.def_name.as_deref() == Some("conversation"))
+        {
+            evaluates_conversation = true;
+            break;
+        }
     }
-    if bad_outcome_body {
-        let Some(op) = op else {
-            return fwd("a contextual outcome Python diagnoses");
-        };
-        return Ok(ladder_value_error(
-            op,
-            "an outcome needs result and a boolean attempted".to_owned(),
-        ));
-    }
-    if let (Some((outcome_of, in_context)), Some(op)) = (&ungrounded, op) {
-        if let Some(answer) = held_or_said(rec, op, outcome_of)? {
-            return Ok(answer);
-        }
-        if !is_relation(rec, "in-context")? {
-            return fwd("a Brain whose ladder vocabulary Python diagnoses");
-        }
-        if let Some(answer) = held_or_said(rec, op, in_context)? {
-            return Ok(answer);
-        }
-        return Ok(ladder_value_error(op, "in_context must name a held Turn or Conversation".to_owned()));
+    if evaluates_conversation && !crate::turns::admitted(rec, grant, "coordinate")? {
+        return say(
+            "recording an outcome of a Conversation is organising: ordinary work records the Conversation as in_context and names the adopted material in outcome_of"
+                .to_owned(),
+        );
     }
     // `corpus.write`: a body may carry only the fields its Kind declares. Written after the
     // basis and outcome checks, before any link is.
@@ -978,14 +1152,19 @@ fn record_material_as(
             return Ok(ladder_value_error(op, said));
         }
     }
-    for relation in [EXTRACTED_FROM, DERIVED_FROM] {
-        if !is_relation(rec, relation)? {
-            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+    for item in &checked_basis {
+        let relation = if item.extracted {
+            EXTRACTED_FROM
+        } else {
+            DERIVED_FROM
+        };
+        if let Some(refusal) = vocabulary_refusal(rec, relation)? {
+            return say(refusal);
         }
     }
     for (relation, _) in &context {
-        if !is_relation(rec, relation)? {
-            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+        if let Some(refusal) = vocabulary_refusal(rec, relation)? {
+            return say(refusal);
         }
     }
 
@@ -1126,7 +1305,18 @@ pub(crate) fn propose_material(
         let entry = answer.body.get("entry").and_then(Py::as_str)
             .ok_or(Stop::Forward("a recorded material answer without its entry"))?
             .to_owned();
-        let asked = adoption(rec, grant, args, world, &entry)?;
+        let mut adoption_args = args.clone();
+        if !adoption_args.get("because").is_some_and(Py::truthy) {
+            adoption_args.set("because", Py::str("proposed for owner adoption"));
+        }
+        match adoption_args.get("because") {
+            Some(Py::Str(because)) if !because.trim_matches(is_py_space).is_empty() => {}
+            _ => {
+                rec.refused = true;
+                return Ok(ladder_value_error("propose_material", BLANK_REASON.into()));
+            }
+        }
+        let asked = adoption(rec, grant, &adoption_args, world, &entry, None)?;
         if let Py::Dict(fields) = asked.body {
             for (key, value) in fields {
                 if key != "entry" {
@@ -1153,8 +1343,49 @@ pub(crate) fn request_adoption(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    request_adoption_as(rec, grant, args, world, None)
+}
+
+/// The same adoption writer for the owner-authenticated entry route. Its attribution is supplied
+/// by the request and its observed writer is the owner door, not a worker runtime.
+pub(crate) fn request_adoption_owner(
+    rec: &mut Rec<'_, '_>,
+    entry: &str,
+    actor: &str,
+    args: &Py,
+    conversation: Option<String>,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let mut args = args.clone();
+    args.set("entry", Py::str(entry));
+    let grant = Grant {
+        scope: "manual-session".into(),
+        participant: Some(actor.to_owned()),
+        conversation,
+        ..Grant::default()
+    };
+    let mut answer = request_adoption_as(
+        rec,
+        &grant,
+        &args,
+        world,
+        Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
+    )?;
+    if let Py::Dict(fields) = &mut answer.body {
+        fields.retain(|(name, _)| name != "evidence");
+    }
+    Ok(answer)
+}
+
+fn request_adoption_as(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    wrote: Option<Option<String>>,
+) -> R<Answer> {
     if args.get("of").is_some_and(Py::truthy) || args.get("body").is_some_and(Py::truthy) {
-        return revision_adoption(rec, grant, args, world);
+        return revision_adoption(rec, grant, args, world, wrote);
     }
     let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("an adoption target Python diagnoses");
@@ -1162,7 +1393,7 @@ pub(crate) fn request_adoption(
     if let Some(answer) = adoption_diagnosed(rec, grant, args, entry)? {
         return Ok(answer);
     }
-    let mut answer = adoption(rec, grant, args, world, entry)?;
+    let mut answer = adoption(rec, grant, args, world, entry, wrote)?;
     answer.body.set("evidence", Py::List(Vec::new()));
     Ok(answer)
 }
@@ -1246,6 +1477,11 @@ fn adoption_or_revision_diagnosed(
             return Ok(Some(ladder_value_error(OP, "scope must be an object".into())));
         }
     }
+    if let Some(shown) = args.get("presentation").filter(|v| !matches!(v, Py::None))
+        && adoption_presentation(shown).is_none()
+    {
+        return Ok(Some(ladder_value_error(OP, ADOPTION_PRESENTATION.into())));
+    }
     match args.get("replaces") {
         None | Some(Py::None) => {}
         Some(Py::List(items)) => {
@@ -1280,6 +1516,7 @@ fn revision_adoption(
     grant: &Grant,
     args: &Py,
     world: &mut World<'_>,
+    wrote: Option<Option<String>>,
 ) -> R<Answer> {
     if args.get("entry").is_some_and(Py::truthy)
         || args.get("supports_with").is_some_and(Py::truthy)
@@ -1339,7 +1576,7 @@ fn revision_adoption(
         ("replaces", replacements),
         ("wording", body.clone()),
     ]);
-    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate)?;
+    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate, wrote)?;
     answer.body.set("revision_of", Py::str(predecessor));
     answer.body.set("of_stands", Py::Bool(of_stands));
     answer.body.set("evidence", Py::List(Vec::new()));
@@ -1422,6 +1659,7 @@ fn adoption(
     args: &Py,
     world: &mut World<'_>,
     entry: &str,
+    wrote: Option<Option<String>>,
 ) -> R<Answer> {
     let Some(because) = args.get("because").and_then(Py::as_str) else {
         return fwd("an adoption reason Python diagnoses");
@@ -1512,7 +1750,10 @@ fn adoption(
     if !is_relation(rec, PROPOSES)? || !is_relation(rec, DECLINES)? {
         return fwd("a Brain whose adoption vocabulary Python diagnoses");
     }
-    let w = who(grant)?;
+    let mut w = who(grant)?;
+    if let Some(wrote) = wrote {
+        w.wrote = wrote;
+    }
     for predecessor in &replacements {
         if !proposed.iter().any(|(_, target)| target == predecessor) {
             ladder_link(rec, world, entry, predecessor, "proposes-to-supersede",
@@ -1555,12 +1796,22 @@ fn adoption(
     }
 
     let note = established_note(rec, world, because, &w.actor, &w.wrote)?;
-    let request = ladder_link(rec, world, &note, entry, PROPOSES, pyjson::dict([
+    let mut proposes = pyjson::dict([
         ("scope", args.get("scope").cloned().unwrap_or(Py::None)),
         ("replaces", Py::List(replacements.iter().map(Py::str).collect())),
         ("wording", args.get("wording").cloned().unwrap_or(Py::None)),
         ("requested_by", Py::str(&w.actor)),
-    ]), &w.actor, &w.wrote)?;
+    ]);
+    // `**({"presentation": shown} if shown else {})`: kept only where something was given.
+    if let Some(shown) = args.get("presentation").filter(|v| !matches!(v, Py::None)) {
+        let Some(shown) = adoption_presentation(shown) else {
+            return fwd("a presentation Python diagnoses");
+        };
+        if shown.truthy() {
+            proposes.set("presentation", shown);
+        }
+    }
+    let request = ladder_link(rec, world, &note, entry, PROPOSES, proposes, &w.actor, &w.wrote)?;
     let words = adoption_words(kind, &material.body, entry, because);
     let turn = say(rec, world, &conversation, &w.actor, vec![pyjson::dict([
         ("type", Py::str("text")), ("text", Py::str(words)),
@@ -1589,4 +1840,34 @@ fn adoption(
         ("act", Py::str(requested)), ("stands", Py::Bool(false)),
         ("status", Py::str("adoption_requested")),
     ]) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `ladder_writes.adoption_presentation` keeps it, or refuses it with one sentence.
+    #[test]
+    fn adoption_presentation_as_python_keeps_it() {
+        let kept = adoption_presentation(&pyjson::loads(
+            r#"{"summary":" Rust-first ","group":"Adopt standing requirements","recommended":{"answer":"Adopt","because":" You called it standing. "}}"#,
+        ).unwrap())
+        .unwrap();
+        assert_eq!(
+            kept.dumps(),
+            r#"{"summary": "Rust-first", "group": "Adopt standing requirements", "recommended": {"answer": "adopt", "because": "You called it standing."}}"#
+        );
+        for bad in [
+            r#"{"x":1}"#,
+            r#"{"summary":""}"#,
+            r#"{"recommended":{"answer":"maybe","because":"x"}}"#,
+            r#"{"recommended":{"answer":"adopt"}}"#,
+            r#"[]"#,
+            r#"{"summary":"s","group":7}"#,
+        ] {
+            assert!(adoption_presentation(&pyjson::loads(bad).unwrap()).is_none(), "{bad}");
+        }
+        let long = format!(r#"{{"group":"{}"}}"#, "g".repeat(121));
+        assert!(adoption_presentation(&pyjson::loads(&long).unwrap()).is_none());
+    }
 }

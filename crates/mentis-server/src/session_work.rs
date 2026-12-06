@@ -83,6 +83,8 @@ pub(crate) struct Park {
     actor: Option<String>,
     because: Option<String>,
     parked_request: String,
+    /// When the park was written (its act's `at`).
+    pub(crate) at: f64,
 }
 
 /// `owner_stop.parked_over(cv, expectation)`: the newest park on a level of the line written after
@@ -119,6 +121,7 @@ pub(crate) fn parked_over(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<
                 actor: p.actor.clone(),
                 because: p.because.clone(),
                 parked_request: level.id.clone(),
+                at: p.at,
             }));
         }
     }

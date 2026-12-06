@@ -147,14 +147,23 @@ spent rediscovering that it still waits.
   - a claim of met on the dependency reconciled after its run ended -- by a review verdict, the
     owner's answer, or the reconciliation every commit already triggers
     (`resumption::after_change`, `Change::ClaimReconciled`);
-  - the owner stopping the dependency (`after_change`, `Change::OwnerStopped`).
+  - the owner stopping the dependency (`after_change`, `Change::OwnerStopped`). Awaited work the
+    owner stopped, with no run of it going, holds nobody (`Reading::stopped_awaited`), even with a
+    question of its own still open (which keeps it from reading as ended as Python reads it); the
+    waiter is told the change `owner-stopped`, and it may be restarted. Found by the e2e on TEST
+    (S2b, 2026-12-03): before this, such a waiter stayed suspended for good.
+    The owner's stop holds the stopped request and all work under it, and every one of them is a
+    changed dependency: the route asks after each (`OwnerStopped::held`), so a waiter on a child of
+    the stopped work is released too, while a waiter under the stopped work stays held (rev2, F1).
 - **Bound**: one claim per (waiting work, changed request) through the existing `claim` guard: the
   `work-resumed` act is written at most once, whoever else asks; a waiter that still waits on
   something else is not resumed and nothing is written for it. Each event asks once; nothing
   retries. `context: invalidated` on the hold makes the released run start in a fresh runtime
   session (`mars::continuity`), composed from the record as it then is.
 - **Tests**: `tests/resumption.rs`
-  `a_dependency_changing_outside_a_run_resumes_what_waited_once`.
+  `a_dependency_changing_outside_a_run_resumes_what_waited_once`,
+  `the_owner_stopping_awaited_work_resumes_what_waited_once`,
+  `work_waiting_only_on_stopped_work_may_be_restarted`.
 
 ### 2. Routing a suspension to the coordinator (once per wait)
 
@@ -179,9 +188,11 @@ spent rediscovering that it still waits.
   `POST /api/supervision` `{"enabled": false|true, "because": "..."}` (`supervision-set`); off, a
   pass reads that one act and nothing else. A pass that errors writes nothing more and waits for
   the next pass: no retry within a pass, no queue, no backoff.
-- **What it reads**: the newest `READ_MOST` = **200** requests recorded within `WINDOW_S` =
-  **72 h** (one `LIMIT 200` read on the act index), in chunks of 20 per writer transaction so the
-  writer is never held long.
+- **What it reads**: first, every start in this process's bounded active-run registry, by its unique
+  indexed id and then its request id; then the newest `READ_MOST` = **200** requests recorded within
+  `WINDOW_S` = **72 h** (one `LIMIT 200` read on the act index), in chunks of 20 per writer
+  transaction so the writer is never held long. The 200/72 h bounds limit ordinary recovery, not
+  the liveness check of a run the process still claims to hold.
 - **What it acts on**: a request that is not met, withdrawn, owner-stopped, suspended on a
   dependency or waiting on a question, and is stalled: its run is **abandoned** (the record says
   it is going, this process does not hold it, and it began before this process did -- the process
@@ -192,19 +203,35 @@ spent rediscovering that it still waits.
   (`work-continued`, part (d)) was recorded more than its pause + 1800 s ago and nothing started
   (its start was lost to a server restart). A stall already acted on (same basis) is passed over
   without counting against the pass's bound.
+- **Stale process-owned runs**: process ownership is not liveness by itself. The front supplies
+  each owned start with its latest MARS event time (or its open time before the first event). With
+  no runtime event for `HELD_STALE_S` = **1800 s**, the pass records the stall as Activity / Needs
+  You and then asks the front to cancel that exact run. A learning evaluation is a small bounded
+  reading and uses `LEARNING_STALE_S` = **300 s**. This check comes before the durable Work-state
+  exclusions above because a stale live-registry entry can outlast a claim or other recorded state;
+  it must not count as live forever or hold a deployment drain.
 - **What it may do, per pass at most `ACT_MOST` = 5 requests, one decision each**: record an
   abandoned run's end (`delivery-failed`, `terminal: interrupted`, cause `environment`), and
   continue the work through the native dispatch door, at most `RELAUNCH_ATTEMPTS` = **2** times per
-  request over all passes and restarts (`work-supervised` acts with `action: relaunch`). After
+  request over all passes and restarts (`work-supervised` acts with `action: relaunch`). The
+  relaunched run is told so first (`admission::restarted`): the liveness pass continued it, why,
+  and that it checks the record for what earlier runs did before repeating a step (S5 on TEST:
+  without it the agent began its interrupted 1500 s step again). It is told a run was interrupted
+  only when the basis is an abandoned start or a failed end; a lost bounded continuation is told
+  its continuation was recorded but no run of it started. After
   that, one question per stall (`work-supervised` `action: asked`, never twice for one basis): to
-  the Work's coordinator, else the owner.
+  the Work's coordinator, else the owner. A stale process-owned run is cancelled only after this
+  durable report commits.
 - **What it may not do**: decide scope, change a Workflow, consent, grants or coordination,
   override an owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the
-  window. It never writes governance.
+  window except to report/cancel a stale process-owned run. It never writes governance.
 - **Tests**: `tests/supervision.rs` (`the_liveness_pass_keeps_to_its_bounds`: one pass acts on at
   most 5, a stall is acted on once, no request is continued more than twice over ten passes, off
   means nothing is read or written; `a_run_this_process_holds_or_began_is_never_abandoned`;
-  `a_pass_is_never_sooner_than_its_cadence`); `door_query_plans` plans both reads.
+  `a_pass_is_never_sooner_than_its_cadence`; `a_held_run_with_no_runtime_event_is_reported_stale_and_cancelled`;
+  `a_stale_held_run_is_checked_after_its_request_leaves_the_newest_200`;
+  `a_stale_held_run_is_checked_after_its_request_leaves_the_72_hour_window`;
+  `an_idle_learning_evaluation_does_not_linger_as_a_running_run`); `door_query_plans` plans both reads.
 
 ### 4. (d) Bounded continuation of a long-running assignment (`dependency.rs`)
 

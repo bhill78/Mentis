@@ -9,6 +9,9 @@ pub const SANDBOXED: &str = "sandboxed";
 pub const UNRESTRICTED_HOST: &str = "unrestricted-host";
 pub const CONTAINER: &str = "container";
 pub const NOTICE_ID: &str = "unrestricted-host/v1";
+/// `execution.mode.NOTICE["text"]`: what the owner acknowledges (`NOTICE_ID`) before choosing
+/// unrestricted host execution.
+pub const NOTICE_TEXT: &str = "Unrestricted host execution runs the agent directly on this computer as your user, without its runtime's sandbox and not in a container. The agent may technically access files outside its workspace, local credentials, network services and local processes. Mentis still checks every Mentis operation against the run's grant, and your Permission Mode is recorded, but a runtime that does not ask in this mode does not enforce it.";
 const MODES: [&str; 3] = [SANDBOXED, UNRESTRICTED_HOST, CONTAINER];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +162,12 @@ pub fn resolve(
     })
 }
 
+/// Whether a composition refusal belongs to execution-mode resolution rather than selection.
+pub fn is_resolution_refusal(error: &str) -> bool {
+    error == "execution-mode resolution needs its runtime"
+        || (error.starts_with("runtime ") && error.contains(" does not support execution mode "))
+}
+
 fn fact<'a>(execution_modes: Option<&'a Value>, mode: &str) -> Option<&'a Value> {
     execution_modes
         .and_then(|value| value.get("modes"))
@@ -174,6 +183,17 @@ fn field(fact: Option<&Value>, name: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_refusals_are_recognised_for_failure_accounting() {
+        assert!(is_resolution_refusal(
+            "runtime claude does not support execution mode sandboxed: unsupported"
+        ));
+        assert!(is_resolution_refusal(
+            "execution-mode resolution needs its runtime"
+        ));
+        assert!(!is_resolution_refusal("no runtime is available"));
+    }
 
     fn contract() -> Value {
         json!({"execution_modes": {"default": "sandboxed", "modes": {

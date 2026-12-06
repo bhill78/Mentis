@@ -118,9 +118,9 @@ fn where_(
     } else {
         rec.children(parent)?
     };
-    let opened = opened_by.into_iter().any(|a| {
-        a.is("conversation-opened") && a.conversation.as_deref() == Some(asked)
-    });
+    let opened = opened_by
+        .into_iter()
+        .any(|a| a.is("conversation-opened") && a.conversation.as_deref() == Some(asked));
     if !opened {
         return Ok(Err(crate::summon_participant::structured_refusal(
             "delegate",
@@ -210,12 +210,20 @@ fn is_word(c: char) -> bool {
 /// `dispatch._NEEDS_UI.search(work)`: a brief that mentions Playwright or browser tests, a UI
 /// build or the render check. `None` where Python's case folding could differ from Rust's.
 fn needs_ui(work: &str) -> Option<bool> {
-    if work.chars().any(|c| matches!(c, 'ſ' | 'ı' | 'İ' | 'K')) {
+    // Long s, dotless i, dotted I and the Kelvin sign: written as escapes, because a Kelvin sign
+    // saved as an ASCII K refused every brief that held a capital K.
+    if work
+        .chars()
+        .any(|c| matches!(c, '\u{17f}' | '\u{131}' | '\u{130}' | '\u{212a}'))
+    {
         return None;
     }
     let text: Vec<char> = work.chars().flat_map(char::to_lowercase).collect();
     let boundary = |at: usize| {
-        let before = at.checked_sub(1).and_then(|i| text.get(i)).is_some_and(|c| is_word(*c));
+        let before = at
+            .checked_sub(1)
+            .and_then(|i| text.get(i))
+            .is_some_and(|c| is_word(*c));
         let after = text.get(at).is_some_and(|c| is_word(*c));
         before != after
     };
@@ -302,7 +310,10 @@ fn needs_ui(work: &str) -> Option<bool> {
 
 /// `current_of(corpus, ref)`: what a pinned reference names now: (the version to use, whether it
 /// stands, why not).
-pub(crate) fn current_of(rec: &mut Rec<'_, '_>, pinned: &str) -> R<(Option<String>, bool, Option<&'static str>)> {
+pub(crate) fn current_of(
+    rec: &mut Rec<'_, '_>,
+    pinned: &str,
+) -> R<(Option<String>, bool, Option<&'static str>)> {
     if pinned.is_empty() || rec.entry(pinned)?.is_none() {
         return Ok((None, false, Some("not in this record")));
     }
@@ -355,7 +366,10 @@ pub(crate) fn usable(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
         return Ok(false);
     };
     if entry.family.as_deref() != Some("entry")
-        || matches!(entry.def_name.as_deref(), Some("deletion" | "anchor") | None)
+        || matches!(
+            entry.def_name.as_deref(),
+            Some("deletion" | "anchor") | None
+        )
     {
         return Ok(false);
     }
@@ -534,10 +548,17 @@ fn review_readiness(rec: &mut Rec<'_, '_>, reviewed: &str) -> R<Vec<String>> {
         let Some(end) = rec.act(state.ended_by.as_deref())? else {
             continue;
         };
-        if !end.detail_get("returned_incomplete")?.is_some_and(Py::truthy) {
+        if !end
+            .detail_get("returned_incomplete")?
+            .is_some_and(Py::truthy)
+        {
             continue;
         }
-        let Some(incomplete) = end.detail_get("incomplete")?.filter(|i| i.truthy()).cloned() else {
+        let Some(incomplete) = end
+            .detail_get("incomplete")?
+            .filter(|i| i.truthy())
+            .cloned()
+        else {
             continue;
         };
         let name = match state.carrier.as_deref().filter(|c| !c.is_empty()) {
@@ -626,6 +647,16 @@ pub(crate) fn delegate(
     let Some(asked) = rec.expectation(Some(&parent))? else {
         return fwd("a run whose request the record does not hold");
     };
+    // A governed grant belongs to the Work. A task this Work delegates receives the GOVERNED
+    // operations in force here (`initiate_release`, `submit_job`) and nothing else: organising
+    // authority and `coordinate` are given per request by its requester, never handed down by a
+    // delegation (a delegated specialist returns organising needs rather than doing them). The
+    // ordinary ancestor narrowing keeps a later parent word from leaving the child with more
+    // than its parent. `worker._operation`'s `inherited` is the same rule.
+    let inherited_authority: Vec<String> = crate::turns::authority_in_force(rec, &parent)?
+        .into_iter()
+        .filter(|op| crate::agent_post_reply::GOVERNED.contains(&op.as_str()))
+        .collect();
     // THE OWNER'S LATER WORD COMES FIRST. A follow-up handed to this work since this run was
     // given its instructions is shown here, once, instead of the delegation; nothing is
     // delegated, and asking again proceeds (`_show_follow_ups`). Marked seen with the op key, in
@@ -983,7 +1014,10 @@ pub(crate) fn delegate(
     if let Some(persona) = &persona {
         // An established Persona or none.
         if !crate::session_work::is_kind(rec, persona, "persona")? {
-            return Ok(plain_refusal(format!("{} is not a Persona", repr(persona)?)));
+            return Ok(plain_refusal(format!(
+                "{} is not a Persona",
+                repr(persona)?
+            )));
         }
         let stands = crate::artifacts::standings(rec, std::slice::from_ref(persona))?
             .get(persona)
@@ -1195,7 +1229,7 @@ pub(crate) fn delegate(
             }
             Some(pyjson::dict([(
                 "path",
-                Py::str(crate::pypath::normpath(named)),
+                Py::str(crate::pypath::declared_normpath(named)),
             )]))
         }
         Some(_) => {
@@ -1212,12 +1246,14 @@ pub(crate) fn delegate(
     // A review names the work it reviews: this work, or work it delegated. One that names no
     // workspace works where the reviewed work was done.
     let reviewed = stripped(args, "review_of")?;
-    let repository = if reviewed.is_empty() {
+    let mut reviewed = reviewed;
+    let mut repository = if reviewed.is_empty() {
         repository
     } else {
+        let named_act = rec.act(Some(&reviewed))?;
         let mine = reviewed == parent
-            || rec
-                .act(Some(&reviewed))?
+            || named_act
+                .as_ref()
                 .is_some_and(|a| a.caused_by.as_deref() == Some(parent.as_str()));
         if !mine {
             return Ok(plain_refusal(format!(
@@ -1225,6 +1261,41 @@ pub(crate) fn delegate(
                  to a review",
                 repr(&reviewed)?
             )));
+        }
+        // A review names a Work (demoE E2-4): its request. The `work-delegated` act that handed
+        // one out is read as that Work (the gate reads it so too); any other act of this lineage
+        // is refused in words, never recorded as a review nothing can count.
+        if reviewed != parent {
+            let kind = named_act.as_ref().map(|a| a.act.clone()).unwrap_or_default();
+            if kind != "expectation-recorded" {
+                let handed = match named_act.as_ref() {
+                    Some(a) if a.act == "work-delegated" => match &a.about {
+                        Py::List(items) => items.first().and_then(Py::as_str).map(str::to_owned),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let handed = match handed {
+                    Some(h)
+                        if rec
+                            .act(Some(&h))?
+                            .is_some_and(|x| x.act == "expectation-recorded") =>
+                    {
+                        Some(h)
+                    }
+                    _ => None,
+                };
+                let Some(handed) = handed else {
+                    return Ok(plain_refusal(format!(
+                        "{} is a {} act, not a Work: review_of names the request of the work it \
+                         reviews (this work, or the `expectation` delegate returned for work it \
+                         delegated)",
+                        repr(&reviewed)?,
+                        kind
+                    )));
+                };
+                reviewed = handed;
+            }
         }
         let named = repository
             .as_ref()
@@ -1242,6 +1313,30 @@ pub(crate) fn delegate(
         }
         Some(declared)
     };
+    // A Reviewer Persona (including one supplied by a review activity) reviews
+    // the Work it is handed even when the caller did not repeat `review_of`.
+    // Record that lineage so this door and every later dispatch separate both
+    // the authoring Participant and runtime.
+    if reviewed.is_empty()
+        && crate::work_routing::is_review(rec, persona.as_deref(), repository.as_ref())?
+    {
+        reviewed = parent.clone();
+        let named = repository
+            .as_ref()
+            .and_then(|r| r.get("path"))
+            .and_then(Py::as_str)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let place = match named {
+            Some(named) => Some(named),
+            None => declared_path(rec, &reviewed)?,
+        };
+        let mut declared = pyjson::dict([("review_of", Py::str(&reviewed))]);
+        if let Some(place) = place {
+            declared.set("path", Py::str(place));
+        }
+        repository = Some(declared);
+    }
     // How far the child reaches: bounded by default.
     let reach = stripped(args, "reach")?;
     match reach.as_str() {
@@ -1403,44 +1498,55 @@ pub(crate) fn delegate(
     // itself, and shown what the failed attempt had. The same whether the relation was stated,
     // found in the record, or found and overridden.
     let mut reassessment: Option<Py> = None;
-    if let Some(rel) = required.requirements.as_ref().and_then(|r| r.get("relation")) {
+    if let Some(rel) = required
+        .requirements
+        .as_ref()
+        .and_then(|r| r.get("relation"))
+    {
         let value = rel.get("value").and_then(Py::as_str).unwrap_or("");
         let source = rel.get("source").and_then(Py::as_str).unwrap_or("");
         let detected = rel.get("detected").filter(|d| d.truthy());
         let overridden = detected
             .and_then(|d| d.get("overridden"))
             .is_some_and(Py::truthy);
-        let (how, prior): (Option<String>, Vec<String>) =
-            if crate::requirements::INHERITING.contains(&value)
-                && matches!(source, "stated" | "inherited")
-            {
-                (
-                    Some(if source == "stated" { "stated" } else { "found in the record" }.into()),
-                    required.prior.clone(),
-                )
-            } else if value == "implements" && !rel.get("approval").is_some_and(Py::truthy) {
-                (
-                    Some("an `implements` that names no owner approval".into()),
-                    required.prior.clone(),
-                )
-            } else if overridden && value == "new" {
-                let found = match detected.and_then(|d| d.get("ref")) {
-                    Some(Py::List(ids)) => ids
-                        .iter()
-                        .filter_map(|id| id.as_str().map(str::to_owned))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                (
-                    Some(format!(
-                        "found in the record, though relation {} was stated",
-                        repr(value)?
-                    )),
-                    found,
-                )
-            } else {
-                (None, Vec::new())
+        let (how, prior): (Option<String>, Vec<String>) = if crate::requirements::INHERITING
+            .contains(&value)
+            && matches!(source, "stated" | "inherited")
+        {
+            (
+                Some(
+                    if source == "stated" {
+                        "stated"
+                    } else {
+                        "found in the record"
+                    }
+                    .into(),
+                ),
+                required.prior.clone(),
+            )
+        } else if value == "implements" && !rel.get("approval").is_some_and(Py::truthy) {
+            (
+                Some("an `implements` that names no owner approval".into()),
+                required.prior.clone(),
+            )
+        } else if overridden && value == "new" {
+            let found = match detected.and_then(|d| d.get("ref")) {
+                Some(Py::List(ids)) => ids
+                    .iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect(),
+                _ => Vec::new(),
             };
+            (
+                Some(format!(
+                    "found in the record, though relation {} was stated",
+                    repr(value)?
+                )),
+                found,
+            )
+        } else {
+            (None, Vec::new())
+        };
         if let Some(how) = how {
             let mut failed = Vec::new();
             for exp in &prior {
@@ -1551,7 +1657,11 @@ pub(crate) fn delegate(
     let mut warnings = required.warnings.clone();
     // A review over work that returned incomplete is warned, not refused.
     if crate::work_routing::is_review(rec, persona.as_deref(), repository.as_ref())? {
-        let over = if reviewed.is_empty() { &parent } else { &reviewed };
+        let over = if reviewed.is_empty() {
+            &parent
+        } else {
+            &reviewed
+        };
         warnings.extend(review_readiness(rec, over)?);
     }
     if !inferred.is_empty() {
@@ -1566,10 +1676,17 @@ pub(crate) fn delegate(
     // stays as named; otherwise the target's declared default binds when it could take this work
     // now, judged against the catalogues (asked for by a second job: `turns::NEEDS_OFFERS`), and
     // gives way to independent review.
-    let author =
+    let review =
         crate::mars::admission::review_signal(rec, persona.as_deref(), repository.as_ref())
-            .map_err(crate::artifacts::Stop::Write)?
-            .avoid_runtime;
+            .map_err(crate::artifacts::Stop::Write)?;
+    if review.avoid_participant.as_deref() == Some(target.as_str()) {
+        return Ok(plain_refusal(
+            "independent review must be delegated to a Participant other than the Participant \
+             whose run authored the reviewed work"
+                .into(),
+        ));
+    }
+    let author = review.avoid_runtime;
     let child_conversation = match &picked {
         Some(picked) => match rec.expectation(Some(picked))? {
             Some(exp) => where_quietly(rec, &w, grant, exp.conversation.as_deref(), &parent)?,
@@ -1578,7 +1695,9 @@ pub(crate) fn delegate(
         None => {
             let asked = match args.get("conversation") {
                 Some(Py::Str(asked)) => Some(asked.clone()),
-                Some(v) if v.truthy() => return fwd("a Conversation named by something that isn't an id"),
+                Some(v) if v.truthy() => {
+                    return fwd("a Conversation named by something that isn't an id");
+                }
                 _ => None,
             };
             where_quietly(rec, &w, grant, asked.as_deref(), &parent)?
@@ -1599,17 +1718,18 @@ pub(crate) fn delegate(
         }
     }
     let now = world.now;
-    let judging = |rec: &mut Rec<'_, '_>, tier: Option<&str>| -> R<crate::mars::selection::Request> {
-        Ok(crate::mars::selection::Request {
-            requires: judged_requires.clone(),
-            model: named.model.clone(),
-            tier: tier.map(str::to_owned),
-            standing: crate::mars::model::standing(&mut rec.tx)?,
-            holds: crate::mars::quota::read(&mut rec.tx, now)?,
-            auth_holds: crate::mars::auth::read(&mut rec.tx, now)?,
-            ..crate::mars::selection::Request::default()
-        })
-    };
+    let judging =
+        |rec: &mut Rec<'_, '_>, tier: Option<&str>| -> R<crate::mars::selection::Request> {
+            Ok(crate::mars::selection::Request {
+                requires: judged_requires.clone(),
+                model: named.model.clone(),
+                tier: tier.map(str::to_owned),
+                standing: crate::mars::model::standing(&mut rec.tx)?,
+                holds: crate::mars::quota::read(&mut rec.tx, now)?,
+                auth_holds: crate::mars::auth::read(&mut rec.tx, now)?,
+                ..crate::mars::selection::Request::default()
+            })
+        };
     let mut runtime = named.runtime.clone();
     // `(source, declaration)` of a runtime this records.
     let mut source: Option<(&'static str, Option<String>)> = None;
@@ -1656,7 +1776,8 @@ pub(crate) fn delegate(
                 .and_then(Py::as_str)
                 .map(str::to_owned);
             let request = judging(rec, required_tier.as_deref())?;
-            let binds = crate::mars::selection::declines(offers, &preferred, &request, now).is_none();
+            let binds =
+                crate::mars::selection::declines(offers, &preferred, &request, now).is_none();
             // `yield_to_review(declared, yields_to(cv, persona, author))`.
             let review_persona = match persona.as_deref() {
                 Some(p) => crate::mars::admission::persona_name(rec, Some(p))
@@ -1763,14 +1884,19 @@ pub(crate) fn delegate(
     if let Some(picked) = picked.clone() {
         let quoted = repr(&picked)?;
         let Some(exp) = rec.expectation(Some(&picked))? else {
-            return Ok(plain_refusal(format!("{quoted} is not a request in this record")));
+            return Ok(plain_refusal(format!(
+                "{quoted} is not a request in this record"
+            )));
         };
         if !crate::artifacts::is_finding(rec, &exp)? {
             return Ok(plain_refusal(format!(
                 "{quoted} is not discovered work in this record"
             )));
         }
-        if crate::session_work::assigned_carrier(rec, &exp)?.0.is_some() {
+        if crate::session_work::assigned_carrier(rec, &exp)?
+            .0
+            .is_some()
+        {
             return Ok(plain_refusal(format!(
                 "{quoted} is already carried; picking it up again would take it from whoever has it"
             )));
@@ -2067,6 +2193,31 @@ pub(crate) fn delegate(
         vec![Py::str(&target)],
         detail,
     )?;
+    if !inherited_authority.is_empty() {
+        act(
+            rec,
+            world,
+            &w.actor,
+            "authority-granted",
+            Some(&conversation),
+            Some(&turn),
+            // `Conversations.grant_authority`'s columns: no run, about its origin only.
+            None,
+            Py::str(
+                "inherited from the explicit governed grant on the Work that delegated this task",
+            ),
+            Some(&child),
+            vec![Py::str(&parent)],
+            pyjson::dict([
+                (
+                    "operations",
+                    Py::List(inherited_authority.iter().map(Py::str).collect()),
+                ),
+                ("source", Py::str("delegated")),
+                ("origin", Py::str(&parent)),
+            ]),
+        )?;
+    }
     if restricted {
         let id = (world.new_id)("opr");
         crate::artifacts::restrict(rec, &child, &w.actor, &restricted_because, world.now, id)?;
@@ -2163,4 +2314,18 @@ pub(crate) fn delegate(
     // What the render check says of the Turn just written is answered after the key.
     rec.rendered_after = Some(work);
     Ok(Answer { status: 200, body })
+}
+
+#[cfg(test)]
+mod needs_ui_tests {
+    use super::needs_ui;
+
+    #[test]
+    fn a_capital_k_is_an_ordinary_letter_and_only_pythons_own_folds_forward() {
+        assert_eq!(needs_ui("OK, tidy the Keys module"), Some(false));
+        assert_eq!(needs_ui("OK: run the Playwright tests"), Some(true));
+        for folded in ['\u{17f}', '\u{131}', '\u{130}', '\u{212a}'] {
+            assert_eq!(needs_ui(&format!("a brief with {folded}")), None);
+        }
+    }
 }

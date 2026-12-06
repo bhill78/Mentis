@@ -47,9 +47,10 @@ def crew(world):
     function (if any) with its own grant, keeps the grant it ACTUALLY held, and replies with its
     next scripted text."""
     svc = world["state"].agents
-    plan = {"on_run": {}, "say": {}, "grants": {}, "results": []}
+    plan = {"on_run": {}, "say": {}, "grants": {}, "results": [], "specs": []}
 
     def perform(spec):
+        plan["specs"].append(spec)
         grant = grant_of_run(svc, spec, world["state"].path)
         exp = grant["expectation"]
         plan["grants"].setdefault(exp, []).append(grant)
@@ -107,6 +108,34 @@ def _refused(world, grant, name, **args):
     with pytest.raises(NotPermitted) as caught:
         _op(world, grant, name, **args)
     return str(caught.value)
+
+
+def test_a_bounded_continuation_gets_the_prior_reply_and_does_not_repeat(world, crew):
+    """Python's retained dispatch door agrees with native admission for B8b."""
+    cv = world["cv"]
+    cid = a_conversation(world)
+    carer = _present(world, cid, "@Carer")
+    work = _ask(world, cid, carer, "Build once, then deploy what was built.")
+    dispatched = dict(_pending(world, work)[-1])
+    crew["say"][work] = ["The build finished; deployment is still owed.",
+                         "Deployment finished without rebuilding."]
+    _run(world, work)
+    request = cv._act(work)
+    cv.record_act(
+        actor="mentis", act="work-continued",
+        conversation=request["conversation"], turn=request["turn"],
+        caused_by=work, about=["opr-bounded-contract"],
+        because="continued under its contract: 2 of at most 20",
+        detail={"contract": "opr-bounded-contract", "n": 2,
+                "runs_most": 20, "deadline_at": time.time() + 900,
+                "pause_s": 60})
+
+    D.dispatch(world["state"], **dispatched)
+    prompt = crew["specs"][-1].prompt
+    assert "# The work as it began, and where your previous run left it" in prompt
+    assert "The build finished; deployment is still owed." in prompt
+    assert "continued under its bounded contract" in prompt
+    assert "do not repeat a step whose effect is already there" in prompt
 
 
 # -- the owner's coordinate grant reaches the run, and its resumption --------------------------

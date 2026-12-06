@@ -31,6 +31,18 @@ pub struct Request {
     /// A fixed runtime.  It may still be placed on any eligible node unless `node` is fixed too.
     pub runtime: Option<String>,
     pub requires: Vec<String>,
+    /// The repository directory the work declares. Only a node that holds it is offered
+    /// ([`super::workspace::holds`]): the work is placed where the repository is, or refused
+    /// with each node's reason, never started on a node that then refuses the directory.
+    pub repository: Option<String>,
+    /// The workspaces the request's consent approves. Each one is sent to the chosen node's MARS,
+    /// which refuses a session whose consent names a directory it does not have; so only a node
+    /// that holds every one is offered (distaccept F9), by the same check as `repository`.
+    pub consent_workspaces: Vec<String>,
+    /// Where the Work this request continues last ran, when the request names neither a node nor
+    /// a repository (`admission::WorkPlace::Ran`, distaccept E-15): only that node is offered, so a
+    /// continuation runs where its earlier run's workspace is, never on a node without it.
+    pub work_node: Option<WorkNode>,
     /// Runtime that authored reviewed work.  Avoided only when another eligible runtime exists.
     pub avoid_runtime: Option<String>,
     /// A Participant's standing default. It binds only when an eligible, non-exhausted placement
@@ -66,14 +78,31 @@ pub struct Request {
     pub evidence: Option<mentis_ops::evidence::Evidence>,
 }
 
+/// The node a continuation is kept on, and why (said for every other node).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkNode {
+    pub node: String,
+    pub why: String,
+}
+
 /// `request` with the holds the owner's capacity policy lays on what is offered now. With no
 /// policy recorded it is `request` itself, so selection is exactly what it was without one.
 fn with_policy<'a>(offers: &[NodeOffer], request: &'a Request, now: f64) -> Cow<'a, Request> {
-    match request.capacity_policy.as_ref().filter(|policy| !policy.is_empty()) {
+    match request
+        .capacity_policy
+        .as_ref()
+        .filter(|policy| !policy.is_empty())
+    {
         None => Cow::Borrowed(request),
         Some(policy) => {
             let mut held = request.clone();
-            held.holds.extend(super::capacity_policy::holds(policy, offers, &request.live, now));
+            held.holds.extend(super::capacity_policy::holds_for(
+                policy,
+                offers,
+                &request.live,
+                now,
+                request.runtime.is_some(),
+            ));
             Cow::Owned(held)
         }
     }
@@ -146,12 +175,50 @@ fn epoch() -> f64 {
         .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
+/// What a node declares it offers beyond its runtimes (its hello's `capabilities`: a repository, a
+/// build toolchain, Brain data...). A runtime capability (`chooser::KNOWN_CAPABILITIES`) is never
+/// taken from a node, whatever its hello says: only the runtime itself declares one.
+pub fn node_capabilities(offer: &NodeOffer) -> Vec<String> {
+    offer
+        .facts
+        .as_ref()
+        .and_then(|facts| facts.get("capabilities"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !chooser::KNOWN_CAPABILITIES.contains(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A runtime on a node, with the node's declared capabilities among its own: a request that
+/// `requires` one (`build:rust`, `repo:mentis`) is placed only where the node declares it.
 fn place_of(offer: &NodeOffer, runtime: &str, backend: &Value) -> Place {
+    let declared = node_capabilities(offer);
+    let backend = if declared.is_empty() {
+        backend.clone()
+    } else {
+        let mut merged = backend.clone();
+        if let Some(object) = merged.as_object_mut() {
+            let list = object
+                .entry("capabilities")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(list) = list.as_array_mut() {
+                for name in declared {
+                    if !list.iter().any(|held| held.as_str() == Some(name.as_str())) {
+                        list.push(Value::String(name));
+                    }
+                }
+            }
+        }
+        merged
+    };
     Place {
         key: chooser::key_of(&offer.node, runtime),
         node: offer.node.clone(),
         runtime: runtime.to_owned(),
-        backend: backend.clone(),
+        backend,
         report: offer.capacity.get(runtime).cloned(),
         no_report: offer
             .capacity_error
@@ -240,9 +307,9 @@ fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
 
 /// Choose an execution node and a runtime on it.
 ///
-/// Catalogue availability and authentication are authoritative.  Capacity excludes automatic
-/// choices but cannot override an explicit runtime/node request; when every placement of a named
-/// runtime is exhausted it runs as named and the disclosure is recorded.
+/// Catalogue availability, authentication, capability requirements, provider limits and actual
+/// exhaustion are authoritative. An explicit runtime may override only the owner's discretionary
+/// reserve; it is never substituted and is refused when none of its placements can run now.
 pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
     select_with(offers, request, &mut chooser::Memory::default())
 }
@@ -279,7 +346,12 @@ pub fn catalogued(offers: &[NodeOffer]) -> Vec<&Value> {
 /// work now, else why not. A judgement that cannot be made (no node, or no catalogue answered) is
 /// not a refusal (`runtime_judge`): `None`. `request` carries what the work requires, the model
 /// asked for, the holds and the tier; its runtime fields are not read.
-pub fn declines(offers: &[NodeOffer], runtime: &str, request: &Request, now: f64) -> Option<String> {
+pub fn declines(
+    offers: &[NodeOffer],
+    runtime: &str,
+    request: &Request,
+    now: f64,
+) -> Option<String> {
     if offers.iter().all(|offer| offer.backends_error.is_some()) {
         return None;
     }
@@ -302,9 +374,32 @@ pub fn declines(offers: &[NodeOffer], runtime: &str, request: &Request, now: f64
     let held = with_policy(offers, request, now);
     let request = &*held;
     let offered = offered(offers, request, now).ok()?;
-    chooser::usable(&offered.places, runtime, &asking(request, None, None, &[]), now)
-        .ok()
-        .flatten()
+    chooser::usable(
+        &offered.places,
+        runtime,
+        &asking(request, None, None, &[]),
+        now,
+    )
+    .ok()
+    .flatten()
+}
+
+/// Why a place is refused for what the work requires, with what showed each requirement unmet
+/// (R1.1: a refusal says its reason, e.g. the tools a runtime runs unasked).
+fn unmet(place: &Place, requires: &[String]) -> String {
+    let why: Vec<String> = chooser::eligibility(&place.backend, &place.runtime, requires)
+        .into_iter()
+        .filter(|(name, verdict, _)| chooser::blocks(name, verdict))
+        .map(|(_, _, evidence)| evidence)
+        .collect();
+    if why.is_empty() {
+        "the runtime does not meet every required capability".into()
+    } else {
+        format!(
+            "the runtime does not meet every required capability: {}",
+            why.join("; ")
+        )
+    }
 }
 
 /// What the nodes offer this request, before anything is judged.
@@ -338,8 +433,31 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
         .as_deref()
         .map(|named| named_node(offers, named))
         .transpose()?;
+    // THE WORK STAYS WHERE IT RAN (distaccept E-15): a continuation naming no node and no
+    // repository is offered only the node its earlier run's workspace is on; that node gone, it is
+    // refused with the reason, never started where the Work's files are not.
+    let work_node = request.work_node.as_ref().filter(|_| fixed_node.is_none());
+    if let Some(kept) = work_node
+        && !offers.iter().any(|offer| offer.node == kept.node)
+    {
+        return Err(format!(
+            "{}; execution node {} is not linked to this server now, so it is not started \
+             elsewhere (name a node or a repository to place it there)",
+            kept.why, kept.node
+        ));
+    }
     for offer in offers {
         if fixed_node.as_deref().is_some_and(|node| node != offer.node) {
+            continue;
+        }
+        if let Some(kept) = work_node.filter(|kept| kept.node != offer.node) {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why: kept.why.clone(),
+                capacity: "unknown",
+            });
             continue;
         }
         if let Some(error) = &offer.backends_error {
@@ -348,6 +466,61 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
                 runtime: "(node)".into(),
                 outcome: "excluded",
                 why: format!("node catalogue unreachable: {error}"),
+                capacity: "unknown",
+            });
+            continue;
+        }
+        // ONLY A NODE OF THIS SERVER'S RELEASE: one still running older binaries would run fixed
+        // behaviour silently old (its bridge, its node side), so it is offered nothing, and a
+        // request naming it is refused with this reason.
+        if let Some(why) = super::build_differs(&offer.node, offer.facts.as_ref()) {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why,
+                capacity: "unknown",
+            });
+            continue;
+        }
+        // THE OWNER'S NODE CAP: a node already running its share takes nothing more now, so the
+        // work goes to another node that can take it (or waits as the policy's other holds do).
+        if let Some(why) = request
+            .capacity_policy
+            .as_ref()
+            .and_then(|policy| policy.judge_node(&request.live, &offer.node))
+        {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why,
+                capacity: "unknown",
+            });
+            continue;
+        }
+        // THE REPOSITORY IS WHERE THE WORK RUNS: a node without the declared directory takes
+        // none of it, so a named runtime goes to a node that has the repository.
+        // So are the workspaces its consent approves: each is sent to the node's MARS, which
+        // refuses a session naming a directory the node does not have (distaccept F9).
+        let missing = request
+            .repository
+            .as_deref()
+            .map(|repository| (repository, super::workspace::REPOSITORY))
+            .into_iter()
+            .chain(
+                request
+                    .consent_workspaces
+                    .iter()
+                    .map(|workspace| (workspace.as_str(), super::workspace::CONSENT_WORKSPACE)),
+            )
+            .find_map(|(directory, what)| super::workspace::holds(offer, directory, what).err());
+        if let Some(why) = missing {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why,
                 capacity: "unknown",
             });
             continue;
@@ -459,6 +632,9 @@ fn select_with(
     // Whether anything offered may take the work at all: the named runtime where one is named,
     // lacking nothing the work requires.
     let mut blocked = BTreeSet::new();
+    // A name no runtime can declare may still be one a node declares (`--capability`): then it
+    // blocks only the places of nodes that do not declare it.
+    let node_declared: BTreeSet<String> = offers.iter().flat_map(node_capabilities).collect();
     for (index, place) in places.iter().enumerate() {
         for (name, verdict, _) in
             chooser::eligibility(&place.backend, &place.runtime, &request.requires)
@@ -466,6 +642,7 @@ fn select_with(
             if chooser::blocks(&name, verdict) {
                 if !chooser::KNOWN_CAPABILITIES.contains(&name.as_str())
                     && !lacks(&place.backend, &name)
+                    && !node_declared.contains(&name)
                 {
                     return Err(format!(
                         "{name:?} is not a capability any runtime can declare"
@@ -492,8 +669,35 @@ fn select_with(
                     node: place.node.clone(),
                     runtime: place.runtime.clone(),
                     outcome: "excluded",
-                    why: "the runtime does not meet every required capability".into(),
+                    why: unmet(place, &request.requires),
                     capacity: view_of(place, None, &request.holds, now).state.word(),
+                });
+            }
+        }
+        return Err(refusal(&fixed_node, request, &considered));
+    }
+
+    // A name is a constraint, not permission to ask a provider for work it has already said it
+    // cannot take. The policy reserve was removed above for an explicit runtime; anything still
+    // exhausted here is an actual/provider limit, a recorded provider hold, or a
+    // non-discretionary capacity-policy cap.
+    if request.runtime.is_some()
+        && !places.iter().enumerate().any(|(index, place)| {
+            wanted(place)
+                && !blocked.contains(&index)
+                && view_of(place, request.model.as_deref(), &request.holds, now).state
+                    != State::Exhausted
+        })
+    {
+        for (index, place) in places.iter().enumerate() {
+            if wanted(place) && !blocked.contains(&index) {
+                let view = view_of(place, request.model.as_deref(), &request.holds, now);
+                considered.push(Considered {
+                    node: place.node.clone(),
+                    runtime: place.runtime.clone(),
+                    outcome: "excluded",
+                    why: view.why,
+                    capacity: view.state.word(),
                 });
             }
         }
@@ -647,13 +851,8 @@ fn select_with(
         .flatten()
         .filter_map(Py::as_str)
         .collect();
-    // Whether a named runtime had no placement with capacity, so it runs as named, disclosed.
-    let mut exhausted_named = request.runtime.is_some();
     for (index, place) in places.iter().enumerate() {
         let view = view_of(place, request.model.as_deref(), &request.holds, now);
-        if wanted(place) && view.state != State::Exhausted {
-            exhausted_named = false;
-        }
         let (outcome, why) = if index == chosen.place {
             (
                 "selected",
@@ -703,12 +902,10 @@ fn select_with(
     }
 
     // The node-then-runtime facts first, then the selector's own account.
-    let mut because = vec![if exhausted_named {
-        "every placement of the named runtime is exhausted; run as named, not substituted"
-            .to_owned()
-    } else {
-        format!("execution node {} chosen before its runtime", selected.node)
-    }];
+    let mut because = vec![format!(
+        "execution node {} chosen before its runtime",
+        selected.node
+    )];
     because.extend(native);
     if let Some(avoid) = request.avoid_runtime.as_deref()
         && runtime.is_none()
@@ -869,6 +1066,178 @@ mod tests {
         assert!(got.because[0].contains("chosen before"));
     }
 
+    /// R1.1 (owner, 2026-12-04): work whose consent asks or refuses requires
+    /// `enforce_consent`, which a runtime lacks when MARS reports tools of its own that run
+    /// with no permission request. Read from the reported capability, never the runtime's
+    /// name: automatic selection passes it over, a named one is refused with the reason, and
+    /// work that asks nothing may still go to it.
+    #[test]
+    fn work_whose_consent_asks_never_goes_to_a_runtime_that_runs_tools_unasked() {
+        let unasked = json!({"capabilities": {"permission_enforcement": {
+            "state": "supported", "kind": "pre-turn",
+            "unasked": [{"tool": "search_web", "does": "searches the web", "evidence": "live"}]}}});
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "webby", "available": true, "contract": unasked.clone()},
+                   {"id": "codex", "available": true, "contract": reports_none()}]),
+            json!({"webby": {"state": "available"}, "codex": {"state": "available"}}),
+        )];
+        let asks = vec!["enforce_consent".to_owned()];
+        // automatic: never the runtime that runs tools unasked, whatever the order
+        let got = select(
+            &offers,
+            &Request {
+                requires: asks.clone(),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "codex");
+        // named: refused, saying what it runs unasked
+        let refused = select(
+            &offers,
+            &Request {
+                runtime: Some("webby".into()),
+                requires: asks.clone(),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("search_web") && refused.contains("enforce_consent"),
+            "{refused}"
+        );
+        assert!(
+            declines(
+                &offers,
+                "webby",
+                &Request {
+                    requires: asks.clone(),
+                    ..Request::default()
+                },
+                0.0
+            )
+            .is_some_and(|why| why.contains("search_web"))
+        );
+        assert!(
+            declines(
+                &offers,
+                "codex",
+                &Request {
+                    requires: asks,
+                    ..Request::default()
+                },
+                0.0
+            )
+            .is_none()
+        );
+        // a declaration never outweighs what MARS reports it runs unasked
+        let declared = vec![offer(
+            "local",
+            1,
+            json!([{"id": "webby", "available": true, "contract": unasked,
+                    "capabilities": ["enforce_consent"]}]),
+            json!({"webby": {"state": "available"}}),
+        )];
+        assert!(
+            select(
+                &declared,
+                &Request {
+                    requires: vec!["enforce_consent".into()],
+                    ..Request::default()
+                }
+            )
+            .is_err()
+        );
+        // work that asks nothing may still be named there
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("webby".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "webby");
+    }
+
+    /// A contract reporting that the runtime runs nothing unasked (`unasked: []`).
+    fn reports_none() -> Value {
+        json!({"capabilities": {"permission_enforcement": {
+            "state": "supported", "kind": "forwarded", "unasked": []}}})
+    }
+
+    /// N3 (rev2 on R1.1, 2026-12-04): a node whose MARS predates the enforcement report says
+    /// nothing about what its runtimes run unasked. That is not known to enforce, never held:
+    /// work whose consent asks is passed over there (automatic) or refused naming why (named),
+    /// whatever the runtime declares; work that asks nothing may still go there.
+    #[test]
+    fn a_runtime_whose_mars_does_not_report_enforcement_is_not_known_to_enforce_consent() {
+        let offers = vec![
+            // an older MARS: no permission_enforcement at all, or one without `unasked`
+            offer(
+                "node-old",
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["enforce_consent"]},
+                       {"id": "codex", "available": true, "contract": {"capabilities": {
+                           "permission_enforcement": {"state": "supported", "kind": "forwarded"}}}}]),
+                json!({"claude": {"state": "available"}, "codex": {"state": "available"}}),
+            ),
+            offer(
+                "node-new",
+                2,
+                json!([{"id": "codex", "available": true, "contract": reports_none()}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let asks = || Request {
+            requires: vec!["enforce_consent".into()],
+            ..Request::default()
+        };
+        // automatic: only the node whose MARS reports it
+        let got = select(&offers, &asks()).unwrap();
+        assert_eq!(
+            (got.placement.node.as_str(), got.placement.runtime.as_str()),
+            ("node-new", "codex")
+        );
+        // named on the old node: refused, saying the report is missing
+        for runtime in ["claude", "codex"] {
+            let refused = select(
+                &offers,
+                &Request {
+                    node: Some("node-old".into()),
+                    runtime: Some(runtime.into()),
+                    ..asks()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                refused.contains("does not report")
+                    && refused.contains("permission_enforcement.unasked")
+                    && refused.contains("not known to enforce"),
+                "{runtime}: {refused}"
+            );
+        }
+        let old_only = vec![offers[0].clone()];
+        assert!(
+            declines(&old_only, "claude", &asks(), 0.0)
+                .is_some_and(|why| why.contains("does not report"))
+        );
+        assert!(declines(&offers, "codex", &asks(), 0.0).is_none());
+        // work that asks nothing may still go to the old node
+        let got = select(
+            &offers,
+            &Request {
+                node: Some("node-old".into()),
+                runtime: Some("claude".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-old");
+    }
+
     #[test]
     fn capacity_and_capabilities_are_scoped_to_each_node() {
         let offers = vec![
@@ -977,7 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_exhaustion_refuses_but_a_named_runtime_is_not_substituted() {
+    fn actual_exhaustion_refuses_an_automatic_or_explicit_runtime() {
         let offers = vec![offer(
             "node-a",
             1,
@@ -989,16 +1358,15 @@ mod tests {
                 .unwrap_err()
                 .contains("exhausted")
         );
-        let got = select(
+        let error = select(
             &offers,
             &Request {
                 runtime: Some("codex".into()),
                 ..Request::default()
             },
         )
-        .unwrap();
-        assert_eq!(got.placement.runtime, "codex");
-        assert!(got.because[0].contains("run as named"));
+        .unwrap_err();
+        assert!(error.contains("exhausted"), "{error}");
     }
 
     #[test]
@@ -1027,6 +1395,35 @@ mod tests {
         assert_eq!(got.placement.runtime, "codex");
         assert!(!got.preferred_used);
         assert!(got.because.iter().any(|why| why.contains("fell through")));
+    }
+
+    #[test]
+    fn an_automatic_continuation_reassigns_when_its_previous_runtime_is_exhausted() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([
+                {"id": "claude", "available": true},
+                {"id": "codex", "available": true}
+            ]),
+            json!({
+                "claude": {"state": "available"},
+                "codex": {"windows": [{"label": "five_hour", "usedFraction": 1.0}]}
+            }),
+        )];
+        let got = select(
+            &offers,
+            &Request {
+                prefer: Some(Placement {
+                    node: "node-a".into(),
+                    runtime: "codex".into(),
+                    generation: 1,
+                }),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "claude");
     }
 
     #[test]
@@ -1105,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_quota_hold_never_substitutes_an_explicit_runtime() {
+    fn a_recorded_provider_quota_hold_refuses_an_explicit_runtime() {
         let offers = vec![offer(
             "node-a",
             1,
@@ -1126,7 +1523,7 @@ mod tests {
             basis: "opr-rate-limit".into(),
             why: "held".into(),
         };
-        let got = select(
+        let error = select(
             &offers,
             &Request {
                 runtime: Some("claude".into()),
@@ -1134,8 +1531,65 @@ mod tests {
                 ..Request::default()
             },
         )
+        .unwrap_err();
+        assert!(error.contains("held"), "{error}");
+    }
+
+    #[test]
+    fn explicit_runtime_overrides_only_the_discretionary_reserve() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([{"id": "codex", "available": true}]),
+            json!({"codex": {"windows": [{"label": "weekly", "usedFraction": 0.95,
+                "windowSeconds": 604800, "resetsAt": epoch() + 3600.0}]}}),
+        )];
+        let reserve =
+            super::super::capacity_policy::Policy::parse(&json!({"reserve": {"codex": 0.1}}))
+                .unwrap();
+        assert!(
+            select(
+                &offers,
+                &Request {
+                    capacity_policy: Some(reserve.clone()),
+                    ..Request::default()
+                },
+            )
+            .is_err(),
+            "automatic selection keeps the discretionary reserve"
+        );
+        let named = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                capacity_policy: Some(reserve),
+                ..Request::default()
+            },
+        )
         .unwrap();
-        assert_eq!(got.placement.runtime, "claude");
+        assert_eq!(named.placement.runtime, "codex");
+
+        let capped =
+            super::super::capacity_policy::Policy::parse(&json!({"concurrency": {"total": 1}}))
+                .unwrap();
+        let error = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                capacity_policy: Some(capped),
+                live: vec![super::super::capacity_policy::Live {
+                    runtime: "claude".into(),
+                    node: "local".into(),
+                    names: Vec::new(),
+                }],
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("at most 1 runs at once across all Work"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1329,8 +1783,498 @@ mod tests {
     }
 
     fn labelled(mut offer: NodeOffer, label: &str) -> NodeOffer {
-        offer.facts = Some(json!({"label": label, "flavour": "posix"}));
+        offer.facts = Some(
+            json!({"label": label, "flavour": "posix", "commit": super::super::build_commit()}),
+        );
         offer
+    }
+
+    /// Owner direction 2026-12-03 16:10 (process placement): a node at the owner's node cap takes
+    /// nothing more now, and the work goes to another node; with every node at its cap nothing is
+    /// placed.
+    #[test]
+    fn a_node_at_its_cap_takes_nothing_more_and_work_goes_elsewhere() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+        ];
+        let policy = super::super::capacity_policy::Policy::parse(
+            &json!({"concurrency": {"nodes": {"local": 1}}}),
+        )
+        .unwrap();
+        let running = super::super::capacity_policy::Live {
+            runtime: "claude".into(),
+            node: "local".into(),
+            names: Vec::new(),
+        };
+        let asked = Request {
+            capacity_policy: Some(policy.clone()),
+            live: vec![running.clone()],
+            ..Request::default()
+        };
+        let got = select(&offers, &asked).unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert!(got.considered.iter().any(|c| {
+            c.node == "local"
+                && c.outcome == "excluded"
+                && c.why
+                    .contains("at most 1 runs at once on execution node local")
+        }));
+        // Under the cap, local is offered as before.
+        let free = Request {
+            capacity_policy: Some(policy),
+            ..Request::default()
+        };
+        assert!(select(&offers, &free).is_ok());
+        assert!(
+            select(&offers[..1], &asked).is_err(),
+            "local alone, at its cap: nothing placed"
+        );
+    }
+
+    /// accept6 D8: a linked node still on an older release (its hello names another commit, or is
+    /// from before hellos carried one) is offered no work, and a request naming it is refused with
+    /// the reason; a node of this server's release is placed as before.
+    #[test]
+    fn a_node_of_another_release_is_offered_nothing_and_says_why() {
+        let ours = super::super::build_commit().expect("the test build knows its commit");
+        let hello = |commit: Option<&str>| {
+            let mut facts = json!({"label": "legion", "flavour": "windows", "build": "0.1.0"});
+            if let Some(commit) = commit {
+                facts["commit"] = json!(commit);
+            }
+            facts
+        };
+        let node = |facts: Value| {
+            let mut node = offer(
+                "node-legion",
+                2,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            );
+            node.facts = Some(facts);
+            node
+        };
+        let local = offer(
+            "local",
+            1,
+            json!([{"id": "claude", "available": true}]),
+            json!({"claude": {"state": "available"}}),
+        );
+        let other = "0".repeat(40);
+        for (facts, words) in [
+            (
+                hello(Some(&other)),
+                "runs build 000000000000 but this server is build",
+            ),
+            (
+                hello(None),
+                "runs an older build that does not report its commit",
+            ),
+        ] {
+            let offers = vec![local.clone(), node(facts)];
+            // Not chosen automatically: the local runtime takes it, the account saying why not there.
+            let got = select(&offers, &Request::default()).unwrap();
+            assert_eq!(got.placement.node, "local");
+            assert!(got.considered.iter().any(|c| c.node == "node-legion"
+                && c.outcome == "excluded"
+                && c.why.contains(words)
+                && c.why.contains("update the node's binaries")));
+            // With nothing else to take it, the work is refused with the reason, not run there.
+            let why = select(&offers[1..], &Request::default()).unwrap_err();
+            assert!(
+                why.contains(words) && why.contains("update the node's binaries"),
+                "{why}"
+            );
+            // Named (by id or label): refused with the reason, never run there.
+            for named in ["node-legion", "legion"] {
+                let why = select(
+                    &offers,
+                    &Request {
+                        node: Some(named.into()),
+                        ..Request::default()
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    why.contains(words) && why.contains("update the node's binaries"),
+                    "{why}"
+                );
+            }
+            // Asked directly for the node's runtime, as `Mars::place` does: refused too.
+            assert!(offers[1].place("claude").unwrap_err().contains(words));
+            // And `execution_usable` says it cannot take the work there.
+            assert!(declines(&offers[1..], "claude", &Request::default(), epoch()).is_some());
+        }
+        // The same release (case aside) is placed there as before.
+        let same = vec![local.clone(), node(hello(Some(&ours.to_ascii_uppercase())))];
+        let named = Request {
+            node: Some("legion".into()),
+            ..Request::default()
+        };
+        assert_eq!(select(&same, &named).unwrap().placement.node, "node-legion");
+        assert_eq!(same[1].place("claude").unwrap().node, "node-legion");
+    }
+
+    /// A requirement a node declares (`--capability build:rust`) places the work only there.
+    #[test]
+    fn a_requirement_a_node_declares_is_placed_only_on_that_node() {
+        let mut devbox = offer(
+            "node-devbox",
+            2,
+            json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+            json!({"claude": {"state": "available"}}),
+        );
+        devbox.facts = Some(
+            json!({"flavour": "posix", "capabilities": ["build:rust", "repo:mentis"],
+            "commit": super::super::build_commit()}),
+        );
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            devbox,
+        ];
+        assert_eq!(
+            node_capabilities(&offers[1]),
+            vec!["build:rust".to_owned(), "repo:mentis".to_owned()]
+        );
+        for _ in 0..3 {
+            let got = select(
+                &offers,
+                &Request {
+                    requires: vec!["build:rust".into()],
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(got.placement.node, "node-devbox", "{:?}", got.because);
+        }
+        assert!(
+            select(
+                &offers[..1],
+                &Request {
+                    requires: vec!["build:rust".into()],
+                    ..Request::default()
+                },
+            )
+            .is_err(),
+            "no node declares it: nothing placed"
+        );
+        assert_eq!(
+            super::super::node::capabilities(vec!["build:rust".into(), "build:rust".into()])
+                .unwrap(),
+            vec!["build:rust".to_owned()]
+        );
+        assert!(super::super::node::capabilities(vec!["has space".into()]).is_err());
+        for name in chooser::KNOWN_CAPABILITIES {
+            assert!(
+                super::super::node::capabilities(vec![name.into()]).is_err(),
+                "{name}: a node declared a runtime capability"
+            );
+        }
+    }
+
+    /// accept6 D5: a delegation that declares its repository and names a runtime was placed on a
+    /// linked node that does not hold that directory (and continued there), so the start was
+    /// refused although this machine's runtime could run it. Only a node holding the repository is
+    /// offered; a named node without it is refused with that reason, before anything starts.
+    #[test]
+    fn a_declared_repository_places_the_work_only_where_the_repository_is() {
+        let here = std::env::temp_dir();
+        let repository = here.to_string_lossy().into_owned();
+        let mut legion = offer(
+            "node-legion",
+            2,
+            json!([{"id": "codex", "available": true, "capabilities": ["write_unattended"]}]),
+            json!({"codex": {"state": "available"}}),
+        );
+        legion.facts = Some(json!({
+            "flavour": "windows",
+            "workspaces": [r"Q:\MentisTest\node-test\workspace"],
+            "commit": super::super::build_commit(),
+        }));
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "codex", "available": true, "capabilities": ["write_unattended"]}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+            legion.clone(),
+        ];
+        // The continued placement (the retry's) and the plain selection both go where it is.
+        for prefer in [
+            None,
+            Some(Placement {
+                node: "node-legion".into(),
+                generation: 2,
+                runtime: "codex".into(),
+            }),
+        ] {
+            for _ in 0..3 {
+                let got = select(
+                    &offers,
+                    &Request {
+                        runtime: Some("codex".into()),
+                        repository: Some(repository.clone()),
+                        prefer: prefer.clone(),
+                        ..Request::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(got.placement.node, "local", "{:?}", got.because);
+            }
+        }
+        // A repository within the node's declared workspace goes to the node that holds it.
+        let on_node = r"Q:\MentisTest\node-test\workspace\repo".to_owned();
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                repository: Some(on_node.clone()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion", "{:?}", got.because);
+        // A named node without the repository is refused with the reason, not started.
+        let refused = select(
+            &offers,
+            &Request {
+                node: Some("node-legion".into()),
+                runtime: Some("codex".into()),
+                repository: Some(repository.clone()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        // The node's own reason names the directory: outside its declared workspaces (or, where
+        // this machine's temporary directory is not a Windows path, not one of its paths at all).
+        assert!(
+            refused.contains("node node-legion: ") && refused.contains(&format!("{repository:?}")),
+            "{refused}"
+        );
+        // No node holds it: refused, each node's reason said.
+        let refused = select(
+            &[legion],
+            &Request {
+                runtime: Some("codex".into()),
+                repository: Some(repository.clone()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(refused.contains(&format!("{repository:?}")), "{refused}");
+        // Without a declared repository, placement is unchanged (the node's own workspace).
+        let got = select(
+            &offers[1..],
+            &Request {
+                runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion");
+    }
+
+    /// distaccept F9: a request whose task consent approves a workspace on this machine was placed
+    /// on a linked node (preferred by continuity or capacity) that does not have that directory;
+    /// the node's MARS refused the session ("a consent workspace must be an existing absolute
+    /// directory"), so every such run failed before start while a node was linked. Only a node
+    /// holding every consent workspace is offered; a named node without one is refused with that
+    /// reason, before anything starts.
+    #[test]
+    fn a_continuation_is_kept_on_the_node_its_work_ran_on() {
+        let both = |node: &str| {
+            offer(
+                node,
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["write_unattended"]}]),
+                json!({"claude": {"state": "available"}}),
+            )
+        };
+        let offers = vec![both("local"), both("node-legion")];
+        let kept = |node: &str| WorkNode {
+            node: node.into(),
+            why: format!("the Work this continues last ran on execution node {node}"),
+        };
+        // Preferred elsewhere or not: only the Work's node is offered, the other says why.
+        for prefer in [
+            None,
+            Some(Placement {
+                node: "local".into(),
+                generation: 1,
+                runtime: "claude".into(),
+            }),
+        ] {
+            let got = select(
+                &offers,
+                &Request {
+                    work_node: Some(kept("node-legion")),
+                    prefer,
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(got.placement.node, "node-legion", "{:?}", got.because);
+            assert!(got.considered.iter().any(|c| c.node == "local"
+                && c.outcome == "excluded"
+                && c.why == "the Work this continues last ran on execution node node-legion"));
+        }
+        // Its node gone: refused with the reason, never started on another node.
+        let refused = select(
+            &offers,
+            &Request {
+                work_node: Some(kept("node-gone")),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            "the Work this continues last ran on execution node node-gone; execution node \
+             node-gone is not linked to this server now, so it is not started elsewhere (name a \
+             node or a repository to place it there)"
+        );
+        // A node the request names itself is that node, whatever the Work's.
+        let named = select(
+            &offers,
+            &Request {
+                node: Some("local".into()),
+                work_node: Some(kept("node-gone")),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(named.placement.node, "local");
+    }
+
+    #[test]
+    fn consent_workspaces_place_the_work_only_where_they_are() {
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut legion = offer(
+            "node-legion",
+            2,
+            json!([{"id": "claude", "available": true, "capabilities": ["write_unattended"]}]),
+            json!({"claude": {"state": "available"}}),
+        );
+        legion.facts = Some(json!({
+            "flavour": "windows",
+            "workspaces": [r"Q:\MentisTest\node-test\workspace"],
+            "commit": super::super::build_commit(),
+        }));
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["write_unattended"]}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            legion.clone(),
+        ];
+        for prefer in [
+            None,
+            Some(Placement {
+                node: "node-legion".into(),
+                generation: 2,
+                runtime: "claude".into(),
+            }),
+        ] {
+            for runtime in [None, Some("claude".to_owned())] {
+                let got = select(
+                    &offers,
+                    &Request {
+                        runtime: runtime.clone(),
+                        consent_workspaces: vec![here.clone()],
+                        prefer: prefer.clone(),
+                        ..Request::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(got.placement.node, "local", "{:?}", got.because);
+            }
+        }
+        // A consent workspace within the node's declared workspace goes to that node.
+        let on_node = r"Q:\MentisTest\node-test\workspace\repo".to_owned();
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("claude".into()),
+                consent_workspaces: vec![on_node],
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion", "{:?}", got.because);
+        // A named node without it is refused with the node's reason naming the directory.
+        let refused = select(
+            &offers,
+            &Request {
+                node: Some("node-legion".into()),
+                runtime: Some("claude".into()),
+                consent_workspaces: vec![here.clone()],
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("node node-legion: ") && refused.contains(&format!("{here:?}")),
+            "{refused}"
+        );
+        // No consent workspace: placement unchanged (the node may be chosen).
+        let got = select(
+            &offers[1..],
+            &Request {
+                runtime: Some("claude".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion");
+    }
+
+    /// rev2's probe (F1 on 5c4b6082): a node's declaration never stands in for what a RUNTIME
+    /// declares, even when its hello carries one (a node of another build).
+    #[test]
+    fn a_node_cannot_declare_a_runtime_capability() {
+        for name in ["isolate_from_machine_config", "write_unattended"] {
+            let mut node = offer(
+                "node-x",
+                2,
+                json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+                json!({"claude": {"state": "available"}}),
+            );
+            node.facts = Some(
+                json!({"capabilities": [name, "build:rust"], "commit": super::super::build_commit()}),
+            );
+            assert_eq!(node_capabilities(&node), vec!["build:rust".to_owned()]);
+            let got = select(
+                &[node],
+                &Request {
+                    requires: vec![name.into()],
+                    ..Request::default()
+                },
+            );
+            assert!(
+                got.is_err(),
+                "{name}: a runtime that does not declare it was placed because its node said so: {:?}",
+                got.map(|g| g.placement.node)
+            );
+        }
     }
 
     #[test]

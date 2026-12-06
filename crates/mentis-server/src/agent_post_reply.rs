@@ -45,6 +45,10 @@ const ORGANISING: [&str; 7] = [
     "coordinate",
 ];
 
+/// Operations that only a Work-specific explicit grant may carry. They are also the only
+/// authority a delegation passes on (`delegate`): organising authority and `coordinate` never are.
+pub(crate) const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
+
 /// What the author's spec says about what the work may do.
 #[derive(Clone, Copy)]
 pub(crate) struct Said<'a> {
@@ -54,13 +58,16 @@ pub(crate) struct Said<'a> {
     pub(crate) permissions: bool,
 }
 
-/// A refusal of an `authority` list, naming what may be organised.
-fn authority_refusal(words: String) -> Py {
+/// A refusal of an `authority` list, naming what may be organised: `list(AUTHORITY)` where the
+/// list names a capability, `list(AUTHORITY_ALLOWED)` (the governed operations too) where it names
+/// an operation that is not one (`posting.owe`).
+fn authority_refusal(words: String, allowed: bool) -> Py {
+    let governed: &[&str] = if allowed { &GOVERNED } else { &[] };
     dict([
         ("error", Py::str(words)),
         (
             "organising",
-            Py::List(ORGANISING.iter().map(|op| Py::str(*op)).collect()),
+            Py::List(ORGANISING.iter().chain(governed.iter()).map(|op| Py::str(*op)).collect()),
         ),
     ])
 }
@@ -77,10 +84,10 @@ pub(crate) const AUTHORITY_SORTED: [&str; 7] = [
 ];
 
 /// The open request a reply may continue (`continuation_candidates`).
-struct Candidate {
-    expectation: String,
+pub(crate) struct Candidate {
+    pub(crate) expectation: String,
     turn: Option<String>,
-    number: Option<i64>,
+    pub(crate) number: Option<i64>,
     operations: Vec<String>,
     via: Option<String>,
 }
@@ -128,7 +135,7 @@ fn strings(items: &[String]) -> Py {
 }
 
 /// `cv.turn_number(turn)`: its place in its own Conversation.
-fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
+pub(crate) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
     let Some(home) = conversation_of(rec, turn)? else {
         return Ok(None);
     };
@@ -195,8 +202,8 @@ fn consider(
     Ok(())
 }
 
-/// `Conversations.continuation_candidates`.
-fn candidates(
+/// `Conversations.continuation_candidates`. `asked`: (requester, carrier, ordinary).
+pub(crate) fn candidates(
     rec: &mut Rec<'_, '_>,
     replying_to: &str,
     asked: (&str, &str, bool),
@@ -270,17 +277,17 @@ pub(crate) fn plan(
                  runtime, model, effort and participant. To let this work organise work beyond \
                  what it carries -- pick up discovered work -- name 'coordinate'",
                 listed(&capability)?
-            ))));
+            ), false)));
         }
         let unknown: Vec<&String> = named
             .iter()
-            .filter(|op| !ORGANISING.contains(&op.as_str()))
+            .filter(|op| !ORGANISING.contains(&op.as_str()) && !GOVERNED.contains(&op.as_str()))
             .collect();
         if !unknown.is_empty() {
             return Ok(Err(authority_refusal(format!(
                 "authority names operations that are not organising operations: {}",
                 listed(&unknown)?
-            ))));
+            ), true)));
         }
     }
     if found.len() > 1 && explicit.is_none() {

@@ -16,7 +16,9 @@
 //!
 //! Weights: a run of `runtime/model` counts `weight` (default 1.0) against that runtime's
 //! concurrency cap, and needs `reserve * weight` of the runtime's shared window still unused.
-//! Counts: `total` caps live runs across all Work; `models` caps live runs of one `runtime/model`.
+//! Counts: `total` caps live runs across all Work; `models` caps live runs of one `runtime/model`;
+//! `nodes` caps live runs on one execution node (`local` is the server's own machine), so the
+//! owner can keep the server's machine for light work and let other nodes take the rest.
 //!
 //! Pure: nothing here reads the record or asks MARS, starts anything or owns a timer. A reading
 //! that established nothing about a window is not zero: no reserve is judged on it.
@@ -70,6 +72,8 @@ pub struct Policy {
     /// Weights the owner did NOT state, measured from recorded runs (evidsel (C); [`measure`]):
     /// never written, never shown as the owner's, consulted only where `weights` says nothing.
     pub measured: Measured,
+    /// Execution node (`local`, or a `node-...` id) -> the most live runs on it.
+    pub nodes: BTreeMap<String, u64>,
 }
 
 /// What recorded runs say a run of a `runtime/model` draws against its runtime's typical run, with
@@ -160,6 +164,8 @@ pub fn measure(draws: &[mentis_ops::evidence::Draw]) -> Measured {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Live {
     pub runtime: String,
+    /// The execution node it runs on (`local` for the server's own).
+    pub node: String,
     /// The names of the model it runs (id first, then aliases), where known: the selected model,
     /// else the runtime's default. Empty counts weight 1.0.
     pub names: Vec<String>,
@@ -254,9 +260,9 @@ impl Policy {
             None | Some(Value::Null) => {}
             Some(Value::Object(caps)) => {
                 for field in caps.keys() {
-                    if !matches!(field.as_str(), "total" | "runtimes" | "models") {
+                    if !matches!(field.as_str(), "total" | "runtimes" | "models" | "nodes") {
                         return Err(format!(
-                            "`concurrency` says `total`, `runtimes` and `models`; {field:?} is none of them"
+                            "`concurrency` says `total`, `runtimes`, `models` and `nodes`; {field:?} is none of them"
                         ));
                     }
                 }
@@ -277,6 +283,18 @@ impl Policy {
                             ));
                         }
                         policy.runtimes.insert(runtime.trim().to_owned(), c);
+                    }
+                }
+                if let Some(nodes) = object(caps, "nodes")? {
+                    for (node, cap) in nodes {
+                        if !name_ok(node) || node.contains('/') {
+                            return Err(format!(
+                                "`concurrency.nodes` names execution nodes, and {node:?} is not one"
+                            ));
+                        }
+                        policy
+                            .nodes
+                            .insert(node.trim().to_owned(), count(cap, &format!("the cap of node {node}"))?);
                     }
                 }
                 if let Some(models) = object(caps, "models")? {
@@ -305,6 +323,9 @@ impl Policy {
         if !self.models.is_empty() {
             concurrency.insert("models".into(), json!(self.models));
         }
+        if !self.nodes.is_empty() {
+            concurrency.insert("nodes".into(), json!(self.nodes));
+        }
         json!({
             "weights": self.weights,
             "reserve": self.reserve,
@@ -318,6 +339,20 @@ impl Policy {
             && self.total.is_none()
             && self.runtimes.is_empty()
             && self.models.is_empty()
+            && self.nodes.is_empty()
+    }
+
+    /// Whether one more run on execution node `node` is admitted now, said as the reason it is
+    /// not, or `None`.
+    pub fn judge_node(&self, live: &[Live], node: &str) -> Option<String> {
+        let cap = *self.nodes.get(node)?;
+        let running = live.iter().filter(|run| run.node == node).count() as u64;
+        (running >= cap).then(|| {
+            format!(
+                "the owner's capacity policy allows at most {cap} runs at once on execution node \
+                 {node}, and {running} are running there"
+            )
+        })
     }
 
     /// The weight of a run of `model` (any of its names) on `runtime`: what the owner states, else
@@ -362,7 +397,7 @@ impl Policy {
     /// or `None` when the policy admits it. `names` are the model's id and aliases (empty when the
     /// model is unknown); `left` is the runtime's shared window still unused, where established.
     pub fn judge(&self, live: &[Live], runtime: &str, names: &[&str], left: Option<f64>) -> Option<String> {
-        judge(self, live, runtime, names, None, left)
+        judge(self, live, runtime, names, None, left, false)
     }
 }
 
@@ -389,6 +424,7 @@ fn judge(
     names: &[&str],
     weight: Option<f64>,
     left: Option<f64>,
+    ignore_reserve: bool,
 ) -> Option<String> {
     let (w, basis) = match weight {
         Some(w) => (w, None),
@@ -439,7 +475,8 @@ fn judge(
             ));
         }
     }
-    if let (Some(reserve), Some(left)) = (policy.reserve.get(runtime), left)
+    if !ignore_reserve
+        && let (Some(reserve), Some(left)) = (policy.reserve.get(runtime), left)
         && *reserve > 0.0
         && left < reserve * w
     {
@@ -568,6 +605,19 @@ fn left_of(offers: &[NodeOffer], runtime: &str, now: f64) -> Option<f64> {
 /// The holds the policy lays on what the nodes offer now: a runtime-wide hold when even its
 /// cheapest model is not admitted, else one per model that is not.
 pub fn holds(policy: &Policy, offers: &[NodeOffer], live: &[Live], now: f64) -> Vec<Hold> {
+    holds_for(policy, offers, live, now, false)
+}
+
+/// Capacity-policy holds for one selection. An explicitly named runtime may spend the owner's
+/// discretionary reserve, but it still meets every concurrency cap. Provider quota and actual
+/// exhaustion are separate inputs and are never changed here.
+pub fn holds_for(
+    policy: &Policy,
+    offers: &[NodeOffer],
+    live: &[Live],
+    now: f64,
+    ignore_reserve: bool,
+) -> Vec<Hold> {
     if policy.is_empty() {
         return Vec::new();
     }
@@ -607,13 +657,13 @@ pub fn holds(policy: &Policy, offers: &[NodeOffer], live: &[Live], now: f64) -> 
             })
             .collect();
         let cheapest = weights.iter().copied().fold(1.0_f64, f64::min);
-        if let Some(why) = judge(policy, live, &runtime, &[], Some(cheapest), left) {
+        if let Some(why) = judge(policy, live, &runtime, &[], Some(cheapest), left, ignore_reserve) {
             out.push(hold(&runtime, None, why));
             continue;
         }
         for names in &models {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            if let Some(why) = judge(policy, live, &runtime, &names, None, left) {
+            if let Some(why) = judge(policy, live, &runtime, &names, None, left, ignore_reserve) {
                 for name in &names {
                     out.push(hold(&runtime, Some(name), why.clone()));
                 }
@@ -754,8 +804,25 @@ mod tests {
     fn live(runtime: &str, model: &str) -> Live {
         Live {
             runtime: runtime.into(),
+            node: super::super::LOCAL.into(),
             names: names_on(&claude(), model),
         }
+    }
+
+    #[test]
+    fn a_node_cap_keeps_a_machine_to_its_share() {
+        let p = policy(json!({"concurrency": {"nodes": {"local": 1}}}));
+        assert!(!p.is_empty());
+        assert_eq!(Policy::parse(&p.to_json()).unwrap().nodes, p.nodes);
+        assert_eq!(p.judge_node(&[], "local"), None);
+        let one = vec![live("claude", "sonnet")];
+        let why = p.judge_node(&one, "local").expect("local is at its cap");
+        assert!(why.contains("at most 1 runs at once on execution node local"), "{why}");
+        // Another node is not capped, and the runtime-wide judgement is unchanged.
+        assert_eq!(p.judge_node(&one, "node-devbox"), None);
+        assert_eq!(p.judge(&one, "claude", &["sonnet"], None), None);
+        assert!(Policy::parse(&json!({"concurrency": {"nodes": {"local": 0}}})).is_err());
+        assert!(Policy::parse(&json!({"concurrency": {"nodes": {"a/b": 1}}})).is_err());
     }
 
     fn policy(value: Value) -> Policy {

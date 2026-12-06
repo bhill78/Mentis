@@ -321,6 +321,58 @@ def _kept(old: dict) -> tuple[dict, list]:
 SETTLED_NS = 2_000_000_000
 
 
+class _CredentialWriteLock:
+    """Cross-process sidecar lock shared with native credential and Links writers."""
+    def __init__(self, credential: pathlib.Path, local: threading.RLock):
+        self.path = credential.with_name(credential.name + ".lock")
+        self.local, self.owner, self.depth, self.file = local, None, 0, None
+
+    def __enter__(self):
+        self.local.acquire()
+        ident = threading.get_ident()
+        if self.owner == ident:
+            self.depth += 1
+            return self
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+            self.file = os.fdopen(fd, "r+b", buffering=0)
+            if os.fstat(fd).st_size == 0:
+                self.file.write(b"\0"); self.file.flush(); os.fsync(fd)
+            self.file.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            self.owner, self.depth = ident, 1
+            return self
+        except BaseException:
+            if self.file is not None: self.file.close()
+            self.file = None
+            self.local.release()
+            raise
+
+    def __exit__(self, typ, value, traceback):
+        try:
+            self.depth -= 1
+            if self.depth == 0:
+                fd = self.file.fileno(); self.file.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                self.file.close(); self.file = None; self.owner = None
+        finally:
+            self.local.release()
+
+    def held_here(self):
+        return self.owner == threading.get_ident() and self.depth > 0
+
+
 class Credential:
     """One credential file. Reads follow the file (by mtime and size), so a passphrase set at the
     console takes effect without a restart; writes replace it whole."""
@@ -328,6 +380,7 @@ class Credential:
     def __init__(self, path: pathlib.Path):
         self.path = pathlib.Path(path)
         self._lock = threading.RLock()
+        self._write_lock = _CredentialWriteLock(self.path, self._lock)
         self._seen: tuple | None = None
         self._data: dict | None = None
         self._read_at: int | None = None
@@ -362,7 +415,7 @@ class Credential:
 
     def set_scheduled(self, allowed: bool, why: str = "") -> None:
         """Record the owner's word on scheduled activity (the console's `scheduled` action)."""
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 raise NotConfigured("this installation has no owner credential yet: set a "
@@ -417,6 +470,8 @@ class Credential:
             return self._data
 
     def _write(self, data: dict) -> None:
+        if not self._write_lock.held_here():
+            raise RuntimeError("credential writes require the shared writer lock")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + f".{os.getpid()}.tmp")
         # READABLE BY THIS USER ALONE where the OS has modes (server readiness): it holds the
@@ -459,7 +514,7 @@ class Credential:
         session end; `set` (a passphrase) switches back to authenticated mode."""
         if not (accepted or "").strip():
             raise ValueError("say what the owner accepts")
-        with self._lock:
+        with self._write_lock:
             old = self.data() or {}
             kept, others = _kept(old)
             self._write({
@@ -496,7 +551,7 @@ class Credential:
             raise ValueError(f"a passphrase is at least {MIN_PASSPHRASE} characters")
         salt = secrets.token_bytes(16)
         key = _scrypt(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_LEN)
-        with self._lock:
+        with self._write_lock:
             old = self.data() or {}
             kept, others = _kept(old)
             self._write({
@@ -551,7 +606,7 @@ class Credential:
             except SecondFactorRequired:
                 raise AuthenticationFailed("that passphrase and code are not the owner's") \
                     from None
-        with self._lock:
+        with self._write_lock:
             self._fails.clear()
             if changes:
                 self._spend_second_factor(changes)
@@ -600,7 +655,7 @@ class Credential:
         console command and test rigs that hold the file."""
         if kind not in _principals.DEVICE_KINDS:
             raise ValueError(f"{kind!r} is not a device session's kind")
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 raise NotConfigured(f"no owner passphrase is set: run {set_command()}")
@@ -652,7 +707,7 @@ class Credential:
             last = 0.0
         if now - last < LAST_USED_EVERY_S:
             return
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 return
@@ -703,7 +758,7 @@ class Credential:
             # A whole hex id or nothing: `compare_digest` refuses non-ASCII text with a TypeError,
             # which was a 500 for the owner instead of "no such session".
             return False
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 return False
@@ -742,7 +797,7 @@ class Credential:
         """End the device session `token` is (a logout)."""
         if not isinstance(token, str) or not token:
             return False
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 return False
@@ -761,7 +816,7 @@ class Credential:
         """End every device session (but the one `keep_token` is, when given). Execution nodes'
         tokens are not the owner's logins and are ended one by one (`revoke_id`)."""
         keep = _digest(keep_token) if keep_token else None
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 return 0
@@ -798,7 +853,7 @@ class Credential:
     def mfa_confirm(self, code, *, holder: str = "console") -> list[str]:
         """Confirm enrolment with a code from the app: MFA is on from now, and the recovery
         codes (shown once, kept as digests) are returned. PermissionError for a wrong code."""
-        with self._lock:
+        with self._write_lock:
             held = self._enrolling.get(str(holder))
             now = _now()
             if held is None or held[1] <= now:
@@ -824,7 +879,7 @@ class Credential:
         if not self.mfa_state()["enabled"]:
             return
         self.prove(passphrase, code)
-        with self._lock:
+        with self._write_lock:
             d = json.loads(json.dumps(self.data()))
             d.pop("mfa", None)
             self._write(d)
@@ -834,7 +889,7 @@ class Credential:
         if not self.mfa_state()["enabled"]:
             raise NotConfigured("two-step sign-in is not on for this installation")
         self.prove(passphrase, code)
-        with self._lock:
+        with self._write_lock:
             d = json.loads(json.dumps(self.data()))
             codes = _totp.new_recovery_codes()
             d["mfa"]["recovery"] = [_totp.recovery_digest(c) for c in codes]
@@ -868,7 +923,7 @@ class Credential:
         NotConfigured (already set up, or trusted-local), Throttled, PermissionError, ValueError."""
         if self.configured():
             raise NotConfigured("this installation already has its owner credential")
-        with self._lock:
+        with self._write_lock:
             now = _now()
             self._fails = [t for t in self._fails if now - t < FAIL_WINDOW_S]
             if len(self._fails) >= FAILS_ALLOWED:
@@ -896,7 +951,7 @@ class Credential:
     def pair_node(self, label: str = "") -> tuple[str, str, float]:
         """A one-time pairing code for a new execution node: (node id, secret, expires)."""
         from mentis.auth import nodes as _nodes
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 raise NotConfigured(f"no owner credential is set: run {set_command()}")
@@ -917,13 +972,13 @@ class Credential:
              code=None) -> None:
         """Bind an external subject to the owner: the human's proof afresh, at a console."""
         self.prove(passphrase, code)
-        with self._lock:
+        with self._write_lock:
             d = json.loads(json.dumps(self.data()))
             self._write(_bindings.bind(d, provider, subject, label=label, at=_iso(_now())))
 
     def unbind(self, provider: str, subject: str) -> bool:
         """Remove a binding (an owner act at a console). Device sessions it gave end with it."""
-        with self._lock:
+        with self._write_lock:
             d = self.data()
             if d is None:
                 return False

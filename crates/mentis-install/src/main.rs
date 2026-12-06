@@ -1,18 +1,20 @@
-use mentis_install::owner_auth::Credential;
 use mentis_install::service::{self, Action};
 use mentis_install::updater::managed_update;
 use mentis_install::{
-    Configuration, Layout, Mode, Refused, initialize_new_brain, install, logs, rollback, start,
-    update,
+    Configuration, Layout, Mode, Refused, install, logs, rollback, start, update,
 };
 use mentis_record::{
-    BackupKind, Brain, create_backup, discard_quarantine, list_backups, migrate, plan_restore,
-    prune_backups, release_backup, restore_backup, resume_restore, verify_backup,
+    BackupKind, create_backup, discard_quarantine, list_backups, plan_restore, prune_backups,
+    release_backup, restore_backup, resume_restore, verify_backup,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install --config FILE [--name NAME] [--runtime DIR] [--native-dispatch on|off] [--node-links on|off]\nmentis service start|stop --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis backup list (--config FILE|--brain DIR)\nmentis backup prune (--config FILE|--brain DIR) [--confirm] [--allow-no-backups]\nmentis backup release (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
+mod brain_cli;
+mod console;
+mod owner_cli;
+
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install --config FILE [--name NAME] [--runtime DIR] [--native-dispatch on|off] [--node-links on|off]\nmentis service start|stop --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis brain status|verify (--config FILE|--brain DIR|DIR)\nmentis brain inspect (--config FILE|DIR) [--json]\nmentis brain bootstrap (--config FILE|--brain DIR) --owner @alias [--runtime NAME] [--check] [--no-tour] [--update-tour]\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis backup list (--config FILE|--brain DIR)\nmentis backup prune (--config FILE|--brain DIR) [--confirm] [--allow-no-backups]\nmentis backup release (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token (--config FILE|--brain DIR|--file FILE) [--passphrase-env NAME] [--code-env NAME]\nmentis owner status|revoke (--config FILE|--brain DIR|--file FILE)\nmentis owner trust-local (--config FILE|--brain DIR|--file FILE) [--accept TEXT]\nmentis owner scheduled [status|revoke|allow] (--config FILE|--brain DIR|--file FILE) [--why TEXT]\nmentis owner mfa [status|off|recovery] (--config FILE|--brain DIR|--file FILE) [--passphrase-env NAME] [--code-env NAME]";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -65,10 +67,10 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
             Ok(0)
         }
         "container" => container_command(&args[1..]),
-        "brain" => brain_command(&args[1..]),
+        "brain" => brain_cli::run(&args[1..]),
         "backup" => backup_command(&args[1..]),
         "service" => service_command(&args[1..]),
-        "owner" => owner_command(&args[1..]),
+        "owner" => owner_cli::run(&args[1..]),
         _ => Err(Refused(format!("unknown command {command:?}"))),
     }
 }
@@ -424,92 +426,6 @@ fn update_command(args: &[String]) -> Result<u8, Refused> {
     } else {
         let changed = update(&package, &config)?;
         println!("{}", changed.current_version);
-    }
-    Ok(0)
-}
-
-fn brain_command(args: &[String]) -> Result<u8, Refused> {
-    let [action, flag, path] = args else {
-        return Err(Refused(
-            "brain needs create --config FILE, or migrate with --config FILE or --brain DIR".into(),
-        ));
-    };
-    if !matches!(action.as_str(), "create" | "migrate")
-        || !matches!(flag.as_str(), "--config" | "--brain")
-        || (action == "create" && flag != "--config")
-    {
-        return Err(Refused(
-            "brain needs create --config FILE, or migrate with --config FILE or --brain DIR".into(),
-        ));
-    }
-    let root = if flag == "--brain" {
-        PathBuf::from(path)
-    } else {
-        let config = Configuration::read(Path::new(path))?;
-        config
-            .brain()
-            .ok_or_else(|| Refused(format!("{:?} mode has no Brain", config.mode)))?
-    };
-    if action == "create" {
-        let created = Brain::create(&root).map_err(|why| Refused(why.to_string()))?;
-        let (owner, conversation) = initialize_new_brain(&root)?;
-        println!(
-            "{}",
-            serde_json::json!({"corpus_id": created.corpus_id, "owner": owner, "conversation": conversation})
-        );
-    } else {
-        let changed = migrate(&root).map_err(|why| Refused(why.to_string()))?;
-        println!(
-            "{}",
-            serde_json::json!({"applied": changed.applied, "from_version": changed.from_version, "to_version": changed.to_version, "upgrade_id": changed.upgrade_id})
-        );
-    }
-    Ok(0)
-}
-
-fn owner_command(args: &[String]) -> Result<u8, Refused> {
-    let Some(action) = args.first().map(String::as_str) else {
-        return Err(Refused("owner needs set or token".into()));
-    };
-    let mut config = None;
-    let mut passphrase_env = None;
-    let mut code_env = None;
-    let mut at = 1;
-    while at < args.len() {
-        let flag = args[at].as_str();
-        let value = args
-            .get(at + 1)
-            .ok_or_else(|| Refused(format!("{flag} needs a value")))?;
-        match flag {
-            "--config" => config = Some(PathBuf::from(value)),
-            "--passphrase-env" => passphrase_env = Some(value.clone()),
-            "--code-env" => code_env = Some(value.clone()),
-            _ => return Err(Refused(format!("unknown owner option {flag:?}"))),
-        }
-        at += 2;
-    }
-    let config = Configuration::read(&required(config, "--config")?)?;
-    let variable = required(passphrase_env, "--passphrase-env")?;
-    let passphrase = std::env::var(&variable)
-        .map_err(|_| Refused(format!("environment variable {variable} is not set")))?;
-    let code = code_env
-        .map(|variable| {
-            std::env::var(&variable)
-                .map_err(|_| Refused(format!("environment variable {variable} is not set")))
-        })
-        .transpose()?;
-    let credential = Credential::new(config.owner_credential());
-    match action {
-        "set" if code.is_none() => {
-            credential.set_passphrase(&passphrase)?;
-            println!("{}", credential.path().display());
-        }
-        "set" => return Err(Refused("owner set does not take --code-env".into())),
-        "token" => println!(
-            "{}",
-            credential.login_with_code(&passphrase, code.as_deref(), "bearer", "mentis CLI")?
-        ),
-        other => return Err(Refused(format!("unknown owner action {other:?}"))),
     }
     Ok(0)
 }

@@ -53,7 +53,11 @@ fn python(scratch: &Path) -> Command {
 
 fn side(scratch: &Path, script: &str, args: &[&str]) -> String {
     let done = python(scratch)
-        .arg(repo_root().join("crates/mentis-server/tests/support").join(script))
+        .arg(
+            repo_root()
+                .join("crates/mentis-server/tests/support")
+                .join(script),
+        )
         .args(args)
         .output()
         .unwrap();
@@ -98,9 +102,12 @@ fn grant_of(v: &Value) -> Grant {
         runtime: t("runtime"),
         expectation: t("expectation"),
         conversation: t("conversation"),
-        delivered: v["delivered"]
-            .as_array()
-            .map(|items| items.iter().map(|i| i.as_str().unwrap().to_owned()).collect()),
+        delivered: v["delivered"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|i| i.as_str().unwrap().to_owned())
+                .collect()
+        }),
         operations: v["operations"]
             .as_array()
             .map(|o| o.iter().map(|x| x.as_str().unwrap().to_owned()).collect()),
@@ -116,7 +123,10 @@ fn offers(catalogue: &Value) -> Vec<NodeOffer> {
         node: "local".into(),
         generation: 0,
         facts: None,
-        backends: catalogue["backends"].as_array().cloned().unwrap_or_default(),
+        backends: catalogue["backends"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
         capacity: catalogue.get("capacity").cloned().unwrap_or(json!({})),
         backends_error: None,
         capacity_error: None,
@@ -145,9 +155,16 @@ fn job(w: &Writer, window: &Arc<Window>, s: &Value, given: Option<Vec<NodeOffer>
             token: &token,
             offers: given.as_deref(),
             exact: None,
+            job_nodes: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
-        turns::job(tx, s["op"].as_str().unwrap(), &grant_of(&s["grant"]), &args, &mut world)
+        turns::job(
+            tx,
+            s["op"].as_str().unwrap(),
+            &grant_of(&s["grant"]),
+            &args,
+            &mut world,
+        )
     });
     match ran {
         Ok(Answer { status, body }) => json!({"status": status,
@@ -178,7 +195,11 @@ fn rows(scratch: &Path, root: &Path) -> BTreeMap<String, Vec<String>> {
         .arg(root.join("corpus.db"))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
@@ -222,17 +243,30 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         .arg(&base)
         .output()
         .unwrap();
-    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    let ids: Value =
-        serde_json::from_str(&side(&scratch, "turns_side.py", &["seed", base.to_str().unwrap()]))
-            .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids: Value = serde_json::from_str(&side(
+        &scratch,
+        "turns_side.py",
+        &["seed", base.to_str().unwrap()],
+    ))
+    .unwrap();
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     // Declared defaults: the reviewer's is codex, the builder's claude.
     for (who, runtime) in [("reviewer", "codex"), ("builder", "claude")] {
         side(
             &scratch,
             "delegate_runtime_side.py",
-            &["declare", base.to_str().unwrap(), &s(who), runtime, &s("owner")],
+            &[
+                "declare",
+                base.to_str().unwrap(),
+                &s(who),
+                runtime,
+                &s("owner"),
+            ],
         );
     }
     let (a, b) = (scratch.join("python"), scratch.join("rust"));
@@ -269,23 +303,44 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     };
     // Named.
     call(&ok, json!({"runtime": "codex"}));
-    call(&ok, json!({"runtime": "claude", "model": "claude-opus", "effort": "high",
-        "constraint_basis": owner_turn, "constraint_bases": {"model": owner_turn, "effort": ""}}));
+    call(
+        &ok,
+        json!({"runtime": "claude", "model": "claude-opus", "effort": "high",
+        "constraint_basis": owner_turn, "constraint_bases": {"model": owner_turn, "effort": ""}}),
+    );
     call(&ok, json!({"runtime": "claude", "requires": ["build_ui"]}));
-    call(&ok, json!({"runtime": "gemini", "requires": ["drive_browser", "build_ui"]}));
+    call(
+        &ok,
+        json!({"runtime": "gemini", "requires": ["drive_browser", "build_ui"]}),
+    );
     call(&ok, json!({"runtime": "ghost"}));
     call(&down, json!({"runtime": "codex"}));
-    call(&exhausted, json!({"runtime": "codex", "requires": ["build_ui"]}));
+    call(
+        &exhausted,
+        json!({"runtime": "codex", "requires": ["build_ui"]}),
+    );
     call(&ok, json!({"runtime": "claude", "difficulty": "complex"}));
     call(&ok, json!({"runtime": "claude", "model": "claude-haiku"}));
     call(&ok, json!({"model": "gpt-coder", "effort": "medium"}));
     call(&ok, json!({"runtime": " codex ", "effort": "high"}));
     call(&ok, json!({"runtime": "claude", "review_of": run["exp"]}));
     // Bases, each way refused.
-    call(&ok, json!({"runtime": "codex", "constraint_bases": "a turn"}));
-    call(&ok, json!({"runtime": "codex", "constraint_bases": {"node": owner_turn, "a": 1}}));
-    call(&ok, json!({"runtime": "codex", "constraint_bases": {"model": owner_turn}}));
-    call(&ok, json!({"runtime": "codex", "constraint_basis": ids["c1"]}));
+    call(
+        &ok,
+        json!({"runtime": "codex", "constraint_bases": "a turn"}),
+    );
+    call(
+        &ok,
+        json!({"runtime": "codex", "constraint_bases": {"node": owner_turn, "a": 1}}),
+    );
+    call(
+        &ok,
+        json!({"runtime": "codex", "constraint_bases": {"model": owner_turn}}),
+    );
+    call(
+        &ok,
+        json!({"runtime": "codex", "constraint_basis": ids["c1"]}),
+    );
     call(&ok, json!({"constraint_basis": owner_turn}));
     // A stated execution mode: only `sandboxed` from an agent.
     call(&ok, json!({"execution_mode": "sandboxed"}));
@@ -296,13 +351,28 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     // Declared defaults.
     call(&ok, json!({"participant": reviewer}));
     call(&down, json!({"participant": reviewer}));
-    call(&ok, json!({"participant": reviewer, "requires": ["build_ui"]}));
-    call(&ok, json!({"participant": reviewer, "difficulty": "complex"}));
+    call(
+        &ok,
+        json!({"participant": reviewer, "requires": ["build_ui"]}),
+    );
+    call(
+        &ok,
+        json!({"participant": reviewer, "difficulty": "complex"}),
+    );
     call(&exhausted, json!({"participant": reviewer}));
     call(&ok, json!({}));
     call(&ok, json!({"requires": ["build_ui"]}));
     call(&ok, json!({"review_of": run["exp"]}));
-    call(&ok, json!({"participant": reviewer, "review_of": run["exp"]}));
+    call(
+        &ok,
+        json!({"participant": reviewer, "review_of": run["exp"]}),
+    );
+    drop(call);
+    let self_review_step = calls.len();
+    calls.push((ok.clone(), json!({
+        "participant": ids["coach"], "work": "Do this piece and hand it back",
+        "persona": ids["review_persona"]
+    })));
 
     let mut steps: Vec<Value> = Vec::new();
     for (n, (cat, mut args)) in calls.into_iter().enumerate() {
@@ -331,8 +401,10 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         let mut args = args;
         args["op_key"] = json!(format!("rf-{n}"));
         let ids: Vec<String> = (0..24).map(|j| format!("opr-{n:04}{j:02}f1d2e3")).collect();
-        steps.push(json!({"grant": under_finding, "op": "delegate", "args": args,
-                          "at": T0 + n as f64, "ids": ids, "catalogue": ok}));
+        steps.push(
+            json!({"grant": under_finding, "op": "delegate", "args": args,
+                          "at": T0 + n as f64, "ids": ids, "catalogue": ok}),
+        );
     }
     // Picking up discovered work: coordinating, so only under `coordinate` (the coordinated
     // request's run) or the owner's permission; only what the owner chose to pursue; once.
@@ -349,19 +421,37 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     };
     let mut picks: Vec<(Value, Value)> = vec![
         (handing.clone(), pick(&ids["t_chosen"], json!({}))),
-        (coordinating.clone(), pick(&ids["t_chosen"], json!({"execution_mode": "sandboxed"}))),
-        (coordinating.clone(), pick(&json!("opr-ffffffffffff"), json!({}))),
+        (
+            coordinating.clone(),
+            pick(&ids["t_chosen"], json!({"execution_mode": "sandboxed"})),
+        ),
+        (
+            coordinating.clone(),
+            pick(&json!("opr-ffffffffffff"), json!({})),
+        ),
         (coordinating.clone(), pick(&ids["coord_req"], json!({}))),
         (coordinating.clone(), pick(&ids["t_carried"], json!({}))),
         (coordinating.clone(), pick(&ids["t_free"], json!({}))),
         (coordinating.clone(), pick(&ids["t_dismissed"], json!({}))),
     ];
-    picks.push((coordinating.clone(), pick(&ids["t_chosen"], json!({"runtime": "codex",
+    picks.push((
+        coordinating.clone(),
+        pick(
+            &ids["t_chosen"],
+            json!({"runtime": "codex",
         "reach": "work", "return_to_me": true, "because": "the owner chose it",
         "references": [ids["runs"]["dg"]["turn"]], "restricted": true,
-        "restricted_because": "its own"}))));
+        "restricted_because": "its own"}),
+        ),
+    ));
     // (A Conversation named is not where a pick-up goes: the discovered request's own is.)
-    picks.push((coordinating.clone(), pick(&ids["t_chosen"], json!({"conversation": "ent-000000000000"}))));
+    picks.push((
+        coordinating.clone(),
+        pick(
+            &ids["t_chosen"],
+            json!({"conversation": "ent-000000000000"}),
+        ),
+    ));
     for (g, args) in picks {
         let n = steps.len();
         let mut args = args;
@@ -384,12 +474,24 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         args
     };
     let sessions: Vec<(Value, Value)> = vec![
-        (session.clone(), json!({"participant": builder, "work": "no request named"})),
+        (
+            session.clone(),
+            json!({"participant": builder, "work": "no request named"}),
+        ),
         (session.clone(), under(&ids["s_other"], json!({}))),
         (session.clone(), under(&ids["s_parked"], json!({}))),
-        (session.clone(), under(&ids["s_req"], json!({"conversation": ids["c2"]}))),
+        (
+            session.clone(),
+            under(&ids["s_req"], json!({"conversation": ids["c2"]})),
+        ),
         (session.clone(), under(&ids["s_req"], json!({}))),
-        (session.clone(), under(&ids["s_req"], json!({"runtime": "codex", "authorized_by": "owner"}))),
+        (
+            session.clone(),
+            under(
+                &ids["s_req"],
+                json!({"runtime": "codex", "authorized_by": "owner"}),
+            ),
+        ),
         (handing.clone(), under(&ids["s_req"], json!({}))),
     ];
     for (g, args) in sessions {
@@ -412,6 +514,13 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
 
     let python_says = python_door(&scratch, &a, &steps);
     assert_eq!(python_says.len(), steps.len());
+    assert!(
+        python_says[self_review_step]["body"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("author") && error.contains("Participant")),
+        "the Python door must refuse a review delegated to its author: {}",
+        python_says[self_review_step]
+    );
     let w = Arc::new(Window::new(&b, &dist()));
     let mut tally: BTreeMap<String, usize> = BTreeMap::new();
     for (i, step) in steps.iter().enumerate() {
@@ -433,14 +542,66 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         } else if rust["status"] == json!(200) {
             format!("delegated{}", if judged { ", judged" } else { "" })
         } else {
-            format!("refused: {}", body["error"].as_str().unwrap_or("").chars().take(60)
-                .collect::<String>())
+            format!(
+                "refused: {}",
+                body["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+            )
         };
-        println!("step {i}: {what} {}", body.get("warnings").map_or(String::new(), Value::to_string));
+        println!(
+            "step {i}: {what} {}",
+            body.get("warnings").map_or(String::new(), Value::to_string)
+        );
         *tally.entry(what).or_default() += 1;
     }
     println!("{tally:#?}");
+    // demoE E2-4: a review naming the `work-delegated` act (step 0's delegation) is recorded as a
+    // review of the Work it handed out; one naming another act of the lineage (the run's
+    // `execution-started`) is refused in words. Both doors alike.
+    let first = &python_says[0]["body"];
+    let (delegation, handed) = (
+        first["delegation"].as_str().expect("step 0 delegated").to_owned(),
+        first["expectation"].as_str().unwrap().to_owned(),
+    );
+    let mut reviews = Vec::new();
+    for (k, of) in [delegation.clone(), run["run"].as_str().unwrap().to_owned()]
+        .into_iter()
+        .enumerate()
+    {
+        let n = steps.len() + 100 + k;
+        let ids: Vec<String> = (0..24).map(|j| format!("opr-{n:04}{j:02}e2e4e2")).collect();
+        reviews.push(json!({"grant": handing, "op": "delegate",
+            "args": {"participant": reviewer, "work": "review the piece", "review_of": of,
+                     "op_key": format!("e24-{k}")},
+            "at": T0 + 7000.0 + k as f64, "ids": ids, "catalogue": ok}));
+    }
+    let python_reviews = python_door(&scratch, &a, &reviews);
+    for (i, step) in reviews.iter().enumerate() {
+        let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+        let (rust, _) = rust_answer(&writer, &w, step);
+        drop(writer);
+        task.join();
+        assert!(rust["forwarded"].is_null(), "review step {i} forwarded");
+        assert_eq!(rust, python_reviews[i], "review step {i}: {step}");
+    }
+    assert_eq!(python_reviews[0]["status"], json!(200), "{}", python_reviews[0]);
+    let refused = python_reviews[1]["body"]["error"].as_str().unwrap_or("");
+    assert!(
+        refused.contains("execution-started") && refused.contains("not a Work"),
+        "{}",
+        python_reviews[1]
+    );
     let (pr, rr) = (rows(&scratch, &a), rows(&scratch, &b));
+    let recorded = rr["operational"].join("\n");
+    assert!(
+        recorded.contains(&format!(r#"\"review_of\": \"{handed}\""#))
+            && !recorded.contains(&format!(r#"\"review_of\": \"{delegation}\""#)),
+        "the review is recorded as one of the Work handed out ({handed}), not of {delegation}"
+    );
     assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
     for (t, p) in &pr {
         let r = &rr[t];
@@ -463,8 +624,17 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     ] {
         assert!(operational.contains(said), "{said} recorded");
     }
-    assert!(tally.get("delegated, judged").copied().unwrap_or(0) >= 12, "{tally:?}");
-    assert!(tally.keys().filter(|k| k.starts_with("refused")).count() >= 5, "{tally:?}");
-    assert!(!tally.keys().any(|k| k.starts_with("forwarded")), "{tally:?}");
+    assert!(
+        tally.get("delegated, judged").copied().unwrap_or(0) >= 12,
+        "{tally:?}"
+    );
+    assert!(
+        tally.keys().filter(|k| k.starts_with("refused")).count() >= 5,
+        "{tally:?}"
+    );
+    assert!(
+        !tally.keys().any(|k| k.starts_with("forwarded")),
+        "{tally:?}"
+    );
     let _ = std::fs::remove_dir_all(&scratch);
 }

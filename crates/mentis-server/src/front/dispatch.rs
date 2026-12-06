@@ -291,6 +291,7 @@ pub(super) async fn answer_control(
                                 because: Some(because),
                                 work: None,
                                 question: None,
+                                deadline_s: None,
                             },
                         );
                     }
@@ -357,14 +358,15 @@ pub(super) async fn answer_control(
             }
             .commit()
             .map(|stopped| {
-                // What waited on the stopped work is asked once whether it resumes: no run of
-                // it may end to ask (`resumption::after_change`).
+                // What waited on the stopped work, or on any work under it, is asked once
+                // whether it resumes: no run of it may end to ask (`resumption::after_change`).
                 let resumed = release_changed(
                     &changed_writer,
                     &changed_root,
-                    std::slice::from_ref(&stopped.request),
+                    &stopped.held,
                     crate::resumption::Change::OwnerStopped,
                 );
+                let held = stopped.held.clone();
                 (json!({
                     "ok": true,
                     "request": stopped.request,
@@ -375,7 +377,7 @@ pub(super) async fn answer_control(
                     })).collect::<Vec<_>>(),
                     "evidence_error": stopped.evidence_error,
                     "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
-                }), resumed)
+                }), resumed, held)
             })
         } else {
             crate::mars::stop::NativeRunStop {
@@ -396,13 +398,15 @@ pub(super) async fn answer_control(
                     "asked_act": stopped.asked_act,
                     "evidence_error": stopped.evidence_error,
                     "note": "the session is asked to stop; the work it was doing is not marked done"
-                }), Vec::new())
+                }), Vec::new(), Vec::new())
             })
         }
     })
     .await;
     match result {
-        Ok(Ok((value, resumed))) => {
+        Ok(Ok((value, resumed, held))) => {
+            // Jobs of the stopped work stop with it (`jobs.rs`).
+            super::jobs::stop_requests(shared, &held);
             dispatch_resumed(
                 &resume_writer,
                 &ReleaseLaunch::from_shared(shared),
@@ -411,6 +415,7 @@ pub(super) async fn answer_control(
             );
             answers::send_json(200, &value.to_string(), false, true)
         }
+        Ok(Err(error)) if error.ends_with(" is not a recorded run") => bad_request(400, &error),
         Ok(Err(error)) => refuse(400, &error),
         Err(error) => {
             say(&format!("native stop task panicked: {error}"));
@@ -691,10 +696,20 @@ pub(super) async fn answer(
     else {
         return refuse(400, "because, work and question are each absent or text");
     };
+    // `deadline_s` as the caller's `dispatch_soon` was given it; only a positive number becomes
+    // the run's `hard_s`.
+    let deadline_s = match request.as_ref().and_then(|value| value.get("deadline_s")) {
+        None | Some(Value::Null) => None,
+        Some(value) => match mentis_record::pyjson::loads(&value.to_string()) {
+            Some(said) => Some(said),
+            None => return refuse(400, "deadline_s is absent or a JSON value"),
+        },
+    };
     let said = CallerSaid {
         because,
         work,
         question,
+        deadline_s,
     };
     let Some(writer) = shared.writer() else {
         return refuse(503, "the native dispatcher could not open the Brain writer");
@@ -819,6 +834,7 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             because: Some(prepared.start.because.clone()),
             work: Some(prepared.start.work.clone()),
             question: None,
+            deadline_s: None,
         };
         spawn_from_shared(
             &shared_for_start,
@@ -931,19 +947,23 @@ fn supervise(shared: &Shared, process_started: f64) {
     supervise_with(writer, ReleaseLaunch::from_shared(shared), held_runs(shared), started);
 }
 
-fn held_runs(shared: &Shared) -> Vec<String> {
-    shared
-        .native_control
-        .active()
-        .into_iter()
-        .map(|(run, _)| run)
-        .collect()
+fn held_runs(shared: &Shared) -> Vec<crate::supervision::HeldRun> {
+    let (_, observed) = shared.mars.runs().observed();
+    shared.native_control.active().into_iter().filter_map(|(run, _)| {
+        let row = observed.get(&run)?;
+        let event_at = serde_json::from_str::<serde_json::Value>(row.last_event.text()).ok()
+            .and_then(|event| event.get("at").and_then(serde_json::Value::as_f64));
+        Some(crate::supervision::HeldRun {
+            start: run,
+            last_event_at: event_at.unwrap_or(row.opened_at),
+        })
+    }).collect()
 }
 
 fn supervise_with(
     writer: mentis_record::write::Writer,
     launch: ReleaseLaunch,
-    held: Vec<String>,
+    held: Vec<crate::supervision::HeldRun>,
     started: f64,
 ) {
     match crate::supervision::pass(&writer, &launch.root, epoch(), started, &held, &fresh) {
@@ -968,9 +988,15 @@ fn supervise_with(
                         because: Some(because.clone()),
                         work: None,
                         question: None,
+                        deadline_s: None,
                     },
                     format!("{request} ({because})"),
                 );
+            }
+            for run in done.cancel {
+                if launch.control.cancel_run(&run).is_none() {
+                    say(&format!("the stale run {run} is not one this server holds"));
+                }
             }
             dispatch_asked(&writer, &launch, done.dispatch);
         }
@@ -1003,6 +1029,7 @@ fn dispatch_asked(
                 because: Some(because.clone()),
                 work: None,
                 question: None,
+                deadline_s: None,
             },
             format!("{request} ({because})"),
         );
@@ -1130,6 +1157,71 @@ pub(super) fn hand_off_asked(
     );
 }
 
+/// Hands on resumed work after the request that caused it has been answered (a job's report,
+/// `jobs.rs`), as [`hand_off_asked`] does.
+#[derive(Clone)]
+pub(super) struct Resumer(ReleaseLaunch);
+
+impl Resumer {
+    pub(super) fn of(shared: &Shared) -> Resumer {
+        Resumer(ReleaseLaunch::from_shared(shared))
+    }
+
+    pub(super) fn hand_off(&self, writer: mentis_record::write::Writer, asked: crate::turns::Dispatch) {
+        let logged = match &asked.resumed_from {
+            Some(act) => format!("resume {} ({act})", asked.expectation),
+            None => asked.expectation.clone(),
+        };
+        spawn(
+            writer,
+            asked.expectation,
+            self.0.clone(),
+            asked.child_of.into_iter().collect(),
+            asked.resumed_from,
+            asked.said,
+            logged,
+        );
+    }
+}
+
+/// The requests this process is dispatching now: handed on and not yet finished
+/// (`fluid.commands.dispatching_now`, what Trash's check reads as R6). One entry per hand-off.
+static DISPATCHING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One hand-off held in [`DISPATCHING`] until it is dropped.
+struct Handed(String);
+
+impl Handed {
+    fn on(expectation: &str) -> Handed {
+        DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(expectation.to_owned());
+        Handed(expectation.to_owned())
+    }
+}
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        let mut held = DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = held.iter().position(|e| *e == self.0) {
+            held.swap_remove(at);
+        }
+    }
+}
+
+/// The requests this process is dispatching now.
+pub(crate) fn dispatching_now() -> std::collections::HashSet<String> {
+    DISPATCHING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,
@@ -1141,6 +1233,7 @@ fn spawn(
     logged: String,
 ) {
     let triggered_at = epoch();
+    let handed = Handed::on(&expectation);
     tokio::spawn(async move {
         let result = perform(
             writer,
@@ -1152,6 +1245,7 @@ fn spawn(
             triggered_at,
         )
         .await;
+        drop(handed);
         if let Err(error) = result {
             say(&format!("native dispatch {logged} refused: {error}"));
         }
@@ -1172,18 +1266,36 @@ async fn perform(
     said: CallerSaid,
     triggered_at: f64,
 ) -> Result<(), String> {
-    let ended = run_once(
+    let mut ended = run_once(
         writer.clone(),
         expectation.clone(),
         launch.clone(),
-        child_of,
+        child_of.clone(),
         resumed_from.clone(),
-        said,
+        said.clone(),
         triggered_at,
+        None,
     )
     .await;
-    if let (Err(error), Some(act)) = (&ended, resumed_from) {
-        record_unstarted(&writer, &launch.root, &expectation, act, error).await;
+    if let Ok(Ran::Replacement(node)) = &ended {
+        ended = run_once(
+            writer.clone(),
+            expectation.clone(),
+            launch.clone(),
+            child_of,
+            resumed_from.clone(),
+            said,
+            triggered_at,
+            Some(node),
+        )
+        .await;
+    }
+    if let Err(error) = &ended {
+        if let Some(act) = resumed_from {
+            record_unstarted(&writer, &launch.root, &expectation, act, error).await;
+        } else {
+            record_unstarted_dispatch(&writer, &launch.root, &expectation, error).await;
+        }
     }
     match &ended {
         // Halted for a narrowed consent: its work has not ended, so nothing waiting on it
@@ -1203,6 +1315,7 @@ async fn perform(
             coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), started.clone()).await;
         }
+        Ok(Ran::Replacement(_)) => unreachable!("the one replacement cannot request another"),
         Err(_) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
             coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
@@ -1210,6 +1323,150 @@ async fn perform(
         }
     }
     ended.map(|_| ())
+}
+
+/// An accepted fresh hand-off never disappears between its request and `execution-started`.
+/// The writer transaction does nothing when the production path already recorded a start or its
+/// own before-start failure.
+async fn record_unstarted_dispatch(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+    expectation: &str,
+    error: &str,
+) {
+    let (writer, root) = (writer.clone(), root.to_path_buf());
+    let (expectation, error) = (expectation.to_owned(), error.to_owned());
+    let recorded = tokio::task::spawn_blocking(move || {
+        crate::mars::failure::unstarted_dispatch(
+            &writer, &root, &expectation, "dispatch-pre-start", &error,
+            fresh("opr"), epoch(),
+        )
+    }).await;
+    match recorded {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => say(&error),
+        Err(error) => say(&format!(
+            "recording an accepted dispatch's before-start failure panicked: {error}"
+        )),
+    }
+}
+
+fn replacement_node(outcome: &crate::mars::NativeOutcome, already_replaced: bool) -> Option<&str> {
+    (!already_replaced)
+        .then(|| production::replacement_node(outcome))
+        .flatten()
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+    use crate::mars::{
+        DeliveryEvidence, DeliveryState, NativeError, NativeErrorKind, NativeOutcome, OutcomeClock,
+        NodeOffer, Placement, selection,
+    };
+    use serde_json::json;
+
+    fn failed(kind: NativeErrorKind, node: &str) -> NativeOutcome {
+        NativeOutcome {
+            instance: "attempt-one".into(),
+            placement: Placement {
+                node: node.into(),
+                runtime: "codex".into(),
+                generation: 1,
+            },
+            session: None,
+            opened: None,
+            updates: Vec::new(),
+            folded: Default::default(),
+            answer: None,
+            delivery: DeliveryEvidence {
+                state: DeliveryState::Failed,
+                reservation: None,
+                detail: None,
+                acknowledged: false,
+                sent_at: None,
+                acknowledged_at: None,
+                acknowledged_by: None,
+            },
+            error: Some(NativeError {
+                kind,
+                phase: "open",
+                message: "node did not answer".into(),
+                raw: None,
+            }),
+            cleanup_error: None,
+            acknowledged: false,
+            channel_truncated: 0,
+            retention_truncated: 0,
+            clock: OutcomeClock::default(),
+            tooling: None,
+        }
+    }
+
+    #[test]
+    fn only_an_unstarted_remote_transport_failure_gets_one_replacement() {
+        let timed_out = failed(NativeErrorKind::Timeout, "node-silent");
+        assert_eq!(replacement_node(&timed_out, false), Some("node-silent"));
+        assert_eq!(
+            replacement_node(&timed_out, true),
+            None,
+            "one replacement only"
+        );
+        assert_eq!(
+            replacement_node(&failed(NativeErrorKind::Timeout, crate::mars::LOCAL), false),
+            None,
+            "the local runtime is not silently replaced"
+        );
+        assert_eq!(
+            replacement_node(&failed(NativeErrorKind::AuthRequired, "node-silent"), false),
+            None,
+            "runtime/provider refusal is not a node reachability failure"
+        );
+        let mut opened = failed(NativeErrorKind::Transport, "node-silent");
+        opened.session = Some("session-already-open".into());
+        assert_eq!(
+            replacement_node(&opened, false),
+            None,
+            "a session that opened is never replaced"
+        );
+    }
+
+    #[test]
+    fn a_silent_preferred_node_is_excluded_and_the_eligible_local_place_is_selected() {
+        let offer = |node: &str| NodeOffer {
+            node: node.into(),
+            generation: 1,
+            facts: None,
+            backends: vec![json!({
+                "id": "codex", "available": true, "authenticated": true,
+                "capabilities": ["call_mentis_tools"]
+            })],
+            capacity: json!({"codex": {"state": "available"}}),
+            backends_error: None,
+            capacity_error: None,
+        };
+        let mut offers = vec![offer("node-silent"), offer(crate::mars::LOCAL)];
+        let request = selection::Request {
+            runtime: Some("codex".into()),
+            prefer: Some(Placement {
+                node: "node-silent".into(),
+                runtime: "codex".into(),
+                generation: 1,
+            }),
+            ..Default::default()
+        };
+        let first = selection::select(&offers, &request).unwrap();
+        assert_eq!(first.placement.node, "node-silent");
+        assert!(replacement_node(
+            &failed(NativeErrorKind::Timeout, "node-silent"),
+            false
+        )
+        .is_some());
+
+        offers.retain(|offer| offer.node != "node-silent");
+        let replacement = selection::select(&offers, &request).unwrap();
+        assert_eq!(replacement.placement.node, crate::mars::LOCAL);
+    }
 }
 
 /// WHAT A RUN'S END ASKS OF COORDINATION (`dependency::after_end`): a dependency it newly waits
@@ -1241,6 +1498,7 @@ async fn coordinate_after(
                 because: Some(because.clone()),
                 work: None,
                 question: None,
+                deadline_s: None,
             },
             format!("{request} ({because})"),
         );
@@ -1258,6 +1516,7 @@ async fn coordinate_after(
                     because: Some(because.clone()),
                     work: None,
                     question: None,
+                    deadline_s: None,
                 },
                 format!("{request} ({because})"),
             );
@@ -1302,6 +1561,8 @@ async fn record_unstarted(
 enum Ran {
     /// The start was held for a deployment: nothing ran.
     Held,
+    /// A remote node failed before start; select once more without that node.
+    Replacement(String),
     /// How it ended, and the run's `execution-started` act where one was committed.
     Ended(Restart, Option<String>),
 }
@@ -1336,6 +1597,7 @@ async fn learn(
                     because: Some(logged.clone()),
                     work: Some(opened.words),
                     question: None,
+                    deadline_s: None,
                 };
                 spawn(
                     writer,
@@ -1456,6 +1718,7 @@ async fn run_once(
     resumed_from: Option<String>,
     said: CallerSaid,
     triggered_at: f64,
+    excluded_node: Option<&str>,
 ) -> Result<Ran, String> {
     let dispatch_began = epoch();
     if launch.drain.read().1.is_some() {
@@ -1476,7 +1739,14 @@ async fn run_once(
         record,
     } = launch;
     let resumed = resumed_from.is_some();
-    let offers = mars.offers().await;
+    // Offer discovery is pre-start work. Mars bounds and asks each node concurrently, so a silent
+    // linked node is unavailable without delaying an answering node or losing the whole catalogue.
+    // The larger whole-catalogue bound is only a backstop beyond the longest per-node bound.
+    const CATALOGUE_BACKSTOP_S: u64 = 55;
+    let mut offers = bounded_catalogue(mars.offers(), CATALOGUE_BACKSTOP_S).await?;
+    if let Some(node) = excluded_node {
+        offers.retain(|offer| offer.node != node);
+    }
     let asked = handoff::Asked {
         triggered_at: Some(triggered_at),
         dispatch_began: Some(dispatch_began),
@@ -1554,7 +1824,8 @@ async fn run_once(
     })
     .await
     .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??
-    .checking_replies(window.clone());
+    .checking_replies(window.clone())
+    .replacement_allowed(excluded_node.is_none());
     let run = lifecycle.start.record.id.clone();
     let outcome = lifecycle
         .dispatch(
@@ -1572,6 +1843,12 @@ async fn run_once(
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
+            }
+            if authored.node.is_none()
+                && outcome.start.is_none()
+                && let Some(node) = replacement_node(&outcome.outcome, excluded_node.is_some())
+            {
+                return Ok(Ran::Replacement(node.to_owned()));
             }
             // WHAT CROSSED TO THE RUN, recorded once it has ended (`record_delivery`): only for a
             // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
@@ -1650,6 +1927,26 @@ async fn run_once(
     Ok(ran)
 }
 
+async fn bounded_catalogue<F, T>(catalogue: F, bound_s: u64) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::time::timeout(std::time::Duration::from_secs(bound_s), catalogue)
+        .await
+        .map_err(|_| format!("runtime catalogue did not answer within {bound_s} s"))
+}
+
+#[cfg(test)]
+mod dispatch_bound_tests {
+    use super::bounded_catalogue;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_scan_has_a_backstop_beyond_each_node_s_bound() {
+        let result = bounded_catalogue(std::future::pending::<()>(), 55).await;
+        assert_eq!(result.unwrap_err(), "runtime catalogue did not answer within 55 s");
+    }
+}
+
 fn fresh(prefix: &str) -> String {
     crate::session_grant::uuid4()
         .map(|uuid| format!("{prefix}-{}", uuid.replace('-', "")))
@@ -1712,4 +2009,12 @@ fn brain_key(
 
 fn refuse(status: u16, error: &str) -> Written {
     answers::send_json(status, &json!({"error": error}).to_string(), false, true)
+}
+
+fn bad_request(status: u16, error: &str) -> Written {
+    let body = mentis_record::pyjson::dict([
+        ("error", mentis_record::pyjson::Py::str(error)),
+        ("kind", mentis_record::pyjson::Py::str("_BadRequest")),
+    ]);
+    answers::send_json(status, &body.dumps(), false, true)
 }

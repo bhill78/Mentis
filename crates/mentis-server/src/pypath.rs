@@ -23,6 +23,25 @@ pub fn normpath(path: &str) -> String {
     }
 }
 
+/// A directory a request declares for work that may run on another node, as Mentis records it:
+/// a POSIX-absolute path (one leading `/`, not `//`, no `\`) is a Linux or macOS node's and is
+/// `posixpath.normpath`ed whatever this server runs on, so a Windows server does not turn
+/// `/home/dev/repo` into `\home\dev\repo`, which that node refuses. Anything else is this
+/// platform's [`normpath`]. Python's `posting.declared_normpath` says the same.
+pub fn declared_normpath(path: &str) -> String {
+    declared_normpath_on(cfg!(windows), path)
+}
+
+/// [`declared_normpath`] for a server on Windows (`nt`) or elsewhere.
+pub fn declared_normpath_on(nt: bool, path: &str) -> String {
+    let posix = path.starts_with('/') && !path.starts_with("//") && !path.contains('\\');
+    if posix || !nt {
+        posix_normpath(path)
+    } else {
+        nt_normpath(path)
+    }
+}
+
 /// `posixpath.isabs`.
 pub fn posix_isabs(path: &str) -> bool {
     path.starts_with('/')

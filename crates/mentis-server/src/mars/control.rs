@@ -98,6 +98,14 @@ impl Control {
         if state.contains_key(&run) {
             return Err(format!("native run {run} is already controlled"));
         }
+        if let Some((active, _)) = state
+            .iter()
+            .find(|(_, entry)| entry.expectation == expectation)
+        {
+            return Err(format!(
+                "request {expectation} already has active native run {active}; a request has one carrier run at a time"
+            ));
+        }
         if let Some(Charge {
             live,
             policy: Some(policy),
@@ -105,7 +113,10 @@ impl Control {
         {
             let running: Vec<Live> = state.values().filter_map(|entry| entry.live.clone()).collect();
             let names: Vec<&str> = live.names.iter().map(String::as_str).collect();
-            if let Some(why) = policy.judge(&running, &live.runtime, &names, None) {
+            if let Some(why) = policy
+                .judge_node(&running, &live.node)
+                .or_else(|| policy.judge(&running, &live.runtime, &names, None))
+            {
                 return Err(format!("not started: {why}"));
             }
         }
@@ -236,6 +247,14 @@ mod tests {
                 .unwrap()
                 .contains("already controlled")
         );
+        let duplicate = control
+            .register("run-c", "work-a", Cancellation::default())
+            .err()
+            .unwrap();
+        assert!(
+            duplicate.contains("one carrier run at a time"),
+            "{duplicate}"
+        );
         assert_eq!(
             control.cancel_requests(["work-a"]),
             [CancelledRun {
@@ -268,6 +287,7 @@ mod tests {
         Some(Charge {
             live: Live {
                 runtime: "claude".into(),
+                node: "local".into(),
                 names: vec![model.into()],
             },
             policy: Some(policy.clone()),

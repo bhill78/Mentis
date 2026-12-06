@@ -68,6 +68,8 @@ pub(crate) struct Ctx {
     pub(crate) result_deps: std::collections::BTreeSet<String>,
     /// Project the drawer too (`full=True`): the owner reading one work.
     pub(crate) full: bool,
+    /// `mentis.fluid.home._Ctx`: omit Turn numbering and reply counts in origin/continuation links.
+    pub(crate) unnumbered_links: bool,
     /// The record's owner, for the drawer's `changeable`.
     pub(crate) owner: Option<String>,
 }
@@ -226,6 +228,16 @@ fn says_text(value: Option<&Py>) -> R<Option<String>> {
 }
 
 impl Ctx {
+    /// Fluid's compact work projection: omit Turn numbering and retain the owner identity used by
+    /// the shared projector's `changeable` field.
+    pub(crate) fn fluid(owner: Option<String>) -> Self {
+        Self {
+            unnumbered_links: true,
+            owner,
+            ..Self::default()
+        }
+    }
+
     fn places(
         &mut self,
         rec: &mut Rec<'_, '_>,
@@ -261,7 +273,11 @@ impl Ctx {
                     && e.def_name.as_deref() == Some("conversation") =>
             {
                 let body = rec.presented_body(cid)?.unwrap_or(e.body);
-                body.get("name").cloned().unwrap_or(Py::None)
+                if body.get("erased").is_some_and(Py::truthy) {
+                    Py::str("Deleted conversation")
+                } else {
+                    body.get("name").cloned().unwrap_or(Py::None)
+                }
             }
             _ => Py::None,
         };
@@ -279,6 +295,17 @@ impl Ctx {
         let Some(turn) = turn.filter(|t| !t.is_empty()) else {
             return Ok(None);
         };
+        if self.unnumbered_links {
+            return Ok(Some(pyjson::dict([
+                ("turn", Py::str(turn)),
+                ("number", Py::None),
+                (
+                    "conversation",
+                    Py::opt_str(conversation.filter(|c| !c.is_empty())),
+                ),
+                ("conversation_name", Py::None),
+            ])));
+        }
         let conversation = match conversation.filter(|c| !c.is_empty()) {
             Some(c) => Some(c.to_owned()),
             None => crate::thread_placement::conversation_of(rec, turn)?,
@@ -303,6 +330,9 @@ impl Ctx {
         turn: Option<&str>,
         conversation: Option<&str>,
     ) -> R<Py> {
+        if self.unnumbered_links {
+            return Ok(Py::None);
+        }
         let (Some(turn), Some(conversation)) = (
             turn.filter(|t| !t.is_empty()),
             conversation.filter(|c| !c.is_empty()),

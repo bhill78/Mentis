@@ -95,7 +95,7 @@ fn one_run_stop_cancels_and_flushes_the_owner_ask() {
     drop(guard);
     let gone = NativeRunStop {
         writer: writer.clone(),
-        control,
+        control: control.clone(),
         root: root.clone(),
         run,
         at: 1_796_001_101.0,
@@ -105,6 +105,20 @@ fn one_run_stop_cancels_and_flushes_the_owner_ask() {
     .commit()
     .unwrap();
     assert!(!gone.asked);
+    assert_eq!(count(&writer, "execution-stop-asked"), 1);
+
+    let unknown = NativeRunStop {
+        writer: writer.clone(),
+        control,
+        root: root.clone(),
+        run: "opr-not-a-run".into(),
+        at: 1_796_001_102.0,
+        because: String::new(),
+        id: "opr-native-unknown-run-stop".into(),
+    }
+    .commit()
+    .unwrap_err();
+    assert_eq!(unknown, "'opr-not-a-run' is not a recorded run");
     assert_eq!(count(&writer, "execution-stop-asked"), 1);
 
     drop(writer);
@@ -157,10 +171,18 @@ fn park_commits_before_exact_lineage_is_cancelled() {
             child_cancel.clone(),
         )
         .unwrap();
+    // A request has one carrier run at a time (E-24): a second registration of the child's
+    // request is refused while its run is live, so the pre-start run carries its own request in
+    // the same stopped lineage (dispatched below the child, not yet durably started).
+    let second = control
+        .register("opr-native-second", text(&seeded, "child_request"), Cancellation::default())
+        .err()
+        .expect("a second carrier of one request is refused");
+    assert!(second.contains("one carrier run at a time"), "{second}");
     let prestart_guard = control
         .register(
             "opr-native-prestart",
-            text(&seeded, "child_request"),
+            text(&seeded, "pending_request"),
             prestart_cancel.clone(),
         )
         .unwrap();
@@ -190,7 +212,7 @@ fn park_commits_before_exact_lineage_is_cancelled() {
     .commit()
     .unwrap();
 
-    assert_eq!(stopped.requests_held, 2);
+    assert_eq!(stopped.requests_held, 3);
     assert_eq!(stopped.evidence_error, None);
     assert_eq!(stopped.runs.len(), 3);
     let mut expected_runs = vec![

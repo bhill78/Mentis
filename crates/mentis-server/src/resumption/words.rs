@@ -701,7 +701,7 @@ fn cut(chars: &[char], start: usize, end: usize) -> String {
 }
 
 /// `inputs.resumed_words(cv, given)` as `handover_words` says it.
-fn resumed_words(rec: &mut Rec<'_, '_>, given: &Py) -> R<Vec<String>> {
+pub(crate) fn resumed_words(rec: &mut Rec<'_, '_>, given: &Py) -> R<Vec<String>> {
     let words = texts(given.get("words"))?;
     let proposals = list(given.get("proposals"))?;
     let mut interpretations: BTreeMap<String, (Option<String>, Py)> = BTreeMap::new();
@@ -809,6 +809,33 @@ fn resumed_words(rec: &mut Rec<'_, '_>, given: &Py) -> R<Vec<String>> {
             line += "; read against an earlier wording";
         }
         lines.push(line);
+    }
+    Ok(lines)
+}
+
+/// `inputs.handed_words(state)`: current answer heads, including conflicts, in Send back prose.
+pub(crate) fn handed_answer_words(state: &Py) -> R<Vec<String>> {
+    let Some(Py::Dict(fields)) = state.get("fields") else {
+        return fwd("a response state with no fields");
+    };
+    let mut fields = fields.clone();
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut lines = Vec::new();
+    for (field, view) in fields {
+        if view.get("conflict").is_some_and(Py::truthy) {
+            let Some(heads) = view.get("heads").and_then(Py::as_list) else {
+                return fwd("a conflicting field without its heads");
+            };
+            let mut choices = Vec::new();
+            for head in heads {
+                let answer = text(head, "answer")?;
+                let by = head.get("by_alias").filter(|v| v.truthy()).or_else(|| head.get("by"));
+                choices.push(format!("{} ({answer}, by {})", quoted(head.get("value")), said(by)?));
+            }
+            lines.push(format!("- {field}: IN CONFLICT, {}", choices.join("; ")));
+        } else {
+            lines.push(format!("- {field}: {} ({})", quoted(view.get("value")), said(view.get("answer"))?));
+        }
     }
     Ok(lines)
 }

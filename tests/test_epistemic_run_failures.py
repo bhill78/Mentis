@@ -62,6 +62,9 @@ def test_mixed_failure_lineages_are_read_in_recorded_order(server, monkeypatch):
         cv, participant=cv._act(request)['actor'], conversation=cid,
         turn=cv._act(request)['turn'], expectation=request, stage='selection',
         exc=RuntimeError('a later unavailable runtime'), requested={})
+    # Why it never started is the act's own evidence too (B3b), as the native writer keeps it.
+    act = cv._act(before)
+    assert act['detail']['reason'] == act['because'] == 'RuntimeError: a later unavailable runtime'
     got = L.consider(cv, request, trigger='run-ended')
     signal, = [s for s in got['fired'] if s['signal'] == 'repeated-failure']
     assert signal['evidence'] == [post, before]

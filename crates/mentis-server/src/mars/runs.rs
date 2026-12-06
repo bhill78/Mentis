@@ -26,9 +26,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Entries one session's feed keeps, as `run_feed.KEPT`. Only what `activity` and `workers` read is
-/// held.
+/// Entries one session's feed keeps, as `run_feed.KEPT`.
 const KEPT: usize = 300;
+/// Characters one message or thought entry keeps (its tail), as `run_feed.TEXT_KEPT`.
+const TEXT_KEPT: usize = 20_000;
+/// Characters of a tool call's raw input or output kept in its entry, as `run_feed.FIELD_KEPT`.
+const FIELD_KEPT: usize = 2_000;
+/// Characters of `turn_usage` kept in its entry (`_clip(data, 8_000)`).
+const TURN_USAGE_KEPT: usize = 8_000;
 /// Closed sessions kept for their run's observation after the session ends.
 const CLOSED_KEPT: usize = 64;
 /// Recently ended Rust-dispatched runs kept for the same live/read hand-off as Python's service.
@@ -72,7 +77,7 @@ const WORKER_SAID: [&str; 9] = [
 /// A dict, in insertion order, as `{**a, **b}` merges it.
 type Facts = Vec<(String, Py)>;
 
-fn merge(into: &mut Facts, from: &Facts) {
+fn merge(into: &mut Facts, from: &[(String, Py)]) {
     for (key, value) in from {
         match into.iter_mut().find(|(held, _)| held == key) {
             Some((_, held)) => *held = value.clone(),
@@ -126,11 +131,81 @@ fn native_facts(update: &Value) -> (Option<String>, Option<Facts>) {
     (parent, worker)
 }
 
-/// One entry of a feed, as far as `activity` and `workers` read it.
+/// Convert a `serde_json::Value` to `Py`, preserving object order and numeric types.
+fn json_to_py(value: &Value) -> Py {
+    match value {
+        Value::Null => Py::None,
+        Value::Bool(b) => Py::Bool(*b),
+        Value::Number(n) if n.is_i64() || n.is_u64() => Py::int(n),
+        Value::Number(n) => n.as_f64().map_or(Py::None, Py::Float),
+        Value::String(s) => Py::str(s.clone()),
+        Value::Array(items) => Py::List(items.iter().map(json_to_py).collect()),
+        Value::Object(map) => Py::Dict(
+            map.iter()
+                .map(|(k, v)| (k.clone(), json_to_py(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// `run_feed._clip(value, limit)`.
+fn clip(value: Py, limit: usize) -> Py {
+    match value {
+        Py::Str(text) => {
+            if text.chars().count() <= limit {
+                Py::Str(text)
+            } else {
+                let mut cut: String = text.chars().take(limit).collect();
+                cut.push('…');
+                Py::Str(cut)
+            }
+        }
+        Py::Dict(_) | Py::List(_) => {
+            let text = value.dumps();
+            if text.chars().count() <= limit {
+                value
+            } else {
+                let mut cut: String = text.chars().take(limit).collect();
+                cut.push('…');
+                Py::Str(cut)
+            }
+        }
+        other => other,
+    }
+}
+
+/// Keep the last `limit` Unicode scalar values (`text[-TEXT_KEPT:]`).
+fn tail_chars(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        text.to_owned()
+    } else {
+        text.chars().skip(count - limit).collect()
+    }
+}
+
+/// `run_feed._text_of(data)`.
+fn text_of(data: &Value) -> &str {
+    if let Some(text) = data.get("text").and_then(Value::as_str) {
+        return text;
+    }
+    if let Some(text) = data
+        .get("content")
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str)
+    {
+        return text;
+    }
+    ""
+}
+
+/// One entry of a feed, carrying both the summary fields (`activity`/`workers`) and the full
+/// `RunFeed` payload for `GET /api/runs/<run>/feed`.
 #[derive(Clone, Debug)]
 struct Entry {
     id: String,
     kind: &'static str,
+    seq: u64,
     title: Option<String>,
     status: Option<String>,
     started_at: f64,
@@ -139,19 +214,23 @@ struct Entry {
     parent: Option<String>,
     /// This call starts a native worker: what was reported of it.
     worker: Option<Facts>,
+    /// The exact `RunFeed` dict sent in `events`.
+    payload: Py,
 }
 
 impl Entry {
-    fn plain(id: String, kind: &'static str, at: f64) -> Self {
+    fn with_payload(id: String, kind: &'static str, at: f64, payload: Py) -> Self {
         Entry {
             id,
             kind,
+            seq: 0,
             title: None,
             status: None,
             started_at: at,
             at,
             parent: None,
             worker: None,
+            payload,
         }
     }
 }
@@ -175,11 +254,12 @@ struct Placed {
     worker_ended: Option<String>,
 }
 
-/// `RunFeed`, holding what its `activity`, `activity_at` and `workers` are decided from, with the
+/// `RunFeed`, holding the bounded sequenced feed, `activity`, `activity_at`, `workers`, and the
 /// session's `_record_tool` records.
 #[derive(Debug, Default)]
 struct Feed {
     entries: Vec<Entry>,
+    seq: u64,
     n: u64,
     last_text: Option<String>,
     activity: Option<String>,
@@ -190,7 +270,10 @@ struct Feed {
 }
 
 impl Feed {
-    fn put(&mut self, entry: Entry) {
+    fn put(&mut self, mut entry: Entry) {
+        self.seq += 1;
+        entry.seq = self.seq;
+        entry.payload.set("seq", Py::int(self.seq));
         self.entries.retain(|held| held.id != entry.id);
         self.entries.push(entry);
         if self.entries.len() > KEPT {
@@ -233,7 +316,7 @@ impl Feed {
     }
 
     /// `RunFeed._text`.
-    fn text(&mut self, which: &'static str, at: f64) {
+    fn text(&mut self, which: &'static str, text: &str, at: f64) {
         let continues = self
             .last_text
             .as_deref()
@@ -242,12 +325,26 @@ impl Feed {
             .cloned();
         match continues {
             Some(mut last) => {
+                let prev = last
+                    .payload
+                    .get("text")
+                    .and_then(Py::as_str)
+                    .unwrap_or("");
+                let joined = tail_chars(&format!("{prev}{text}"), TEXT_KEPT);
                 last.at = at;
+                last.payload.set("text", Py::Str(joined));
+                last.payload.set("at", Py::Float(at));
                 self.put(last);
             }
             None => {
                 let id = self.fresh(which);
-                self.put(Entry::plain(id.clone(), which, at));
+                let payload = Py::Dict(vec![
+                    ("id".into(), Py::str(&id)),
+                    ("kind".into(), Py::str(which)),
+                    ("at".into(), Py::Float(at)),
+                    ("text".into(), Py::Str(tail_chars(text, TEXT_KEPT))),
+                ]);
+                self.put(Entry::with_payload(id.clone(), which, at, payload));
                 self.last_text = Some(id);
             }
         }
@@ -347,12 +444,22 @@ impl Feed {
             .filter(|tid| !tid.is_empty())
             .unwrap_or_else(|| self.fresh("t"));
         let id = format!("tool-{tid}");
-        let mut entry = self
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| Entry::plain(id.clone(), "tool", at));
-        if let Some(title) = text("title") {
-            entry.title = Some(title);
+        let mut entry = self.get(&id).cloned().unwrap_or_else(|| {
+            let payload = Py::Dict(vec![
+                ("id".into(), Py::str(&id)),
+                ("kind".into(), Py::str("tool")),
+                ("started_at".into(), Py::Float(at)),
+            ]);
+            Entry::with_payload(id.clone(), "tool", at, payload)
+        });
+        if let Some(title_val) = data.get("title").filter(|v| !v.is_null()) {
+            entry.payload.set("title", json_to_py(title_val));
+            if let Some(title) = title_val.as_str() {
+                entry.title = Some(title.to_owned());
+            }
+        }
+        if let Some(kind_val) = data.get("kind").filter(|v| !v.is_null()) {
+            entry.payload.set("tool_kind", json_to_py(kind_val));
         }
         let status = match &placed.status {
             Some(status) => status.clone(),
@@ -360,12 +467,57 @@ impl Feed {
         };
         if let Some(status) = &status {
             entry.status = Some(status.clone());
+            entry.payload.set("status", Py::str(status.clone()));
+        } else if placed.status.is_none()
+            && let Some(status_val) = data.get("status").filter(|v| !v.is_null())
+        {
+            entry.payload.set("status", json_to_py(status_val));
+        }
+        if let Some(raw_in) = data
+            .get("raw_input")
+            .or_else(|| data.get("rawInput"))
+            .filter(|v| !v.is_null())
+        {
+            entry
+                .payload
+                .set("raw_input", clip(json_to_py(raw_in), FIELD_KEPT));
+        }
+        if let Some(raw_out) = data
+            .get("raw_output")
+            .or_else(|| data.get("rawOutput"))
+            .filter(|v| !v.is_null())
+        {
+            entry
+                .payload
+                .set("raw_output", clip(json_to_py(raw_out), FIELD_KEPT));
+        }
+        if let Some(locs) = data
+            .get("locations")
+            .and_then(Value::as_array)
+            .filter(|locs| !locs.is_empty())
+        {
+            let paths: Vec<Py> = locs
+                .iter()
+                .filter_map(|loc| loc.get("path"))
+                .filter(|path| match path {
+                    Value::String(s) => !s.is_empty(),
+                    Value::Null | Value::Bool(false) => false,
+                    _ => true,
+                })
+                .take(10)
+                .map(json_to_py)
+                .collect();
+            entry.payload.set("locations", Py::List(paths));
         }
         if let Some(parent) = &placed.parent {
-            entry.parent = Some(format!("tool-{parent}"));
+            let parent_id = format!("tool-{parent}");
+            entry.parent = Some(parent_id.clone());
+            entry.payload.set("parent", Py::str(parent_id));
         }
         if let Some(worker) = &placed.worker {
-            merge(entry.worker.get_or_insert_with(Vec::new), worker);
+            let held_worker = entry.worker.get_or_insert_with(Vec::new);
+            merge(held_worker, worker);
+            entry.payload.set("worker", Py::Dict(held_worker.clone()));
         }
         if let Some(ended) = &placed.worker_ended {
             let ended_id = format!("tool-{ended}");
@@ -382,10 +534,15 @@ impl Feed {
                     worker.push(("duration_ms".into(), Py::int(ms)));
                     worker.push(("duration_how".into(), Py::str("between-reports")));
                 }
+                let worker_py = Py::Dict(worker.clone());
+                ended.payload.set("status", Py::str("completed"));
+                ended.payload.set("at", Py::Float(at));
+                ended.payload.set("worker", worker_py);
                 self.put(ended);
             }
         }
         entry.at = at;
+        entry.payload.set("at", Py::Float(at));
         let title = entry.title.clone();
         let now_status = entry.status.clone();
         self.put(entry);
@@ -458,7 +615,36 @@ impl Feed {
 
     fn plan(&mut self, data: &Value, at: f64) {
         self.last_text = None;
-        self.put(Entry::plain("plan".into(), "plan", at));
+        let entries: Vec<Py> = data
+            .get("entries")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.is_object())
+            .map(|e| {
+                Py::Dict(vec![
+                    (
+                        "content".into(),
+                        e.get("content").map_or(Py::None, json_to_py),
+                    ),
+                    (
+                        "status".into(),
+                        e.get("status").map_or(Py::None, json_to_py),
+                    ),
+                    (
+                        "priority".into(),
+                        e.get("priority").map_or(Py::None, json_to_py),
+                    ),
+                ])
+            })
+            .collect();
+        let payload = Py::Dict(vec![
+            ("id".into(), Py::str("plan")),
+            ("kind".into(), Py::str("plan")),
+            ("at".into(), Py::Float(at)),
+            ("entries".into(), Py::List(entries)),
+        ]);
+        self.put(Entry::with_payload("plan".into(), "plan", at, payload));
         let step = data
             .get("entries")
             .and_then(Value::as_array)
@@ -478,8 +664,79 @@ impl Feed {
         }
     }
 
-    fn keyed(&mut self, id: &str, kind: &'static str, at: f64) {
-        self.put(Entry::plain(id.into(), kind, at));
+    fn usage(&mut self, data: &Value, at: f64) {
+        let mut usage: Facts = Vec::new();
+        if let Some(map) = data.as_object() {
+            for (k, v) in map {
+                if k == "sessionUpdate" || k == "_meta" {
+                    continue;
+                }
+                if matches!(v, Value::Number(_) | Value::String(_) | Value::Bool(_)) {
+                    usage.push((k.clone(), json_to_py(v)));
+                }
+            }
+            if let Some(cost) = map.get("cost").and_then(Value::as_object)
+                && let Some(amount) = cost
+                    .get("amount")
+                    .filter(|v| matches!(v, Value::Number(_) | Value::Bool(_)))
+            {
+                merge(&mut usage, &[("cost_amount".into(), json_to_py(amount))]);
+                if let Some(currency) = cost.get("currency").and_then(Value::as_str) {
+                    merge(
+                        &mut usage,
+                        &[("cost_currency".into(), Py::str(currency.to_owned()))],
+                    );
+                }
+            }
+        }
+        let payload = Py::Dict(vec![
+            ("id".into(), Py::str("usage")),
+            ("kind".into(), Py::str("usage")),
+            ("at".into(), Py::Float(at)),
+            ("usage".into(), Py::Dict(usage)),
+        ]);
+        self.put(Entry::with_payload("usage".into(), "usage", at, payload));
+    }
+
+    fn turn_usage(&mut self, kept: Facts, at: f64) {
+        let payload = Py::Dict(vec![
+            ("id".into(), Py::str("turn-usage")),
+            ("kind".into(), Py::str("turn_usage")),
+            ("at".into(), Py::Float(at)),
+            ("turn".into(), clip(Py::Dict(kept), TURN_USAGE_KEPT)),
+        ]);
+        self.put(Entry::with_payload(
+            "turn-usage".into(),
+            "turn_usage",
+            at,
+            payload,
+        ));
+    }
+
+    fn permission(
+        &mut self,
+        title: Option<&str>,
+        parent: Option<&str>,
+        outcome: Option<&str>,
+        answered_by: Option<&str>,
+        option: Option<&str>,
+        at: f64,
+    ) {
+        self.last_text = None;
+        let id = self.fresh("permission");
+        let mut fields = vec![
+            ("id".into(), Py::str(&id)),
+            ("kind".into(), Py::str("permission")),
+            ("at".into(), Py::Float(at)),
+            ("title".into(), Py::opt_str(title)),
+        ];
+        if let Some(parent) = parent.filter(|p| !p.is_empty()) {
+            fields.push(("parent".into(), Py::str(format!("tool-{parent}"))));
+        }
+        fields.push(("outcome".into(), Py::opt_str(outcome)));
+        fields.push(("answered_by".into(), Py::opt_str(answered_by)));
+        fields.push(("option".into(), Py::opt_str(option)));
+        self.put(Entry::with_payload(id, "permission", at, Py::Dict(fields)));
     }
 }
 
@@ -913,14 +1170,14 @@ impl Runs {
             .and_then(Value::as_str)
             .map(str::to_owned);
         match kind.as_str() {
-            "agent_message_chunk" => feed.text("message", at),
-            "agent_thought_chunk" => feed.text("thought", at),
+            "agent_message_chunk" => feed.text("message", text_of(update), at),
+            "agent_thought_chunk" => feed.text("thought", text_of(update), at),
             "tool_call" | "tool_call_update" => {
                 feed.last_text = None;
                 status = feed.tool(update, at);
             }
             "plan" => feed.plan(update, at),
-            "usage_update" => feed.keyed("usage", "usage", at),
+            "usage_update" => feed.usage(update, at),
             _ => {}
         }
         let what = event_words(&kind, update, status.as_deref());
@@ -934,13 +1191,27 @@ impl Runs {
 
     /// [`Runs::permission_answered`], on execution node `node`.
     pub fn permission_answered_on(&self, node: &str, session: &str) {
+        self.permission_answered_detail_on(node, session, None, None, None, None, None, now());
+    }
+
+    /// [`Runs::permission_answered_on`] with the permission entry fields `RunFeed` keeps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn permission_answered_detail_on(
+        &self,
+        node: &str,
+        session: &str,
+        title: Option<&str>,
+        parent: Option<&str>,
+        outcome: Option<&str>,
+        answered_by: Option<&str>,
+        option: Option<&str>,
+        at: f64,
+    ) {
         let session = &key(node, session);
-        let at = now();
         let mut inner = self.lock();
         if let Some(held) = inner.sessions.get_mut(session) {
-            held.feed.last_text = None;
-            let id = held.feed.fresh("permission");
-            held.feed.keyed(&id, "permission", at);
+            held.feed
+                .permission(title, parent, outcome, answered_by, option, at);
         }
         inner.event(session, "permission", "permission".into(), at);
     }
@@ -954,29 +1225,34 @@ impl Runs {
     /// [`Runs::turn_ended`], on execution node `node`.
     pub fn turn_ended_on(&self, node: &str, session: &str, result: &Value) {
         let session = &key(node, session);
-        let usage = result
+        let Some(usage) = result
             .get("_meta")
             .and_then(|meta| meta.get("mars/usage"))
-            .and_then(Value::as_object);
-        let kept = usage.is_some_and(|usage| {
-            [
-                "tokens",
-                "tokens_cover",
-                "by_model",
-                "cost",
-                "context",
-                "how",
-            ]
-            .iter()
-            .any(|key| usage.get(*key).is_some_and(|value| !value.is_null()))
-        });
-        if !kept {
+            .and_then(Value::as_object)
+        else {
+            return;
+        };
+        let kept: Facts = [
+            "tokens",
+            "tokens_cover",
+            "by_model",
+            "cost",
+            "context",
+            "how",
+        ]
+        .iter()
+        .filter_map(|key| {
+            let val = usage.get(*key).filter(|value| !value.is_null())?;
+            Some(((*key).to_owned(), json_to_py(val)))
+        })
+        .collect();
+        if kept.is_empty() {
             return;
         }
         let at = now();
         let mut inner = self.lock();
         if let Some(held) = inner.sessions.get_mut(session) {
-            held.feed.keyed("turn-usage", "turn_usage", at);
+            held.feed.turn_usage(kept, at);
         }
         inner.event(session, "turn_usage", "turn_usage".into(), at);
     }
@@ -1083,6 +1359,63 @@ impl Runs {
     /// Moves whenever anything here a reader could see does.
     pub fn version(&self) -> u64 {
         self.lock().version
+    }
+
+    /// `MentisService.agents_run_feed(run, after)`: what this server holds of `run` since
+    /// sequence `after`. `None` when this process does not hold `run`.
+    pub fn feed(&self, run: &str, after: i128) -> Option<Py> {
+        let mut inner = self.lock();
+        inner.bind();
+        let held = inner
+            .dispatch
+            .iter()
+            .flat_map(|(_, dispatch)| dispatch.runs.iter())
+            .chain(inner.native_runs.iter())
+            .find(|r| r.run == run)?;
+        let running = inner.running(&held.instance);
+        let session = inner.latest_session_of(run);
+        let (events, seq, activity, activity_at) = match session {
+            Some(s) => {
+                let events = s
+                    .feed
+                    .entries
+                    .iter()
+                    .filter(|entry| i128::from(entry.seq) > after)
+                    .map(|entry| entry.payload.clone())
+                    .collect();
+                (events, s.feed.seq, s.feed.activity.clone(), s.feed.activity_at)
+            }
+            None => (Vec::new(), 0, None, None),
+        };
+        let stop = mentis_ops::pyjson::loads(held.stop.text()).unwrap_or(Py::None);
+        let outcome = mentis_ops::pyjson::loads(held.outcome.text()).unwrap_or(Py::None);
+        let permissions: Vec<Py> = held
+            .permissions
+            .iter()
+            .map(|p| mentis_ops::pyjson::loads(p.text()).unwrap_or(Py::None))
+            .collect();
+        let permission = permissions.first().cloned().unwrap_or(Py::None);
+        Some(Py::Dict(vec![
+            ("run".into(), Py::str(run)),
+            ("held_here".into(), Py::Bool(true)),
+            ("running".into(), Py::Bool(running)),
+            (
+                "performing_since".into(),
+                held.performing_since.map_or(Py::None, Py::Float),
+            ),
+            ("ended_at".into(), held.ended_at.map_or(Py::None, Py::Float)),
+            ("activity".into(), Py::opt_str(activity.as_deref())),
+            (
+                "activity_at".into(),
+                activity_at.map_or(Py::None, Py::Float),
+            ),
+            ("stop".into(), stop),
+            ("outcome".into(), outcome),
+            ("permission".into(), permission),
+            ("permissions".into(), Py::List(permissions)),
+            ("events".into(), Py::List(events)),
+            ("next".into(), Py::int(seq)),
+        ]))
     }
 
     /// `Conversations.active_execution_rows` and `MentisService.run_observations`, as the front holds
@@ -1389,7 +1722,7 @@ mod tests {
     #[test]
     fn activity_follows_run_feed_s_rules() {
         let mut feed = Feed::default();
-        feed.text("message", 1.0);
+        feed.text("message", "", 1.0);
         assert_eq!(feed.activity.as_deref(), Some("Writing"));
         feed.tool(
             &json!({"toolCallId": "a", "title": "Read  AGENTS.md", "status": "in_progress"}),
@@ -1397,7 +1730,7 @@ mod tests {
         );
         assert_eq!(feed.activity.as_deref(), Some("Read AGENTS.md"));
         // Text while a tool runs leaves the tool's words.
-        feed.text("message", 3.0);
+        feed.text("message", "", 3.0);
         assert_eq!(feed.activity.as_deref(), Some("Read AGENTS.md"));
         feed.tool(
             &json!({"toolCallId": "b", "title": "Edit x", "status": "pending"}),

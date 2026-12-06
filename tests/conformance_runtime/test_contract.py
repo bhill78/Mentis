@@ -211,38 +211,19 @@ MARS_LIMIT_KEYS = {"startup_s", "idle_s", "hard_s", "permission_s", "cancel_grac
 
 
 def test_a_deadline_reaches_mars_as_a_limit_it_accepts(tmp_path):
-    """Python-oracle unit test (retired Python `D.dispatch` + in-process `ScriptedExecution`):
-    a request's deadline is MARS's `hard_s`; `timeout_s` was refused by Rust MARS
-    ("unknown limit 'timeout_s'"), so every run with a deadline failed to open.
-
-    NOTE (native gap, recorded as MIGRATION DEFECT): this test exercises the Python oracle
-    only, NOT native Rust dispatch. Native `mentis-server` (`crates/mentis-server/src/agent_post.rs`)
-    does not yet accept `dispatch[].deadline_s` (answering `503 CapabilityUnavailable` /
-    `record-only-post-shape` in Python-free core) or translate it to `mars/limits.hard_s`.
-    Once native dispatch supports `deadline_s`, re-bind this test onto `Rig`."""
-    from mentis.web import _State, dispatch as D, fixture
-    from tests.conformance_runtime.rig import ScriptedExecution
-    corpus = tmp_path / "corpus"
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    built = fixture.build(str(corpus))
-    owner = built["who"]["@brian"]
-    svc_ref: dict = {}
-    execution = ScriptedExecution(PROFILES["claude"], svc_ref)
-    state = _State(str(corpus), str(workspace), answers_at="http://127.0.0.1:0",
-                   execution=execution)
-    svc_ref["svc"] = state.agents
+    """Native dispatch carries `deadline_s` to MARS as its accepted `hard_s` limit."""
+    from tests.conformance_runtime.rig import Rig
+    rig = Rig("claude", root=tmp_path, profile=PROFILES["claude"])
     try:
-        cid = state.cv.open_conversation("deadline", attributed_to=owner)
-        who = state.cv.create_participant("@Timed")
-        state.cv.join(who, cid, attributed_to=owner)
-        turn = state.cv.say(cid, owner, [__import__("mentis.conversation", fromlist=["text"]).text("do it")])
-        exp = state.cv.expect(turn, of=who, kind="result", by=owner, conversation=cid)
-        D.dispatch(state, conversation=cid, turn=turn, participant=who, work="do it",
-                   expectation=exp, runtime="claude", deadline_s=120)
-        spec = execution.performed[-1]
+        cid = rig.conversation("deadline")
+        who = rig.participant(cid, "@Timed")
+        out = rig.post(f"/api/conversations/{cid}/turns",
+                       {"author": rig.owner, "text": "do it", "action": "ask-participant",
+                        "dispatch": [{"participant": who, "runtime": "claude",
+                                      "deadline_s": 120}]})
+        rig.wait_runs_ended(out["expectations"][0], 1, timeout=60)
+        spec = rig.execution.performed[-1]
         assert spec.limits == {"hard_s": 120.0}
         assert set(spec.limits) <= MARS_LIMIT_KEYS
     finally:
-        state.agents.close()
-        state.corpus.close()
+        rig.close()

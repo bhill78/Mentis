@@ -740,7 +740,21 @@ pub(crate) fn coordinate_work(
     if grant.scope == crate::session_grant::SESSION_SCOPE {
         return fwd("a hand-started session's coordination, which this does not answer");
     }
-    let request = match text(args, "expectation")? {
+    // `affected` reads one request: "affected on X" names it in `on` as naturally as in
+    // `expectation` (e2e S4 on TEST: a run named it in `on`, read its own request instead and
+    // concluded nothing depended on X). Both, naming different requests, is refused.
+    let (named, on) = (text(args, "expectation")?, text(args, "on")?);
+    if text(args, "action")? == "affected" && !named.is_empty() && !on.is_empty() && named != on {
+        return Ok(structured(
+            "coordinate_work",
+            "arguments",
+            format!("affected reads one request: `expectation` names {named} and `on` names {on}; name it once"),
+            vec!["coordinate_work: name the request once, in `expectation` or `on`".into()],
+            None,
+        ));
+    }
+    let subject = if text(args, "action")? == "affected" && named.is_empty() { on } else { named };
+    let request = match subject {
         "" => match &w.parent {
             Some(parent) => parent.clone(),
             None => {

@@ -28,8 +28,8 @@ use super::selection;
 use super::start::{self, StartContext, StartDecision, StartIdentity};
 use super::workspace;
 use super::{
-    Cancellation, Mars, NativeOpen, NativeOutcome, NodeOffer, Placement, PromptSpec, RunSpec,
-    TimedUpdate,
+    Cancellation, Mars, NativeErrorKind, NativeOpen, NativeOutcome, NodeOffer, Placement,
+    PromptSpec, RunSpec, TimedUpdate,
 };
 
 pub enum GrantContext {
@@ -110,6 +110,10 @@ pub struct PreparedDispatch {
     said_work: Option<String>,
     /// What the run counts against the owner's capacity policy when it is registered.
     charge: super::control::Charge,
+    /// The caller's `deadline_s`, as sent, which a held start keeps for its release.
+    said_deadline: Option<Py>,
+    /// Automatic placement may replace one unreachable remote node only when no node was fixed.
+    replacement_allowed: bool,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -122,12 +126,14 @@ pub struct PreparedLifecycle {
     continuity: super::continuity::Decision,
     after_start_steps: Vec<(String, Py)>,
     tooling: (super::tooling::Facts, super::tooling::ConsentOptions),
+    replacement_allowed: bool,
     /// Set for a run whose session is sent rules a narrowed consent would leave stale.
     watch: Option<(LivePolicy, super::stale::Compiled)>,
     /// The server's Window, whose render engine checks the reply the run's end writes.
     window: Option<std::sync::Arc<mentis_ops::window::Window>>,
     said_work: Option<String>,
     charge: super::control::Charge,
+    said_deadline: Option<Py>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -143,6 +149,13 @@ pub enum DispatchOutcome {
 }
 
 impl PreparedLifecycle {
+    /// The caller owns the offer catalogue and disables replacement on the second attempt.
+    #[must_use]
+    pub fn replacement_allowed(mut self, allowed: bool) -> Self {
+        self.replacement_allowed = self.replacement_allowed && allowed;
+        self
+    }
+
     /// Check the reply this run's end writes with `window`'s render engine, ask any choice
     /// written into it, and say both on the end act (`rendering`). The server always does.
     #[must_use]
@@ -174,7 +187,12 @@ impl PreparedLifecycle {
                 })
             }
             super::drain::Admission::Held { drain, expired } => {
-                let record = hold_record(&self.start.record, &drain, self.said_work.as_deref())?;
+                let record = hold_record(
+                    &self.start.record,
+                    &drain,
+                    self.said_work.as_deref(),
+                    self.said_deadline.as_ref(),
+                )?;
                 let DurableStart {
                     writer,
                     check,
@@ -218,6 +236,8 @@ impl PreparedLifecycle {
         let writer = self.start.writer.clone();
         let run = start.id.clone();
         let request = start.caused_by.clone().unwrap_or_default();
+        let workspace = self.run.cwd.clone();
+        let replacement_allowed = self.replacement_allowed;
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
                 let resumed = session
@@ -233,7 +253,7 @@ impl PreparedLifecycle {
                     let Some(continuation) = self.continuation_prompt else {
                         let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
                         let outcome = session.refuse(error.clone(), None).await;
-                        return before_start_outcome(writer, &start, outcome, error);
+                        return before_start_outcome(writer, &start, outcome, error, false);
                     };
                     prompt.prompt = continuation;
                 }
@@ -250,7 +270,7 @@ impl PreparedLifecycle {
                     .and_then(|meta| meta.get(super::tooling::NODE_DENY_META));
                 if let Err(error) = options.applied_on_node(report) {
                     let outcome = session.refuse(error.clone(), None).await;
-                    return before_start_outcome(writer, &start, outcome, error);
+                    return before_start_outcome(writer, &start, outcome, error, false);
                 }
                 let reported = super::tooling::reported(
                     session
@@ -259,6 +279,32 @@ impl PreparedLifecycle {
                         .as_ref()
                         .and_then(|opened| opened.pointer("/result/_meta")),
                 );
+                // EACH PERMISSION REQUEST IS READ AS PYTHON READS IT: the runtime's message made
+                // into the reader's request, with the session's shell and where its commands
+                // start, from what MARS reported and the shell calls the session has made.
+                let session_facts = std::sync::Arc::new(std::sync::Mutex::new(
+                    permissions::SessionFacts::new(Some(&workspace), reported.as_ref()),
+                ));
+                let observed = session_facts.clone();
+                let mut on_update = std::mem::replace(&mut prompt.on_update, Box::new(|_| {}));
+                prompt.on_update = Box::new(move |update| {
+                    if let Ok(mut facts) = observed.lock() {
+                        facts.observe(&update.message);
+                    }
+                    on_update(update)
+                });
+                let mut permission = std::mem::replace(
+                    &mut prompt.permission,
+                    Box::new(|_| unreachable!("replaced before the prompt is sent")),
+                );
+                prompt.permission = Box::new(move |message| {
+                    let request = match session_facts.lock() {
+                        Ok(facts) => facts.request(message),
+                        // Unreadable facts: where a shell command starts is not known.
+                        Err(_) => permissions::SessionFacts::default().request(message),
+                    };
+                    permission(&request)
+                });
                 let effective = super::tooling::effective(reported.as_ref(), &facts, &options);
                 prompt.prompt = super::tooling::with_tooling(
                     &prompt.prompt,
@@ -275,7 +321,7 @@ impl PreparedLifecycle {
                     Ok(end) => end,
                     Err(error) => {
                         let outcome = session.refuse(error.clone(), None).await;
-                        return before_start_outcome(writer, &start, outcome, error);
+                        return before_start_outcome(writer, &start, outcome, error, false);
                     }
                 };
                 let halt = cancellation.clone();
@@ -288,7 +334,7 @@ impl PreparedLifecycle {
                     Ok(controlled) => controlled,
                     Err(error) => {
                         let outcome = session.refuse(error.clone(), None).await;
-                        return before_start_outcome(writer, &start, outcome, error);
+                        return before_start_outcome(writer, &start, outcome, error, false);
                     }
                 };
                 let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -342,7 +388,7 @@ impl PreparedLifecycle {
                     .as_ref()
                     .map(|error| format!("{:?}: {}", error.kind, error.message))
                     .unwrap_or_else(|| "MARS ended while opening without an error".into());
-                before_start_outcome(writer, &start, outcome, error)
+                before_start_outcome(writer, &start, outcome, error, replacement_allowed)
             }
         }
     }
@@ -352,6 +398,7 @@ fn hold_record(
     start: &ActRecord,
     drain: &super::drain::DrainSnapshot,
     said_work: Option<&str>,
+    said_deadline: Option<&Py>,
 ) -> Result<ActRecord, String> {
     let request = start
         .caused_by
@@ -387,15 +434,16 @@ fn hold_record(
                     ("phase", Py::str(phase)),
                 ]),
             ),
-            ("dispatch", held_dispatch(start, said_work)),
+            ("dispatch", held_dispatch(start, said_work, said_deadline)),
         ])),
         ..ActRecord::default()
     })
 }
 
 /// The dispatch a held start would have made, as its release makes it: with why it says it
-/// starts, and the caller's words where it was given any (`_held_dispatch` keeps both).
-fn held_dispatch(start: &ActRecord, said_work: Option<&str>) -> Py {
+/// starts, and the caller's words where it was given any (`_held_dispatch` keeps both), with the
+/// caller's `deadline_s` as it was said (`_held_dispatch` keeps every JSON keyword).
+fn held_dispatch(start: &ActRecord, said_work: Option<&str>, said_deadline: Option<&Py>) -> Py {
     let detail = start.detail.as_ref();
     let resumed_from = detail
         .and_then(|detail| detail.get("dispatch_admission"))
@@ -422,6 +470,9 @@ fn held_dispatch(start: &ActRecord, said_work: Option<&str>) -> Py {
     if let Some(work) = said_work {
         held.set("work", Py::str(work));
     }
+    if let Some(deadline) = said_deadline {
+        held.set("deadline_s", deadline.clone());
+    }
     held
 }
 
@@ -430,6 +481,7 @@ fn before_start_outcome(
     start: &ActRecord,
     outcome: NativeOutcome,
     error: String,
+    replacement_allowed: bool,
 ) -> super::coordinator::CoordinatedOutcome {
     let raw = outcome
         .error
@@ -448,32 +500,84 @@ fn before_start_outcome(
             format!("; MARS: {}", raw.chars().take(600).collect::<String>())
         }
     );
-    let audit = failure::record(
-        FailureIdentity {
-            id: fresh_operation_id(),
-            at: now(),
-            participant: start.actor.clone(),
-            conversation: start.conversation.clone().unwrap_or_default(),
-            turn: start.turn.clone().unwrap_or_default(),
-            request: start.caused_by.clone().unwrap_or_default(),
-        },
-        "selection-or-summon",
-        &error,
-        requested(start),
-        None,
-        raw,
-    )
-    .and_then(|record| {
-        BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
-            .commit()
-            .map(|_| ())
-    });
+    let retrying = replacement_allowed && replacement_node(&outcome).is_some();
+    let audit = if retrying {
+        record_replacement_attempt(writer, start, &outcome, &error, raw)
+    } else {
+        failure::record(
+            FailureIdentity {
+                id: fresh_operation_id(),
+                at: now(),
+                participant: start.actor.clone(),
+                conversation: start.conversation.clone().unwrap_or_default(),
+                turn: start.turn.clone().unwrap_or_default(),
+                request: start.caused_by.clone().unwrap_or_default(),
+            },
+            "selection-or-summon",
+            &error,
+            requested(start),
+            None,
+            raw,
+        )
+        .and_then(|record| {
+            BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
+                .commit()
+                .map(|_| ())
+        })
+    };
     super::coordinator::CoordinatedOutcome {
         outcome,
         start: None,
         end: None,
         record_error: audit.err(),
     }
+}
+
+/// A remote placement that disappeared or did not answer before the session opened may be
+/// replaced. Runtime/provider/auth refusals are decisions, and a local failure is not hidden by
+/// silently moving the work elsewhere.
+pub(crate) fn replacement_node(outcome: &NativeOutcome) -> Option<&str> {
+    let error = outcome.error.as_ref()?;
+    (outcome.session.is_none()
+        && outcome.placement.node != super::LOCAL
+        && matches!(
+            error.kind,
+            NativeErrorKind::Timeout | NativeErrorKind::Transport | NativeErrorKind::StalePlacement
+        ))
+    .then_some(outcome.placement.node.as_str())
+}
+
+fn record_replacement_attempt(
+    writer: Writer,
+    start: &ActRecord,
+    outcome: &NativeOutcome,
+    error: &str,
+    traceback: String,
+) -> Result<(), String> {
+    let record = ActRecord {
+        id: fresh_operation_id(),
+        at: now(),
+        actor: start.actor.clone(),
+        act: "dispatch-attempt-failed".into(),
+        conversation: start.conversation.clone(),
+        turn: start.turn.clone(),
+        caused_by: start.caused_by.clone(),
+        because: Some(error.to_owned()),
+        detail: Some(pyjson::dict([
+            ("stage", Py::str("selection-or-summon")),
+            ("before_execution_started", Py::Bool(true)),
+            ("requested", requested(start)),
+            ("failed_node", Py::str(&outcome.placement.node)),
+            ("failed_runtime", Py::str(&outcome.placement.runtime)),
+            ("replacement_pending", Py::Bool(true)),
+            ("traceback", Py::str(traceback)),
+        ])),
+        ..ActRecord::default()
+    };
+    writer
+        .run(move |tx| tx.append_act(&record))
+        .map(|_| ())
+        .map_err(|error| format!("replacement attempt was not recorded: {error}"))
 }
 
 impl PreparedDispatch {
@@ -496,6 +600,18 @@ impl PreparedDispatch {
     /// The caller's words for the task, kept on a held start for its release.
     pub fn with_said_work(mut self, work: Option<String>) -> Self {
         self.said_work = work;
+        self
+    }
+
+    /// The caller's `deadline_s`: the session's `mars/limits.hard_s` where it sets one
+    /// (`agents_perform`), and kept as said on a held start for its release.
+    pub fn with_said_deadline(mut self, said: &super::handoff::CallerSaid) -> Self {
+        if let Some(hard_s) = said.hard_s() {
+            self.run
+                .meta
+                .insert("mars/limits".into(), serde_json::json!({"hard_s": hard_s}));
+        }
+        self.said_deadline = said.deadline_s.clone();
         self
     }
 
@@ -587,6 +703,9 @@ impl PreparedDispatch {
         let mut facts = self.tooling;
         facts.consent = serde_json::from_str(&consent_projection.dumps())
             .map_err(|error| format!("the run's consent is not readable: {error}"))?;
+        if let Some(why) = super::tooling::unenforced(&facts, &consent.mode) {
+            return Err(why);
+        }
         let consent_options = super::tooling::consent_options(&facts);
         if let Some(options) = self
             .run
@@ -713,6 +832,7 @@ impl PreparedDispatch {
         Ok(PreparedLifecycle {
             charge: self.charge,
             said_work: self.said_work,
+            said_deadline: self.said_deadline,
             run: self.run,
             start,
             prompt,
@@ -720,6 +840,7 @@ impl PreparedDispatch {
             continuity,
             after_start_steps: self.after_start_steps,
             tooling: (facts, consent_options),
+            replacement_allowed: self.replacement_allowed,
             watch,
             window: None,
         })
@@ -769,6 +890,7 @@ pub fn compose_decided(
             "native production composition owns mars/options, mars/mcp and mars/consent".into(),
         );
     }
+    let replacement_allowed = request.selection.node.is_none();
     let offer = offers
         .iter()
         .find(|offer| {
@@ -926,6 +1048,7 @@ pub fn compose_decided(
     let charge = super::control::Charge {
         live: super::capacity_policy::Live {
             runtime: selected.placement.runtime.clone(),
+            node: selected.placement.node.clone(),
             names: running
                 .map(|model| super::capacity_policy::names_on(backend, &model))
                 .unwrap_or_default(),
@@ -1030,6 +1153,7 @@ pub fn compose_decided(
     Ok(PreparedDispatch {
         charge,
         said_work: None,
+        said_deadline: None,
         node_denies,
         tooling,
         start,
@@ -1044,6 +1168,7 @@ pub fn compose_decided(
         continuity_previous: request.continuity_previous,
         resumed_from: request.resumed_from,
         after_start_steps: request.after_start_steps,
+        replacement_allowed,
     })
 }
 
@@ -1311,9 +1436,9 @@ mod tests {
     fn before_start_evidence_keeps_the_authored_constraints() {
         let workspace = std::env::temp_dir();
         let grants = NativeGrants::default();
-        let mut request = request(workspace);
-        request.context.requires = vec!["call_mentis_tools".into()];
-        let prepared = compose(&[offer()], &grants, request).unwrap();
+        let mut authored_request = request(workspace);
+        authored_request.context.requires = vec!["call_mentis_tools".into()];
+        let prepared = compose(&[offer()], &grants, authored_request).unwrap();
         assert_eq!(
             requested(&prepared.start),
             pyjson::dict([
@@ -1322,6 +1447,16 @@ mod tests {
                 ("effort", Py::None),
                 ("requires", Py::List(vec![Py::str("call_mentis_tools")])),
             ])
+        );
+        assert!(prepared.replacement_allowed);
+
+        let grants = NativeGrants::default();
+        let mut fixed = request(std::env::temp_dir());
+        fixed.selection.node = Some(LOCAL.into());
+        let fixed = compose(&[offer()], &grants, fixed).unwrap();
+        assert!(
+            !fixed.replacement_allowed,
+            "a node the request fixed is never substituted"
         );
     }
 
@@ -1341,7 +1476,7 @@ mod tests {
             held_starts: 1,
             children_admitted: 0,
         };
-        let hold = hold_record(&prepared.start, &drain, Some("the words")).unwrap();
+        let hold = hold_record(&prepared.start, &drain, Some("the words"), None).unwrap();
         assert_eq!(hold.act, super::super::holds::HELD);
         assert_eq!(hold.caused_by, prepared.start.caused_by);
         let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();
@@ -1354,5 +1489,61 @@ mod tests {
             !dispatch.dumps().contains("capability"),
             "an inert durable hold never stores its dropped door secret"
         );
+        assert!(dispatch.get("deadline_s").is_none(), "no deadline was said");
+    }
+
+    /// `dispatch[].deadline_s` reaches MARS as `mars/limits.hard_s` (`agents_perform`), only
+    /// where a positive number was said, and a held start keeps it as said for its release.
+    #[test]
+    fn a_said_deadline_is_the_sessions_hard_limit_and_a_hold_keeps_it() {
+        let grants = NativeGrants::default();
+        let said = |deadline: Option<Py>| super::super::handoff::CallerSaid {
+            deadline_s: deadline,
+            ..Default::default()
+        };
+        let prepared = compose(&[offer()], &grants, request(std::env::temp_dir()))
+            .unwrap()
+            .with_said_deadline(&said(Some(Py::int(120))));
+        assert_eq!(prepared.run.meta["mars/limits"], json!({"hard_s": 120.0}));
+        assert_eq!(prepared.said_deadline, Some(Py::int(120)));
+        let drain = super::super::drain::DrainSnapshot {
+            id: "drain-native".into(),
+            since: 1_796_300_300.0,
+            by: "ent-owner".into(),
+            reason: "deployment".into(),
+            phase: super::super::drain::Phase::Draining,
+            expires_at: 1_796_300_900.0,
+            lasts: Duration::from_secs(600),
+            extended: 0,
+            held_starts: 1,
+            children_admitted: 0,
+        };
+        let hold =
+            hold_record(&prepared.start, &drain, None, prepared.said_deadline.as_ref()).unwrap();
+        let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();
+        assert_eq!(dispatch.get("deadline_s"), Some(&Py::int(120)));
+
+        for (deadline, hard_s) in [
+            (None, None),
+            (Some(Py::None), None),
+            (Some(Py::int(0)), None),
+            (Some(Py::int(-5)), None),
+            (Some(Py::str("120")), None),
+            (Some(Py::Bool(false)), None),
+            (Some(Py::Bool(true)), Some(json!({"hard_s": 1.0}))),
+            (Some(Py::Float(2.5)), Some(json!({"hard_s": 2.5}))),
+            (Some(Py::Float(f64::INFINITY)), None),
+        ] {
+            // One grant per execution: each case composes under its own registry.
+            let grants = NativeGrants::default();
+            let prepared = compose(&[offer()], &grants, request(std::env::temp_dir()))
+                .unwrap()
+                .with_said_deadline(&said(deadline.clone()));
+            assert_eq!(
+                prepared.run.meta.get("mars/limits").cloned(),
+                hard_s,
+                "deadline_s {deadline:?}"
+            );
+        }
     }
 }

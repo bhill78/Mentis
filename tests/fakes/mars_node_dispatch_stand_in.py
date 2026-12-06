@@ -25,7 +25,10 @@ class NodeDispatchAgent(ScriptedAgent):
                 "name": "Remote production stand-in",
                 "available": True,
                 "host": os.uname().nodename if hasattr(os, "uname") else "",
-                "contract": {"execution_modes": {
+                # N3: MARS reports what it runs unasked (none here); without the report
+                # the runtime is not known to enforce a consent that asks.
+                "contract": {"capabilities": {"permission_enforcement": {"unasked": []}},
+                             "execution_modes": {
                     "default": "sandboxed",
                     "modes": {"sandboxed": {
                         "state": "supported",

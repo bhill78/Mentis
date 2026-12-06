@@ -147,6 +147,8 @@ pub struct Rule {
     pub method: Option<String>,
     pub pattern: Pattern,
     pub owner: Owner,
+    /// Whether a case this native handler does not answer may be sent to Python.
+    pub python_handler: bool,
 }
 
 /// The answer to "who has this request".
@@ -247,6 +249,7 @@ impl RouteTable {
                 method: (rule.method != "*").then_some(rule.method),
                 pattern,
                 owner: rule.owner,
+                python_handler: rule.python_handler,
             });
         }
         // stable: file order settles nothing that matters, because exact duplicates are refused
@@ -275,6 +278,23 @@ impl RouteTable {
             }
         }
         Decision::Python { rule: None }
+    }
+
+    /// Whether the matching rule says a native handler may hand an unanswered case to Python.
+    /// An unmatched request is Python's, as before.
+    pub fn python_handler(&self, method: &str, path: &str) -> bool {
+        self.rules.iter().find(|rule| {
+            rule.method.as_deref().is_none_or(|wanted| wanted == method)
+                && rule.pattern.matches(path)
+        }).is_none_or(|rule| rule.python_handler)
+    }
+
+    /// Whether this installation routes any compatibility surface to a Python capability host.
+    /// The shipped no-Python table declares those catch-alls unavailable instead.
+    pub fn python_upstream(&self) -> bool {
+        !self.rules.iter().any(|rule| {
+            rule.owner == Owner::Unavailable && rule.id.starts_with("python-capability-host-")
+        })
     }
 }
 
@@ -414,6 +434,7 @@ mod tests {
     #[test]
     fn the_shipped_default_owns_r1_s_routes_and_python_keeps_the_rest() {
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
+        assert!(t.python_upstream());
         for (path, handler) in [
             ("/api/pulse", "pulse"),
             ("/fluid/api/topics", "topics"),
@@ -424,10 +445,14 @@ mod tests {
         ] {
             assert_eq!(t.decide("GET", path), Decision::Rust { handler }, "{path}");
         }
+        // Claimed, and left to an attached Python by the front itself (`front/server.rs`).
+        assert_eq!(
+            t.decide("GET", "/api/server"),
+            Decision::Rust { handler: "server" }
+        );
         for path in [
-            "/api/server",
             "/api/pulse/",
-            "/fluid/api/runs",
+            "/fluid/api/settings",
             "/fluid/api/topics/",
         ] {
             assert!(
@@ -446,15 +471,150 @@ mod tests {
         }
     }
 
+    /// `docs/rust/PY-RETIREMENT.md`: the routes TEST answered at least 100 times in the counted
+    /// span with no compatibility forward are retired -- their cases are answered here even with
+    /// Python attached -- and no other route is, since none other has that evidence.
+    #[test]
+    fn the_shipped_default_retires_python_only_for_the_measured_routes() {
+        const RETIRED: &[(&str, &str, &str)] = &[
+            ("pulse", "GET", "/api/pulse"),
+            ("conversation-fields", "GET", "/api/conversations/c-1"),
+            ("capacity", "GET", "/api/capacity"),
+            ("conversation-turns-compat", "POST", "/api/conversations/c-1/turns"),
+            ("activity", "GET", "/api/activity"),
+            ("latest", "GET", "/fluid/api/latest"),
+            ("turns", "GET", "/api/turns"),
+            ("thread-view", "GET", "/api/conversations/c-1/thread/t-1"),
+            ("changes", "GET", "/fluid/api/changes"),
+            ("anchors", "GET", "/fluid/api/anchors"),
+            ("api-participants", "GET", "/api/participants"),
+            ("brain-identity", "GET", "/api/brain"),
+            ("ladder-adopted", "GET", "/api/ladder/adopted"),
+            ("ladder-items", "GET", "/api/ladder/items"),
+            ("fluid-participants", "GET", "/fluid/api/participants"),
+            ("magnet-collection-new", "GET", "/fluid/api/magnets/m-1/collection/new"),
+            ("working", "GET", "/api/working"),
+            // Round 2 (pyretire 40cfed8f): native exercise and zero forwards on batch-B TEST, the
+            // span and counts in docs/rust/PY-RETIREMENT.md "Round 2". After the R2 correction only
+            // the three reads below that decline nothing but another path (or availability) remain, with the Needs You
+            // progress pair, which Python never had a handler for.
+            ("needs-you-brain", "GET", "/fluid/api/needs-you/brain"),
+            ("needs-you-progress", "GET", "/fluid/api/needs-you/progress"),
+            ("fluid-needs-progress", "POST", "/fluid/api/needs-you/progress"),
+            ("presentation", "GET", "/api/presentation"),
+            ("presentation-picture", "GET", "/api/presentation/pictures/x-1"),
+            // Batch E (E-1): what a Work may be granted. Native from the start; Python never had it.
+            ("authority", "GET", "/api/authority"),
+        ];
+        let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
+        assert!(t.python_upstream());
+        for (handler, method, path) in RETIRED {
+            assert_eq!(t.decide(method, path), Decision::Rust { handler }, "{path}");
+            assert!(!t.python_handler(method, path), "{handler} is retired");
+        }
+        let retired: Vec<&str> = t
+            .rules
+            .iter()
+            .filter(|rule| !rule.python_handler)
+            .map(|rule| rule.id.as_str())
+            .collect();
+        let mut expected: Vec<&str> = RETIRED.iter().map(|(id, _, _)| *id).collect();
+        let mut got = retired.clone();
+        expected.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, expected, "only the measured routes are retired");
+        // Still handed to Python: forwarded on TEST, too little traffic, not measured there, or (the
+        // Magnet perspective write) a compatibility case zero forwards does not erase.
+        for (method, path) in [
+            // KEPT FOR PYTHON (coordinator 12-05 00:25, R2 blocker): retired in round 2, but each
+            // handler can still decline a case on a real record, which must reach an attached
+            // Python rather than end "not supported" (docs/rust/PY-RETIREMENT.md, "R2 correction").
+            ("GET", "/fluid/api/posts"),
+            ("POST", "/fluid/api/conversations"),
+            ("POST", "/api/artifacts"),
+            ("GET", "/api/artifacts/sha256/ab"),
+            ("GET", "/api/execution"),
+            ("GET", "/fluid/api/magnets/m-1/collection"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives/p-1"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives/p-1/history"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives/p-1/intents/i-1"),
+            ("GET", "/api/references"),
+            ("GET", "/api/conversations"),
+            ("GET", "/fluid/api/needs-you/about"),
+            ("POST", "/api/conversations/c-1/participants"),
+            ("GET", "/fluid/api/runs"),
+            ("GET", "/api/work"),
+            ("GET", "/api/who/ent-1"),
+            ("GET", "/api/work/w-1"),
+            ("POST", "/fluid/api/magnets/m-1/perspectives/p-1/prepare"),
+            ("POST", "/fluid/api/posts"),
+            ("POST", "/api/conversations"),
+            ("GET", "/api/personas"),
+            ("POST", "/api/worker"),
+            ("GET", "/"),
+        ] {
+            assert!(t.python_handler(method, path), "{method} {path}");
+        }
+    }
+
     #[test]
     fn the_no_python_table_keeps_rust_routes_and_declares_compatibility_unavailable() {
         let t = RouteTable::parse(NO_PYTHON_TABLE, crate::HANDLERS).unwrap();
+        assert!(!t.python_upstream());
+        assert!(!t.python_handler("POST", "/api/worker"));
         assert_eq!(
             t.decide("GET", "/api/pulse"),
             Decision::Rust { handler: "pulse" }
         );
         assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/decisions"),
+            Decision::Rust {
+                handler: "needs-you-decisions"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/about"),
+            Decision::Rust {
+                handler: "needs-you-about"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/api/runs/opr-1/feed"),
+            Decision::Rust {
+                handler: "run-feed"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/runs"),
+            Decision::Rust {
+                handler: "fluid-runs"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/work"),
+            Decision::Rust {
+                handler: "fluid-work"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/brain"),
+            Decision::Rust {
+                handler: "needs-you-brain"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/home/activity"),
+            Decision::Rust {
+                handler: "home-activity"
+            }
+        );
+        assert_eq!(
             t.decide("GET", "/api/server"),
+            Decision::Rust { handler: "server" }
+        );
+        assert_eq!(
+            t.decide("GET", "/api/kinds-nobody-claims"),
             Decision::Unavailable {
                 capability: "python-capability-host-api"
             }
@@ -470,8 +630,22 @@ mod tests {
             ("/api/worker/session", "worker-session"),
             ("/api/worker/session/end", "worker-session-end"),
             ("/api/detached/resume/report", "detached-report"),
+            ("/api/personas", "personas-create"),
+            ("/api/conversations/c-1/instructions", "conversation-instructions"),
+            ("/api/participants/p-1/rename", "participant-rename"),
+            ("/api/participants/p-1/runtime-default", "participant-runtime-default"),
+            ("/api/participants/p-1/designated-persona", "participant-designated-persona"),
         ] {
             assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
+        }
+        for table in [NO_PYTHON_TABLE, DEFAULT_TABLE] {
+            let table = RouteTable::parse(table, crate::HANDLERS).unwrap();
+            assert_eq!(
+                table.decide("GET", "/api/conversations/c-1/governs"),
+                Decision::Rust {
+                    handler: "conversation-governs"
+                }
+            );
         }
         for (method, path, handler) in [
             ("POST", "/api/sources/plan", "source-plan"),
@@ -526,8 +700,15 @@ mod tests {
             ("/fluid/api/latest", "latest"),
             ("/fluid/api/changes", "changes"),
             ("/fluid/api/home/needs-you", "home-needs-you"),
+            ("/fluid/api/home/activity", "home-activity"),
+            ("/fluid/api/needs-you/brain", "needs-you-brain"),
             ("/fluid/api/needs-you/items", "needs-you-items"),
+            ("/fluid/api/needs-you/decisions", "needs-you-decisions"),
+            ("/fluid/api/needs-you/about", "needs-you-about"),
             ("/api/working", "working"),
+            ("/api/runs/opr-1/feed", "run-feed"),
+            ("/fluid/api/runs", "fluid-runs"),
+            ("/fluid/api/work", "fluid-work"),
             ("/api/work/opr-1", "work-detail"),
             ("/api/activity", "activity"),
             (

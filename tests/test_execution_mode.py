@@ -330,7 +330,7 @@ def test_the_superseded_policy_route_is_gone(world):
 # -- the real dispatch, on the offline conformance rig -------------------------------------
 
 def _rig_ask(rig, cid, who, **spec):
-    """The owner asks `who`: the message is the work (the native door takes no `work` override)."""
+    """The owner asks `who`; a dispatch may override the post's shared words with `work`."""
     out = rig.post(f"/api/conversations/{cid}/turns",
                    {"author": rig.owner, "text": "build it", "action": "ask-participant",
                     "dispatch": [{"participant": who, **spec}]})
@@ -399,6 +399,8 @@ def test_the_native_server_refuses_a_mode_the_runtime_chosen_later_lacks(tmp_pat
         assert not rig.runs(exp) and not rig.execution.performed
         failed = rig.failures(exp)[0]
         assert failed["detail"]["before_execution_started"] is True
+        assert failed["detail"]["stage"] == "execution-mode"
+        assert failed["because"].startswith("PermissionError: ")
         assert "does not support execution mode sandboxed" in failed["because"]
     finally:
         rig.close()

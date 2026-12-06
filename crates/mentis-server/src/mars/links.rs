@@ -197,7 +197,7 @@ impl Links {
     fn data(&self, held: &mut Held) -> Result<Value, String> {
         let unset = || {
             format!(
-                "no owner credential is set at {}: set it first (python -m mentis.owner_auth set)",
+                "no owner credential is set at {}: set it first (mentis owner set --config <configuration file>)",
                 self.credential.display()
             )
         };
@@ -278,6 +278,8 @@ impl Links {
     /// name, the code's secret). Only the secret's digest is kept.
     pub fn pair(&self, label: &str) -> Result<(String, String), String> {
         let mut held = self.lock();
+        let _credential = mentis_install::owner_auth::CredentialLock::acquire(&self.credential)
+            .map_err(|e| format!("cannot lock the credential: {e}"))?;
         // a rewrite reads the file afresh: what it writes back is the file as it is now
         *held = None;
         let mut data = self.data(&mut held)?;
@@ -317,6 +319,8 @@ impl Links {
             return Err(refused());
         }
         let mut held = self.lock();
+        let _credential = mentis_install::owner_auth::CredentialLock::acquire(&self.credential)
+            .map_err(|e| format!("cannot lock the credential: {e}"))?;
         // a rewrite reads the file afresh: what it writes back is the file as it is now
         *held = None;
         let mut data = self.data(&mut held)?;
@@ -422,6 +426,8 @@ impl Links {
     /// End node `node`'s tokens. How many were ended.
     pub fn revoke(&self, node: &str) -> Result<usize, String> {
         let mut held = self.lock();
+        let _credential = mentis_install::owner_auth::CredentialLock::acquire(&self.credential)
+            .map_err(|e| format!("cannot lock the credential: {e}"))?;
         // a rewrite reads the file afresh: what it writes back is the file as it is now
         *held = None;
         let mut data = self.data(&mut held)?;

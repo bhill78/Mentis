@@ -1,7 +1,7 @@
 """Run the runtime-conformance scenarios against one runtime (round 2, O9 / program §12).
 
     python tools/runtime_conformance.py --runtime claude [--model sonnet]
-        [--scenarios main,failure,cancellation,continuity,delegation,malformed_outcome]
+        [--scenarios main,failure,cancellation,continuity,own_mentis_tools,delegation,malformed_outcome]
         [--mars "<path to mars.exe> stdio"]   (or MENTIS_CONFORMANCE_MARS; required live)
         [--root <throwaway folder>]          (or MENTIS_CONFORMANCE_ROOT; required)
         [--port 8841]
@@ -76,7 +76,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--runtime", required=True)
     ap.add_argument("--model", default=None)
-    ap.add_argument("--scenarios", default="main,failure,cancellation,continuity")
+    ap.add_argument("--scenarios", default="main,failure,cancellation,continuity,own_mentis_tools")
     ap.add_argument("--mars", default=os.environ.get(MARS_ENV) or None,
                     help=f"the MARS command (live runs; default ${MARS_ENV})")
     ap.add_argument("--root", default=os.environ.get(ROOT_ENV) or None,

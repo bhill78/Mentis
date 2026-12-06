@@ -14,7 +14,10 @@ from urllib.parse import urlsplit
 TYPES = ("artifact_approval", "action_approval", "choice", "free_response")
 STAGES = ("design", "implementation", "integration", "deployment", "other")
 PRESENTATION_KEYS = {"version", "type", "scope", "stages", "primary",
-                     "primary_reason", "supporting", "applies_when", "steps"}
+                     "primary_reason", "supporting", "applies_when", "steps",
+                     "summary", "group", "recommended"}
+#: `presentation.recommended`: the answer the asker recommends, and why.
+RECOMMENDED_KEYS = {"answer", "because"}
 #: `presentation.steps`: what the owner must do, in order, written out.
 STEPS_MAX, STEP_MAX = 20, 600
 
@@ -30,7 +33,34 @@ SAYS = {
     "steps_array_1_to_20":
         "presentation.steps is a list of 1 to 20 steps, each a non-blank "
         "string of at most 600 characters, in the order the owner does them",
+    "one_question_per_decision":
+        "ask one question per decision: this text asks several. Put each "
+        "independent question in its own entry of `questions`, with its own "
+        "options and recommendation, and keep `because` an explanation",
+    "options_belong_in_options":
+        "the answers to choose from are written into the text as (a), (b), "
+        "...: give them as `options` (each a label and its consequence) with "
+        "presentation.type \"choice\", so the owner can pick one",
+    "recommended_not_an_option":
+        "presentation.recommended.answer must be the label of one of the "
+        "question's options",
 }
+
+#: A question mark that ends a sentence (never one inside an address).
+_ASKS = re.compile(r"\?(?=\s|$)")
+#: Answers lettered in the text: "(a)" and "(b)".
+_LETTERED = (re.compile(r"\(a\)", re.I), re.compile(r"\(b\)", re.I))
+
+
+def several_questions(text) -> bool:
+    """Whether text asks more than one question: two or more question marks
+    that end a sentence."""
+    return len(_ASKS.findall(text or "")) >= 2
+
+
+def lettered_answers(text) -> bool:
+    """Whether text lists answers to choose from as (a), (b)."""
+    return all(r.search(text or "") for r in _LETTERED)
 
 
 class InvalidDecision(ValueError):
@@ -133,6 +163,10 @@ def validate_question(raw, *, because=None, path="question", authoring=True):
            "because": text(raw.get("because", because), path + ".because", 2000)}
     if authoring and out["question"] and not self_contained(out["question"]):
         bad(path + ".question", "self_contained_question_required")
+    if authoring and out["question"] and several_questions(out["question"]):
+        bad(path + ".question", "one_question_per_decision")
+    if authoring and out["because"] and several_questions(out["because"]):
+        bad(path + ".because", "one_question_per_decision")
     opts = raw.get("options")
     if isinstance(opts, str):
         try:
@@ -198,6 +232,25 @@ def validate_question(raw, *, because=None, path="question", authoring=True):
                     or any(not isinstance(x, str) or not x.strip()
                            or len(x.strip()) > STEP_MAX for x in steps)):
                 bad(p + ".steps", "steps_array_1_to_20")
+        for k, limit in (("summary", 200), ("group", 120)):
+            if k in meta:
+                text(meta[k], p + "." + k, limit)
+        if "recommended" in meta:
+            rec = meta["recommended"]
+            if not isinstance(rec, dict):
+                bad(p + ".recommended", "object")
+            else:
+                for k in sorted(rec.keys() - RECOMMENDED_KEYS, key=str):
+                    bad(p + ".recommended." + str(k), "unknown_key")
+                answer = text(rec.get("answer"), p + ".recommended.answer", 200)
+                text(rec.get("because"), p + ".recommended.because", 1000)
+                labels = [o["label"].casefold() for o in out.get("options") or []
+                          if isinstance(o.get("label"), str)]
+                if answer and labels and answer.casefold() not in labels:
+                    bad(p + ".recommended.answer", "recommended_not_an_option")
+        if (authoring and opts is None and typ != "choice"
+                and lettered_answers((out["question"] or "") + " " + (out["because"] or ""))):
+            bad(path + ".options", "options_belong_in_options")
         if typ == "free_response" and "options" in raw:
             bad(path + ".options", "omit_for_free_response")
         if typ == "choice" and opts is None:
@@ -206,9 +259,14 @@ def validate_question(raw, *, because=None, path="question", authoring=True):
                 r"approve (?:this|the) work[?.! ]*", out["question"] or "", re.I):
             bad(path + ".question", "specific_approval_question_required")
         out["presentation"] = copy.deepcopy(meta)
-        for k in ("scope", "primary_reason", "applies_when"):
+        for k in ("scope", "primary_reason", "applies_when", "summary", "group"):
             if isinstance(out["presentation"].get(k), str):
                 out["presentation"][k] = out["presentation"][k].strip()
+        rec = out["presentation"].get("recommended")
+        if isinstance(rec, dict):
+            for k in ("answer", "because"):
+                if isinstance(rec.get(k), str):
+                    rec[k] = rec[k].strip()
         if isinstance(out["presentation"].get("steps"), list):
             out["presentation"]["steps"] = [x.strip() if isinstance(x, str) else x
                                             for x in out["presentation"]["steps"]]
@@ -362,7 +420,22 @@ SCHEMA = {"type": "object", "description": "Version 1 author-supplied decision p
                                                   "each step written out with the exact values, "
                                                   "names, addresses and commands it needs -- "
                                                   "never only a link to where they are.",
-                                   "items": {"type": "string", "minLength": 1, "maxLength": STEP_MAX}}},
+                                   "items": {"type": "string", "minLength": 1, "maxLength": STEP_MAX}},
+                         "summary": {"type": "string", "minLength": 1, "maxLength": 200,
+                                     "description": "What is being decided, in one short line: "
+                                                    "what the owner reads in Needs You before "
+                                                    "opening anything."},
+                         "group": {"type": "string", "minLength": 1, "maxLength": 120,
+                                   "description": "The topic this decision is listed under with "
+                                                  "related ones (same words for the same group). "
+                                                  "Grouped decisions are still answered one by one."},
+                         "recommended": {"type": "object",
+                                         "description": "The answer you recommend and why. With "
+                                                        "options, `answer` is one option's label.",
+                                         "properties": {
+                                             "answer": {"type": "string", "minLength": 1, "maxLength": 200},
+                                             "because": {"type": "string", "minLength": 1, "maxLength": 1000}},
+                                         "required": ["answer", "because"], "additionalProperties": False}},
           "required": ["version", "type", "scope", "stages", "primary"], "additionalProperties": False}
 
 QUESTION_SCHEMA = {"type": "object", "properties": {

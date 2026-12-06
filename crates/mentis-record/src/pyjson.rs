@@ -172,6 +172,48 @@ pub fn dumps_compact(value: &Py, sort_keys: bool) -> String {
     out
 }
 
+/// `json.dumps(value, indent=indent)`: [`Py::dumps`] laid out one item to a line.
+pub fn dumps_indented(value: &Py, indent: usize) -> String {
+    fn go(value: &Py, indent: usize, depth: usize, out: &mut String) {
+        let line = |depth: usize, out: &mut String| {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', indent * depth));
+        };
+        match value {
+            Py::List(items) if !items.is_empty() => {
+                out.push('[');
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    line(depth + 1, out);
+                    go(item, indent, depth + 1, out);
+                }
+                line(depth, out);
+                out.push(']');
+            }
+            Py::Dict(items) if !items.is_empty() => {
+                out.push('{');
+                for (at, (key, item)) in items.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    line(depth + 1, out);
+                    write_string(key, out);
+                    out.push_str(": ");
+                    go(item, indent, depth + 1, out);
+                }
+                line(depth, out);
+                out.push('}');
+            }
+            other => other.write(out),
+        }
+    }
+    let mut out = String::new();
+    go(value, indent, 0, &mut out);
+    out
+}
+
 /// A `dict` from a literal list of fields.
 pub fn dict<const N: usize>(fields: [(&str, Py); N]) -> Py {
     Py::Dict(

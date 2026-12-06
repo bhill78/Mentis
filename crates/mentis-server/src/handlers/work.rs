@@ -2,17 +2,47 @@
 //! work: `work_overview.overview(..., kept=view)` then `result_destinations.overview`
 //! ([`crate::work_api`]).
 //!
-//! Python's: another viewer (it projects for them afresh), a model that is behind, failed or not
-//! built (Python then adds `standing`), an item Python words, a query value this doesn't read
-//! exactly as Python does (Python refuses some of them with 400), a page citing a record.
+//! A model that is behind or failed is answered as it stands, saying so in `standing`, as Python
+//! does -- except one brought up to before a permanent deletion, which still holds the erased
+//! work: that one, like a model not built yet, is waited for, and past the lane's patience the
+//! asker is told busy. A read a deletion's commit refuses is made again once it has committed
+//! (Python answers it 500).
+//!
+//! Python's: another viewer (it projects for them afresh), an item Python words, a query value
+//! this doesn't read exactly as Python does (Python refuses some of them with 400), a page citing
+//! a record.
 
-use mentis_ops::current_work::WAIT;
-use mentis_ops::ReadClass;
+use std::time::Instant;
 
-use super::query::Query;
+use mentis_ops::current_work::tail::cursor_text;
+use mentis_ops::current_work::{Model, NotCurrent, WAIT};
+use mentis_ops::{OpError, ReadClass};
+use mentis_record::pyjson::{self, Py};
+use mentis_record::{Flow, Param, Position};
+
+use super::query::{Query, from_read_error};
 use super::{Ask, Context, Door, Reply, Route};
 use crate::artifacts::Rec;
+use crate::conversation_erasure::CommitMark;
 use crate::work_api::{Asked, overview, owner_binding, parse_since};
+
+/// A permanent deletion written after an `operational.seq`.
+const DELETED_SINCE: &str = "SELECT 1 FROM operational INDEXED BY idx_operational_act \
+    WHERE act = 'conversation-deleted' AND seq > ?1 LIMIT 1";
+/// This handler's own statements, for the plan check.
+pub const STATEMENTS: [&str; 1] = [DELETED_SINCE];
+
+/// One attempt at a work read.
+enum Read {
+    Answered(String),
+    /// Where Python answers it.
+    NotOwned,
+    /// No model that may be answered from yet.
+    NotYet,
+    /// A model still warming past the patience declined it: it may not have evaluated what it
+    /// declined yet (availability, not a request shape).
+    Warming,
+}
 
 pub const ROUTE: Route = Route {
     name: "work",
@@ -40,23 +70,104 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
     if ask.path != "/api/work" {
         return Reply::NotOwned;
     }
-    match work_json(&*context.record, &context.current_work, &context.brain, &ask.query) {
-        Some(body) => Reply::Answer {
-            status: 200,
-            content_type: "application/json",
-            body: body.into_bytes(),
-        },
-        None => Reply::NotOwned,
+    around_commits(context, |patience| {
+        read_work(&*context.record, &context.current_work, &context.brain, &ask.query, patience)
+    })
+}
+
+/// `read`, made again where a permanent deletion's commit was in its way: until that has
+/// committed the ledger gate refuses every scope. A gate with no commit behind it is the refusal
+/// it is for every read.
+fn around_commits(context: &Context, read: impl Fn(Instant) -> Read) -> Reply {
+    let patience = Instant::now() + crate::pressure::patience();
+    loop {
+        let commits = CommitMark::take(&context.brain);
+        let got = read(patience);
+        if let Read::Answered(body) = got {
+            return Reply::Answer {
+                status: 200,
+                content_type: "application/json",
+                body: body.into_bytes(),
+            };
+        }
+        if commits.overlapped() {
+            let left = patience.saturating_duration_since(Instant::now());
+            if left.is_zero() || !commits.over(left) {
+                return Reply::Busy;
+            }
+            continue;
+        }
+        if let Err(error) = context.record.read_scope(ReadClass::Foreground) {
+            return from_read_error(OpError::from(error));
+        }
+        return match got {
+            Read::NotYet => Reply::Busy,
+            Read::Warming => Reply::Unavailable,
+            _ => Reply::NotOwned,
+        };
     }
 }
 
-/// `GET /api/work?<query>`'s body, or `None` where Python answers it.
+/// `GET /api/work?<query>`'s body, or `None` where there is none here.
 pub fn work_json(
     record: &dyn mentis_record::RecordReader,
     current_work: &mentis_ops::current_work::CurrentWork,
     brain_root: &std::path::Path,
     query: &str,
 ) -> Option<String> {
+    match read_work(record, current_work, brain_root, query, Instant::now()) {
+        Read::Answered(body) => Some(body),
+        Read::NotOwned | Read::NotYet | Read::Warming => None,
+    }
+}
+
+/// The same read with a real request's bounded patience (a cold-start regression/measurement).
+#[doc(hidden)]
+pub fn work_json_wait(
+    record: &dyn mentis_record::RecordReader,
+    current_work: &mentis_ops::current_work::CurrentWork,
+    brain_root: &std::path::Path,
+    query: &str,
+    wait: std::time::Duration,
+) -> Option<String> {
+    match read_work(record, current_work, brain_root, query, Instant::now() + wait) {
+        Read::Answered(body) => Some(body),
+        Read::NotOwned | Read::NotYet | Read::Warming => None,
+    }
+}
+
+/// The overview of one moment of the model, with what its page's binding reads.
+type Overviewed = (Py, std::sync::Arc<mentis_ops::current_work::relations::Relations>);
+
+fn read_work(
+    record: &dyn mentis_record::RecordReader,
+    current_work: &mentis_ops::current_work::CurrentWork,
+    brain_root: &std::path::Path,
+    query: &str,
+    patience: Instant,
+) -> Read {
+    match parsed(record, query) {
+        Some((query, owner, since, limit)) => {
+            let runtime_why_not = current_work.projector().and_then(|p| p.runtime_why_not());
+            let asked = Asked {
+                viewer: owner.as_deref(),
+                conversation: query.first("conversation").filter(|c| !c.is_empty()),
+                completed_since: since.0,
+                active_since: since.1,
+                limit,
+                runtime_why_not,
+                observes: current_work.observes(),
+            };
+            from_model(record, current_work, brain_root, &asked, patience)
+        }
+        None => Read::NotOwned,
+    }
+}
+
+type Parsed = (Query, Option<String>, (Option<f64>, Option<f64>), Option<i64>);
+
+/// The query as asked by the owner, or `None` where Python reads it.
+fn parsed(record: &dyn mentis_record::RecordReader, query: &str) -> Option<Parsed> {
     let query = Query::parse(query)?;
     let owner = {
         let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
@@ -79,30 +190,139 @@ pub fn work_json(
         Some(at) => Some(at.ok()?),
     };
     let limit = limit_of(query.first("limit")).ok()?;
-    let runtime_why_not = current_work.projector().and_then(|p| p.runtime_why_not());
-    let asked = Asked {
-        viewer: viewer.as_deref(),
-        conversation: query.first("conversation").filter(|c| !c.is_empty()),
-        completed_since,
-        active_since,
-        limit,
-        runtime_why_not,
-        observes: current_work.observes(),
-    };
-    let (answer, relations) = current_work
-        .current(record, WAIT, |model| {
-            overview(model, &asked).map(|a| (a, model.relations.clone()))
-        })
-        .ok()?
-        .ok()?;
+    Some((query, viewer, (completed_since, active_since), limit))
+}
+
+/// The page from the model brought up to the record, or from the model as it stands.
+fn from_model(
+    record: &dyn mentis_record::RecordReader,
+    current_work: &mentis_ops::current_work::CurrentWork,
+    brain_root: &std::path::Path,
+    asked: &Asked,
+    patience: Instant,
+) -> Read {
+    let read = |model: &Model| overview(model, asked).map(|a| (a, model.relations.clone()));
+    current_work.prioritize_conversation(asked.conversation);
+    loop {
+        let why = match current_work.current(record, WAIT, read) {
+            Ok(Ok(got)) => return bound(record, brain_root, got, None),
+            Ok(Err(_)) if current_work.is_warming() && Instant::now() < patience => {
+                if current_work.refresh_bounded(record).is_ok() { continue; }
+                return Read::NotOwned;
+            }
+            // Still warming past the lane's patience: what it declines may be what it has not
+            // evaluated yet, a transient state, never an unsupported shape (coordinator 12-05
+            // 00:25). Availability: an attached Python answers it as before; without Python it is
+            // the retryable "nothing was done" answer.
+            Ok(Err(_)) if current_work.is_warming() => return Read::Warming,
+            Ok(Err(_)) => return Read::NotOwned,
+            Err(why) => why,
+        };
+        let held = current_work.with(|model| {
+            model.map(|m| (m.cursor, read(m), m.trunks.clone(), m.trunks.ids()))
+        });
+        if let Some((cursor, got, trunks, ids)) = held {
+            let failed = match why {
+                NotCurrent::Failed(failed) => Some(failed),
+                NotCurrent::Behind { .. } | NotCurrent::NotReady => None,
+            };
+            match standing(record, cursor, trunks, &ids, asked.conversation, failed) {
+                Ok(Some(standing)) => {
+                    return match got {
+                        Ok(got) => bound(record, brain_root, got, standing),
+                        Err(_) => Read::NotOwned,
+                    };
+                }
+                // it predates a permanent deletion: only the rebuilt model answers
+                Ok(None) => {}
+                Err(_) => return Read::NotOwned,
+            }
+        }
+        // nothing to wait for where the record itself can't be read
+        if record.read_scope(ReadClass::Foreground).is_err() {
+            return Read::NotOwned;
+        }
+        if Instant::now() >= patience {
+            return Read::NotYet;
+        }
+    }
+}
+
+/// `CurrentWork.standing` of a model at `cursor`: `Some(None)` where it is current, `None` where
+/// a permanent deletion was written after it, so that what it holds may not be said.
+fn standing(
+    record: &dyn mentis_record::RecordReader,
+    cursor: Position,
+    trunks: mentis_ops::current_work::trunks::Trunks,
+    held: &[String],
+    conversation: Option<&str>,
+    failed: Option<String>,
+) -> Result<Option<Option<Py>>, OpError> {
+    let mut scope = record.read_scope(ReadClass::Foreground)?;
+    let mut deleted = false;
+    scope.query(DELETED_SINCE, &[Param::Integer(cursor.operational as i64)], &mut |_| {
+        deleted = true;
+        Ok(Flow::Stop)
+    })?;
+    if deleted {
+        return Ok(None);
+    }
+    let now = scope.position();
+    let behind = now.entry > cursor.entry
+        || now.operational > cursor.operational
+        || now.delivery > cursor.delivery;
+    if !behind && failed.is_none() {
+        return Ok(Some(None));
+    }
+    let mut out = pyjson::dict([
+        ("as_of", Py::Str(cursor_text(cursor))),
+        ("record_at", Py::Str(cursor_text(now))),
+        ("behind", Py::Bool(behind)),
+        ("failed", Py::opt_str(failed.as_deref())),
+    ]);
+    if let Some(since) =
+        crate::brief_op::new_requests(scope.as_mut(), cursor, trunks, held, conversation)?
+    {
+        let rows = since
+            .iter()
+            .map(|act| {
+                pyjson::dict([
+                    ("expectation", Py::str(&act.id)),
+                    ("turn", Py::opt_str(act.turn.as_deref())),
+                    ("conversation", Py::opt_str(act.conversation.as_deref())),
+                ])
+            })
+            .collect();
+        out.set("recorded_since", Py::List(rows));
+    }
+    Ok(Some(Some(out)))
+}
+
+/// `result_destinations.overview` of the page, and `standing` where it is said.
+fn bound(
+    record: &dyn mentis_record::RecordReader,
+    brain_root: &std::path::Path,
+    (answer, relations): Overviewed,
+    standing: Option<Py>,
+) -> Read {
     let found = |id: &str| relations.found(id);
-    let brain = crate::front::brain::key(brain_root, record).ok()?;
-    // the files the page cites, described as they are now (Python reads them after its overview)
-    let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
-    let mut rec = Rec::reading(scope.as_mut(), brain_root);
-    owner_binding(&mut rec, &answer, brain.as_deref(), &found)
-        .ok()
-        .map(|out| out.dumps())
+    let out = (|| {
+        let brain = crate::front::brain::key(brain_root, record).ok()?;
+        // the files the page cites, described as they are now (Python reads them after its
+        // overview)
+        let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
+        let mut rec = Rec::reading(scope.as_mut(), brain_root);
+        owner_binding(&mut rec, &answer, brain.as_deref(), &found).ok()
+    })();
+    match out {
+        Some(mut out) => {
+            if let Some(standing) = standing {
+                out.set("standing", standing);
+            }
+            Read::Answered(out.dumps())
+        }
+        None => Read::NotOwned,
+    }
 }
 
 /// `GET /api/work/<id>`: the owner's drawer.
@@ -110,6 +330,13 @@ pub const DETAIL: Route = Route {
     name: "work-detail",
     door: Door::Api,
     answer: answer_detail,
+};
+
+/// `GET /fluid/api/work?ids=`: each requested expectation as it now reads.
+pub const FLUID_WORK: Route = Route {
+    name: "fluid-work",
+    door: Door::FluidGet,
+    answer: fluid_work,
 };
 
 fn answer_detail(context: &Context, ask: &Ask) -> Reply {
@@ -120,14 +347,13 @@ fn answer_detail(context: &Context, ask: &Ask) -> Reply {
     if raw.is_empty() || raw.contains(['/', '%']) {
         return Reply::NotOwned;
     }
-    match detail_json(&*context.record, &context.current_work, &context.brain, raw, &ask.query) {
-        Some(body) => Reply::Answer {
-            status: 200,
-            content_type: "application/json",
-            body: body.into_bytes(),
-        },
-        None => Reply::NotOwned,
-    }
+    around_commits(context, |_| {
+        match detail_json(&*context.record, &context.current_work, &context.brain, raw, &ask.query)
+        {
+            Some(body) => Read::Answered(body),
+            None => Read::NotOwned,
+        }
+    })
 }
 
 /// `GET /api/work/<id>?<query>`'s body, or `None` where Python answers it (another viewer, a
@@ -195,6 +421,49 @@ pub fn detail_json(
     crate::work_api::detail_binding(&mut rec, &item, brain.as_deref(), &found)
         .ok()
         .map(|out| out.dumps())
+}
+
+fn fluid_work(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/work" {
+        return Reply::NotOwned;
+    }
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let ids = match super::window::ids_named(q.first("ids"), "ids") {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    // each item is worded by what is observed running, so only a front that holds that answers
+    if super::working::held(context).is_none() {
+        return super::working::unheld(context);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let mut scope = match context.record.read_scope(ReadClass::Foreground) {
+        Ok(scope) => scope,
+        Err(mentis_record::RecordError::ScopeExpired) => return Reply::Busy,
+        Err(_) => return Reply::Unavailable,
+    };
+    match crate::work_api::fluid_work_by_ids(
+        scope.as_mut(),
+        context.snapshots.runs(),
+        &context.brain,
+        &ids,
+        now,
+    ) {
+        Ok(body) => Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body: body.dumps().into_bytes(),
+        },
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("fluid-work native projection declined: {why}");
+            Reply::NotOwned
+        }
+        Err(crate::artifacts::Stop::Write(_)) => Reply::Unavailable,
+    }
 }
 
 #[cfg(test)]

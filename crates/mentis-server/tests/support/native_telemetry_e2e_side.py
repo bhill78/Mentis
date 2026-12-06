@@ -73,6 +73,8 @@ ACCEPTED["end.detail.timing.steps.start_committed"] = (
 # runtime and why it was not eligible (owner, 2026-11-29); `refusal.failure_class` is compared.
 ACCEPTED["refusal.delivery-failed.because"] = (
     "native node-then-runtime refusal words (owner requirement: why, per runtime)")
+ACCEPTED["refusal.delivery-failed.detail.reason"] = (
+    "the same refusal words as `because` (B3b copies them into detail.reason)")
 ACCEPTED["refusal.delivery-failed.detail.traceback"] = "a Python traceback; native has none to give"
 
 #: OPEN: native does not yet record what the Python dispatcher records. Each is a parity defect M4
@@ -399,6 +401,38 @@ def _measured(detail):
     return json.dumps(value, sort_keys=True) if text else value
 
 
+def _enforce_consent(act: dict, out: list) -> None:
+    """R1.1, native only by design: a run whose consent asks requires a runtime MARS does not report
+    as running tools unasked. Native's start must record exactly that requirement, held by every
+    runtime it judged; exactly those members are then set aside, so any other difference in
+    `requires` or `eligibility` still shows. Python's reference records neither."""
+    detail = act["detail"]
+    text = isinstance(detail, str)
+    value = json.loads(detail) if text else detail
+    inputs = value.get("selection_inputs") or {}
+    requires = inputs.get("requires") or []
+    judged = inputs.get("eligibility") or {}
+    held = all(v.get("enforce_consent") == {
+        "evidence": f"MARS lists {name} with enforce_consent", "scope": name,
+        "verdict": "supported"} for name, v in judged.items())
+    if requires.count("enforce_consent") != 1 or not judged or not held:
+        out.append({"path": "start.enforce_consent", "what": "native's consent requirement",
+                    "native": {"requires": requires, "eligibility": judged}})
+        return
+    requires.remove("enforce_consent")
+    # The same member inside the list an "unestablished capability" disclosure names; a disclosure
+    # about that requirement alone has no Python counterpart and is left to show.
+    disclosed = inputs.get("disclosed") or []
+    for i, line in enumerate(disclosed):
+        if isinstance(line, str):
+            disclosed[i] = line.replace("', 'enforce_consent']", "']").replace("['enforce_consent', '", "['")
+    for v in judged.values():
+        del v["enforce_consent"]
+    if not any(judged.values()):
+        del inputs["eligibility"]
+    act["detail"] = json.dumps(value, sort_keys=True) if text else value
+
+
 def _compare_acts(a: dict, b: dict, nn, pn, path: str, out: list) -> None:
     for column in COLUMNS:
         _diff(nn(_column(a, column)), pn(_column(b, column)), f"{path}.{column}", out)
@@ -431,6 +465,7 @@ def _compare(native_root: str, python_root: str) -> None:
                     "audit": [a for a in run["after"] if a["act"] == AUDIT]}
              for side, run in (("native", native), ("python", python))},
             indent=1, sort_keys=True, default=str), encoding="utf-8")
+    _enforce_consent(native["start"], out)
     for name in ("start", "end"):
         _compare_acts(native[name], python[name], nn, pn, name, out)
     # Every act after the start, in order, every column. The managed delivery audit is paired

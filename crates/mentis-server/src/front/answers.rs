@@ -30,6 +30,7 @@ pub fn phrase(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        410 => "Gone",
         // Python 3.13's. `door.json` holds an activation's to these words on every Python.
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
@@ -101,6 +102,27 @@ fn status_block(code: u16, message: &str, closing: bool) -> String {
         out.push_str("Connection: close\r\n");
     }
     out
+}
+
+/// The head `_export` sends before copying its temporary archive.
+pub fn download_head(length: u64, filename: &str) -> Vec<u8> {
+    let mut head = status_block(200, phrase(200), false);
+    head.push_str(&format!(
+        "Content-Type: application/zip\r\nContent-Length: {length}\r\n\
+         Content-Disposition: attachment; filename=\"{filename}\"\r\n\
+         Cache-Control: no-store\r\n\r\n"
+    ));
+    head.into_bytes()
+}
+
+/// The head of a node binary's download (`GET /api/node/binaries/...`).
+pub fn binary_head(length: u64) -> Vec<u8> {
+    let mut head = status_block(200, phrase(200), false);
+    head.push_str(&format!(
+        "Content-Type: application/octet-stream\r\nContent-Length: {length}\r\n\
+         Cache-Control: no-store\r\n\r\n"
+    ));
+    head.into_bytes()
 }
 
 /// `_Handler._send`. A status of 400 or more closes, and so does an answer whose request's body
@@ -177,6 +199,65 @@ pub fn send_artifact(
         bytes,
         closes: closing || client_closes,
     }
+}
+
+/// An answer whose headers after `Content-Length` are exactly these, in this order: for a route
+/// whose own answer sets them (`front::artifact_serve`). Closes as [`send`] does.
+pub fn send_exactly(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+    headers: &[(&str, &str)],
+) -> Written {
+    let closing = code >= 400 || body_unread;
+    let mut head = status_block(code, phrase(code), closing);
+    head.push_str(&format!(
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
+        body.len()
+    ));
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    Written {
+        bytes,
+        closes: closing || client_closes,
+    }
+}
+
+/// A presentation picture has the artifact protections. Its verified bytes are immutable and
+/// privately cacheable; refusals keep Python's artifact-route `no-store` answer.
+pub fn send_presentation_picture(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+) -> Written {
+    if code != 200 {
+        return send_artifact(code, content_type, body, body_unread, client_closes);
+    }
+    let closing = body_unread;
+    let mut head = status_block(code, phrase(code), closing);
+    head.push_str(&format!(
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: sandbox; default-src 'none'; img-src data:; \
+         style-src 'unsafe-inline'\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n\
+         Cache-Control: private, max-age=31536000, immutable\r\n\r\n",
+        body.len()
+    ));
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    Written { bytes, closes: closing || client_closes }
 }
 
 /// `_send` with a JSON payload.
@@ -471,6 +552,20 @@ pub fn capability_unavailable(capability: &str, body_unread: bool) -> Written {
     send_json(503, &body, body_unread, true)
 }
 
+/// A native route reached a compatibility shape after its Python handler was deliberately
+/// retired. This is terminal input feedback, not an availability failure and not retryable.
+pub fn unsupported_shape(reason: &str) -> Written {
+    let words = format!(
+        "This request shape is not supported in this installation ({reason}); nothing was done."
+    );
+    let body = format!(
+        "{{\"error\": {}, \"kind\": \"UnsupportedShape\", \"reason\": {}}}",
+        json_string(&words),
+        json_string(reason)
+    );
+    send_json(422, &body, false, true)
+}
+
 /// Too many of the front's forwarded reads are already waiting on Python, so this one wasn't sent.
 /// `contracts/route-table.md`, "Forwarded reads". Nothing was done, so asking again is safe.
 pub fn busy(retry_after_s: u64) -> Written {
@@ -677,6 +772,22 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_presentation_picture_has_python_s_protections_and_cache_rule() {
+        assert_eq!(
+            without_date(&send_presentation_picture(200, "image/png", b"png", false, false)),
+            "HTTP/1.1 200 OK\r\nServer: BaseHTTP/0.6 Python/3.12.10\r\nContent-Type: image/png\r\n\
+             Content-Length: 3\r\nX-Content-Type-Options: nosniff\r\n\
+             Content-Security-Policy: sandbox; default-src 'none'; img-src data:; \
+             style-src 'unsafe-inline'\r\nCross-Origin-Resource-Policy: same-origin\r\n\
+             Referrer-Policy: no-referrer\r\nCache-Control: private, max-age=31536000, immutable\r\n\r\npng"
+        );
+        assert_eq!(
+            without_date(&send_presentation_picture(404, "application/json", b"{}", false, false)),
+            without_date(&send_artifact(404, "application/json", b"{}", false, false))
+        );
+    }
+
+    #[test]
     fn a_success_stays_open_unless_something_closes_it() {
         assert!(!send_json(200, "{}", false, false).closes);
         assert!(!text(&send_json(200, "{}", false, false)).contains("Connection"));
@@ -686,5 +797,13 @@ mod tests {
         let unread = send_json(200, "{}", true, false);
         assert!(unread.closes);
         assert!(text(&unread).contains("Connection: close\r\n"));
+    }
+
+    #[test]
+    fn an_unsupported_shape_is_terminal_and_names_its_forward_reason() {
+        let answer = text(&unsupported_shape("a material Kind Python words"));
+        assert!(answer.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"), "{answer}");
+        assert!(answer.contains("\"kind\": \"UnsupportedShape\""), "{answer}");
+        assert!(answer.contains("\"reason\": \"a material Kind Python words\""), "{answer}");
     }
 }

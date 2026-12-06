@@ -10,6 +10,7 @@ pub mod answers;
 pub mod brain;
 pub mod checks;
 mod capacity;
+mod execution;
 mod connection;
 mod deployed;
 mod detached_door;
@@ -26,13 +27,19 @@ pub mod latency;
 mod oidc;
 pub mod owner;
 mod owner_http;
+mod owner_operations;
+mod needs_progress;
 mod participants;
+mod persona;
+pub mod artifact_serve;
 mod stage;
 pub mod perspective;
 mod perspective_grounded;
 mod perspective_evidence;
 pub mod post;
 mod probe;
+mod release;
+mod server;
 mod session_door;
 pub mod snapshot;
 pub mod source;
@@ -40,6 +47,8 @@ mod governance;
 pub mod tail;
 pub mod write_door;
 mod dispatch;
+pub mod jobs;
+mod erasure;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -249,6 +258,9 @@ pub struct Shared {
     pub(crate) mars: Arc<crate::mars::Mars>,
     /// What `/api/capacity` last read from it.
     capacity: capacity::Reading,
+    identity: server::Identity,
+    /// The MARS catalogue `/api/execution` holds (`svc._backends()`).
+    execution: Arc<execution::Catalogue>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -274,6 +286,8 @@ pub struct Shared {
     source_runs: Arc<crate::source_runs::Runs>,
     /// The `write_source` calls being answered now, one per operation key.
     source_writes: Arc<crate::source_write::InFlight>,
+    /// Bounded build/test jobs queued and running on linked nodes (`jobs.rs`).
+    pub(crate) jobs: Arc<jobs::Jobs>,
 }
 
 impl Shared {
@@ -285,6 +299,21 @@ impl Shared {
     /// Whether this front answers `family`'s writes itself.
     pub(super) fn writes(&self, family: &str) -> bool {
         self.rust_writes.iter().any(|f| f == family)
+    }
+
+    /// Whether a route the table retires Python's handler for is one this front answers
+    /// natively as configured (`forwards::retired_route_answered_here`).
+    pub(super) fn answers_retired_route(&self, id: &str) -> bool {
+        let writes = |family: &str| self.writes(family);
+        forwards::retired_route_answered_here(
+            id,
+            &forwards::Natively {
+                dispatch: self.native_dispatch(),
+                mars: self.mars.configured(),
+                write_door: self.write_door.is_some(),
+                writes: &writes,
+            },
+        )
     }
 
     /// The one writer. With `MENTIS_WRITE_DOOR=rust` it is the write door's, so Python's writes
@@ -548,7 +577,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         && gate.trusted_local()
     {
         return Err(Refused(format!(
-            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `python -m mentis.owner_auth set`, or serve on 127.0.0.1 only",
+            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `mentis owner set --config <configuration file>`, or serve on 127.0.0.1 only",
             gate.why,
             gate.file().display()
         )));
@@ -622,6 +651,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         context: Arc::new(Context {
             dist: config.dist,
             brain: config.brain.clone(),
+            brain_key: brain_key.clone(),
             snapshots: Arc::new(snapshots),
             record,
             window,
@@ -640,6 +670,8 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_drain,
         native_selection: crate::mars::selection::History::default(),
         capacity: capacity::Reading::default(),
+        identity: server::Identity::at_start(),
+        execution: Arc::default(),
         native_process: format!(
             "{}-{}",
             std::process::id(),
@@ -683,6 +715,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         )),
         source_runs: Arc::new(crate::source_runs::Runs::production()),
         source_writes: Arc::default(),
+        jobs: Arc::default(),
     });
     // THE KEPT CURRENT WORK (`mentis_ops::current_work`): built from the record now, on a thread of
     // its own, and brought up to date as readers ask or every `MAINTAIN` -- Python's approved
@@ -713,6 +746,10 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     if shared.native_dispatch {
         say("dispatch: native production owner");
         dispatch::recover_startup(&shared);
+        // Jobs queued or running when this server last stopped are reported unknown.
+        if let Some(writer) = shared.writer() {
+            jobs::recover(&shared, writer);
+        }
     }
     if let Some(gate) = &shared.owner {
         say(&format!(

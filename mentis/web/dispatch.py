@@ -704,11 +704,19 @@ def authority_for(cv, expectation) -> dict:
     grant as `authority_of` reads it -- the one place a grant from before
     `coordinate` existed is read as one -- and nothing here maps any name.
     """
-    from mentis.worker import AUTHORITY, permitted
+    from mentis.worker import AUTHORITY_ALLOWED, permitted
     # IN FORCE, not only as recorded: the owner's later explicit word on
     # this line of work narrows it (`authority_in_force`).
     got = cv.authority_in_force(expectation)
-    organising = [o for o in AUTHORITY if o in got["operations"]]
+    # EVERY NAME AN EXPLICIT GRANT MAY RECORD, governed operations included
+    # (`AUTHORITY_ALLOWED`, in the order Rust's native start reads,
+    # `turns::authority_for_start`). Narrowing through `AUTHORITY` dropped a
+    # governed grant here, so a run whose Work holds `initiate_release` --
+    # granted by the owner or handed down by a delegation -- was minted without
+    # it. What reaches the record is already bounded: a request records only
+    # what its grant named, and a delegation passes on only the governed
+    # operations its parent holds (`worker._operation`, `delegate`).
+    organising = [o for o in AUTHORITY_ALLOWED if o in got["operations"]]
     scope = "organising" if organising else "worker"
     return {"scope": scope,
             "permitted": list(permitted(scope, organising)),
@@ -1664,6 +1672,20 @@ def review_signal_of(cv, persona, repository) -> tuple[bool, str | None, str]:
     return True, ran, f"review work ({label}) of {author}, which ran on {ran}{by}"
 
 
+def review_author_of(cv, repository) -> dict | None:
+    """The latest run that authored a declared review's work.
+
+    Runtime and Participant separation must be read from the same lineage row;
+    callers must not infer either from aliases, defaults, or the carrier that
+    coordinated delegated work.
+    """
+    author = (repository["review_of"] if isinstance(repository, dict)
+              and isinstance(repository.get("review_of"), str)
+              and repository["review_of"] else None)
+    runs = _authoring_runs(cv, author) if author else []
+    return max(runs, key=lambda a: a["at"]) if runs else None
+
+
 def _authoring_runs(cv, author) -> list[dict]:
     """The runs that AUTHORED the reviewed work: not only the reviewed
     request's own runs but those of the work it delegated, since a carrier
@@ -1677,6 +1699,10 @@ def _authoring_runs(cv, author) -> list[dict]:
 
     def authoring(a):
         if a["act"] != "execution-started" or not a.get("runtime"):
+            return False
+        request = declared(cv, a.get("caused_by"))
+        if (isinstance(request, dict) and
+                request.get("review_of")):
             return False
         persona = (a.get("detail") or {}).get("persona")
         if persona and persona not in names:
@@ -1935,6 +1961,8 @@ def _failed_before_start(cv, *, participant, conversation, turn, expectation,
               **({"withdrawal": withdrawal} if withdrawal else {}),
               "traceback": traceback.format_exc()[-600:]}
     because = f"{type(exc).__name__}: {exc}"
+    # WHY IT NEVER STARTED, in the act's own evidence too (B3b), not only `because`.
+    detail["reason"] = because
     from mentis.evidence import terminal_causes as _terminal_causes
     causes = _terminal_causes({"because": because, "detail": detail},
                               evidence=expectation)
@@ -2993,6 +3021,49 @@ def resume_dispatch(cv, parent, resumed_act) -> dict:
                            or "nothing it was waiting on is outstanding"))
 
 
+def _bounded_continuation_without_run(cv, expectation):
+    """Newest bounded continuation still owed for this request, or ``None``.
+
+    The native continuation scheduler records ``work-continued`` before it
+    starts the next run.  The retained Python dispatcher is the parity door:
+    when handed that same request without ``resumed_from``, it must not make
+    the continuation look like unrelated first work.  A start or a refusal
+    before start spends the continuation, exactly as native admission does.
+    """
+    if not expectation:
+        return None
+    try:
+        children = list(cv._c.operational(caused_by=expectation))
+    except Exception:                                     # noqa: BLE001
+        traceback.print_exc()
+        return None
+    continued = [a for a in children if a.get("act") == "work-continued"]
+    if not continued:
+        return None
+    newest = max(continued, key=lambda a: a.get("seq") or 0)
+    seq = newest.get("seq") or 0
+    spent = any(
+        (a.get("seq") or 0) > seq
+        and (a.get("act") == STARTED
+             or (a.get("act") == "delivery-failed"
+                 and (a.get("detail") or {}).get("before_execution_started")))
+        for a in children)
+    return None if spent else newest
+
+
+def _bounded_continuation_notice(act) -> str:
+    detail = act.get("detail") or {}
+    contract = (f", contract {detail['contract']}"
+                if detail.get("contract") else "")
+    return (
+        f"# Continuing recorded work\n\nThis work was continued under its "
+        f"bounded contract ({act.get('id')}{contract}). An earlier run ended "
+        "and this continuation starts in a fresh session: check in the record "
+        "what earlier runs of this work already did (their acts, replies and "
+        "changes) before you repeat any step, and do not repeat a step whose "
+        "effect is already there. End your run with a written report.")
+
+
 def _dispatch(st, *, conversation: str, turn: str, participant: str,
              work: str, runtime: str | None = None, model: str | None = None,
              effort: str | None = None, persona: str | None = None,
@@ -3027,6 +3098,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
     session (`mentis.web.continuity`).
     """
     svc, cv = st.agents, st.cv
+    bounded_continuation = _bounded_continuation_without_run(cv, expectation)
     from mentis.fluid import message_context as MC
     from mentis.conversation.versions import Refused as ContextRefused
     try:
@@ -3838,7 +3910,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # record. Only in the full payload: a resumed session holds both.
         restored = (_continuity.restoration_block(cv, expectation, exclude=started,
                                                   participant=participant)
-                    if resumed_from else "")
+                    if resumed_from or bounded_continuation else "")
         # THE POST THE REQUEST REPLIES TO, read from the record on every run of
         # it -- first, resumed, retried, restarted -- so an approval stays on
         # the exact post and work it answered (`threads`). Context, not a
@@ -3850,8 +3922,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         except Exception:                                 # noqa: BLE001
             traceback.print_exc()
             replying = ""
+        continued_notice = (_bounded_continuation_notice(bounded_continuation)
+                            if bounded_continuation else "")
         payload = SPLIT.join([_task_block(work, done_when, replying)]
                              + ([restored] if restored else [])
+                             + ([continued_notice] if continued_notice else [])
                              + ([notes] if notes else [])
                              + [reply, _closing_block(work, done_when)])
         clock.step("payload_built")
@@ -4573,7 +4648,8 @@ def dispatch_soon(st, **kw) -> None:
             "Python dispatch is retired; launch with MENTIS_DISPATCH=rust")
     _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"),
                           **{k: kw.get(k)
-                             for k in ("because", "work", "question")})
+                             for k in ("because", "work", "question",
+                                       "deadline_s")})
 
 
 def dispatch_oracle_soon(st, **kw) -> None:
@@ -4669,8 +4745,11 @@ _HANDOFF_MOST = 1024 * 1024
 def _native_dispatch_soon(st, expectation, resumed_from=None, **said) -> None:
     """Hand one already-durable request to the Rust owner selected at launch,
     with what this caller says of it: why (`because`), the words the run is
-    told as its task (`work`) and what material is matched against
-    (`question`). Words past the hand-off's bound are left to the record's."""
+    told as its task (`work`), what material is matched against
+    (`question`) and the run's deadline as the author said it (`deadline_s`,
+    which the native dispatcher reads as MARS `hard_s` exactly as
+    `agents_perform` does). Words past the hand-off's bound are left to the
+    record's."""
     if not expectation:
         raise ValueError("a native dispatch hand-off needs its durable expectation")
     from mentis.web import BOOT_SECRET_HEADER, _Handler
@@ -4691,8 +4770,14 @@ def _native_dispatch_soon(st, expectation, resumed_from=None, **said) -> None:
 
 
 def _handoff_body(expectation, resumed_from, said) -> bytes:
+    deadline = said.get("deadline_s")
     body = {"expectation": expectation, "resumed_from": resumed_from,
-            **{k: v for k, v in said.items() if isinstance(v, str) and v}}
+            **{k: v for k, v in said.items()
+               if k != "deadline_s" and isinstance(v, str) and v},
+            # A DEADLINE ONLY WHERE SOMEBODY ASKED FOR ONE, carried as said
+            # (`posting` hands `dispatch[].deadline_s` on as given).
+            **({"deadline_s": deadline}
+               if deadline is not None and deadline is not Ellipsis else {})}
     data = json.dumps(body).encode("utf-8")
     if len(data) > _HANDOFF_MOST:
         data = json.dumps({k: v for k, v in body.items()

@@ -214,7 +214,13 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
         "return_artifact", "read_artifact", "await_work", "arm_detached",
         "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
-        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS
+        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS + (
+        "withdraw_decision",)
+
+# Operations whose tool is offered only when the carried Work's authority names it. They are not
+# part of ordinary organising authority and a hand-started session does not receive them merely by
+# existing. The native door re-reads the authority in force before acting.
+GOVERNED = ("initiate_release", "submit_job")
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -290,7 +296,30 @@ CONTENT_KEYED = ("delegate", "record_material", "propose_material",
                  "propose_suitability",
                  "propose_revision", "record_discovered_work", "respond",
                  "request_decision", "open_topic", "open_conversation",
-                 "deep_dive", "attach_follow_up", "arm_detached")
+                 "deep_dive", "attach_follow_up", "arm_detached",
+                 "submit_job")
+
+#: WRITES A BRIDGE NEVER KEEPS OR SENDS AGAIN BY ITSELF (rev2 N9, E-19/E-20).
+#: Their effect is outside the record -- `initiate_release` starts a TEST
+#: deploy -- so a bridge's own resend of an unanswered one (before the agent's
+#: next call, whatever it is) could start it during some later, unrelated call,
+#: its answer never seen. Such a write is keyed as any other (the agent's
+#: op_key, else a fresh one) and sent ONCE; whatever comes back -- an answer, a
+#: refusal, a failure, or no answer -- goes to the agent as it is, with
+#: `NOT_RESENT_WORDS`. Sending it again is the agent's decision, and the same
+#: op_key keeps that safe: a key that already started it answers its first
+#: answer and starts nothing.
+NOT_RESENT = ("initiate_release",)
+
+#: Added to a NOT_RESENT write's failure, `{op}` and `{key}` filled in.
+NOT_RESENT_WORDS = (
+    "-- {op} under op_key {key} is NOT kept and NOT sent again by this "
+    "bridge: whether it starts is yours to decide. Where Mentis answered in "
+    "words, those words are what happened. Where the answer was lost (no "
+    "answer, timed out, cut), it may or may not have started: to find out, "
+    "send the same call again with op_key {key} -- if that key already "
+    "started it, the answer is its first answer (replayed: true) and nothing "
+    "starts twice; if it did not, it is checked and started then.")
 
 #: The most posts one delegation may reference (`delegate`'s `references`).
 #: A bound, not a budget: a part of the work answers to a handful of posts.
@@ -315,6 +344,11 @@ COORDINATE = "coordinate"
 #: EVERY NAME A GRANT ON A REQUEST MAY RECORD: the organising operations and
 #: the authority to coordinate. Never `delegate`.
 AUTHORITY = ORGANISES + (COORDINATE,)
+
+#: EVERY NAME AN EXPLICIT GRANT MAY RECORD. Governed operations are deliberately
+#: absent from AUTHORITY: ordinary organising work and hand-started sessions must
+#: not receive them by default.
+AUTHORITY_ALLOWED = AUTHORITY + GOVERNED
 
 #: ANCHORED INTERACTION (`mentis.conversation.anchors`). Anchoring a place in
 #: a Turn and reacting to it are attributed interactions that confer nothing,
@@ -599,7 +633,8 @@ def permitted(scope: str | None, operations=None) -> tuple[str, ...]:
         if operations is None:
             return OPERATIONS
         organising = tuple(o for o in ORGANISES if o in operations)
-        return (base + organising
+        governed = tuple(o for o in GOVERNED if o in operations)
+        return (base + organising + governed
                 + ((DEEP_DIVE,) if "open_conversation" in organising else ())
                 + ((RESUME_INTAKE,) if COORDINATE in operations else ()))
     return base
@@ -806,6 +841,56 @@ def _named_runtime_lacks(svc, runtime, requires) -> str | None:
             + (", ".join(eligible) if eligible else "none")
             + ". Name one of them, or name no runtime and let selection "
               "choose; nothing was recorded")
+
+
+WITHDRAW_DECISION_SHAPE = (
+    "questions is a list of 1 to 20 decision ids (opr-...), because says why, "
+    "and superseded_by (optional) is a list of at most 20 ids")
+
+
+def _withdraw_decision(cv, args, *, actor, act, where):
+    """Whoever asked an owner decision takes it back while it is open. Written
+    as the record closes a question nobody will answer (`expectation-met` with
+    `lapsed`), saying who withdrew it, why, and what replaces it; every
+    earlier record stays as it was.
+
+    ONLY WHERE THIS RUN MAY ACT (rev2 F1). The asker is a participant, and one
+    participant runs in many pieces of work: the question's Conversation must
+    pass `where` (the run's `_where`: the Conversation it was dispatched into,
+    or one this execution opened), as every other act on an existing
+    expectation does. Otherwise a run in one Conversation could close the
+    owner's open decision in another."""
+    questions, because = args.get("questions"), args.get("because")
+    replaced_by = args.get("superseded_by") or []
+    if (not isinstance(questions, list) or not 1 <= len(questions) <= 20
+            or not all(isinstance(q, str) and q.strip() for q in questions)
+            or not isinstance(because, str) or not because.strip() or len(because.strip()) > 2000
+            or not isinstance(replaced_by, list) or len(replaced_by) > 20
+            or not all(isinstance(r, str) and r.strip() for r in replaced_by)):
+        raise NotPermitted(WITHDRAW_DECISION_SHAPE)
+    questions = list(dict.fromkeys(questions))
+    asked = []
+    for q in questions:
+        row = cv._act(q)
+        detail = (row or {}).get("detail") or {}
+        if (not row or row.get("act") != "expectation-recorded"
+                or detail.get("expects") != "decision" or detail.get("adoption_request")):
+            raise NotPermitted(f"{q} is not a decision asked of the owner")
+        if row.get("actor") != actor:
+            raise NotPermitted(f"{q} was asked by somebody else; only whoever asked a "
+                               "decision withdraws it")
+        where(row.get("conversation"))
+        if any(c.get("act") == "expectation-met" for c in cv._children(q)):
+            raise NotPermitted(f"{q} is already closed")
+        asked.append(row)
+    written = []
+    for row in asked:
+        written.append(act("expectation-met", conversation=row.get("conversation"),
+                           turn=row.get("turn"), caused_by=row["id"], because=because.strip(),
+                           detail={"lapsed": {"reason": "withdrawn-by-asker", "by": actor,
+                                              "superseded_by": list(replaced_by)}}))
+    return {"withdrawn": [r["id"] for r in asked], "superseded_by": list(replaced_by),
+            "acts": written, "kept": "every question, its form and this withdrawal stay in the record"}
 
 
 def _activity_label(surface, grant, said) -> str | None:
@@ -2643,16 +2728,16 @@ class Surface:
         if expectation and (persona in (None, "") or workflow in (None, "")):
             detail_of = (self.cv._act(str(expectation).strip()) or {}).get("detail") or {}
             persona = persona or detail_of.get("persona")
-            # A SESSION'S REQUEST, OR WORK IT TOOK UP (`take_up`), IS BRIEFED
-            # WITH THE WORKFLOW IT IS GOVERNED BY NOW: resolved newest-first, as
+            # WORK A SESSION CARRIES -- its own request, work it took up, or
+            # owner Work explicitly granted to it -- IS BRIEFED WITH THE
+            # WORKFLOW IT IS GOVERNED BY NOW: resolved newest-first, as
             # dispatch resolves it
             # (`governed_named`), so a changed Workflow replaces the one it
             # recorded. Only a session's: a dispatched run is composed by
             # dispatch itself, and its brief stays exactly as it was (found by
             # the independent re-review).
-            if not workflow and (detail_of.get("manual_session") or
-                                 _taken_up_by(self.cv, str(expectation).strip(),
-                                              participant)):
+            if not workflow and _session_carries(
+                    self.cv, str(expectation).strip(), participant):
                 from mentis.conversation.workflow_change import workflows_of
                 now = workflows_of(self.cv, self.cv.governed_named(
                     str(expectation).strip()))
@@ -2673,6 +2758,8 @@ class Surface:
         effective_scope = scope or getattr(self, "read_scope", "brain")
         cid = str(conversation or "").strip()
         work = str(work or "").strip() or None
+        authority_context = (self.cv.authority_in_force(str(expectation).strip())
+                             if expectation else None)
         # WHO AND WHAT FIRST, refused before anything is composed: the same
         # Conversation, Participant, Persona and Workflow questions the
         # detailed brief asks.
@@ -2715,6 +2802,8 @@ class Surface:
                     **({"persona": wearing, "persona_note": PERSONA_NOTE}
                        if wearing else {}),
                     **({"workflow": named} if named else {}),
+                    **({"authority": authority_context}
+                       if authority_context is not None else {}),
                     "task_gravity": mine.get("task_gravity"),
                     # THE TEXT ONCE: `rendered` is the three blocks in order,
                     # and each block says its tier, digest and length, which
@@ -2741,7 +2830,10 @@ class Surface:
             deps=deps, with_meta=True)
         if base.get("refused"):
             return base
-        return {**base, "prepared": {
+        return {**base,
+                **({"authority": authority_context}
+                   if authority_context is not None else {}),
+                "prepared": {
                     "foundation": shared, "agent": mine, "blocks": parts,
                     "rendered": rendered, "ids": identifiers(shared, mine)},
                 "cache": meta}
@@ -3882,7 +3974,19 @@ ACT_TOOLS = [
             "remaining item as a new open "
             "expectation. Include references and the runtimes that did the "
             "work. Record findings and lessons separately with "
-            "record_material, using the returned outcome Turn as basis."
+            "record_material, using the returned outcome Turn as basis. "
+            "OWNER DECISIONS (`approval` mode create, shown in Needs You): "
+            "first check whether existing governance, the owner's earlier "
+            "directions (`owner_decisions`, `find`) or ordinary engineering "
+            "discretion already settle it; ask only what is genuinely "
+            "unresolved and the owner's. One question per entry of "
+            "`questions`: never several questions, or answers lettered "
+            "(a), (b), in one text (refused). Give each a one-line "
+            "presentation.summary, a presentation.group shared by related "
+            "decisions, `options` where the answer is a choice, and "
+            "presentation.recommended {answer, because}. A decision you "
+            "asked that is no longer needed or is replaced: "
+            "`withdraw_decision`."
         ),
         "inputSchema": {"type": "object", "properties": {
             "expectation": {"type": "string"},
@@ -3936,7 +4040,16 @@ ACT_TOOLS = [
             "leave it out and the form goes on your answer post when that "
             "is written, and until then it is shown only in the owner's "
             "Needs You. Work that waits on the form resumes by itself, "
-            "once, when its last question is answered or withdrawn."
+            "once, when its last question is answered or withdrawn. "
+            "ONE QUESTION PER DECISION: a question or `because` asking "
+            "several things, or answers lettered (a), (b) in the text, is "
+            "refused; split them, with `options` where the answer is a "
+            "choice. Give each a one-line presentation.summary, a "
+            "presentation.group shared by related decisions (they are "
+            "still answered one by one), and presentation.recommended "
+            "{answer, because}: the option you recommend and why. To "
+            "replace or drop a decision you asked that is still open, "
+            "`withdraw_decision` (the original stays in the record)."
         ),
         "inputSchema": {
             "type": "object",
@@ -4159,6 +4272,48 @@ ACT_TOOLS = [
             "required": ["what", "result_location", "arming_post"]},
     },
     {
+        "name": "submit_job",
+        "description": (
+            "Run a bounded build, test or verification job on a linked execution node, as a "
+            "detached operation of the request you carry; Mentis places it, runs it and "
+            "reports it under your promise post (arming_post) or, if you give none, under the "
+            "request you carry itself, and that report resumes this request, so you may end "
+            "your run after submitting. steps: up to 28 of "
+            "{argv, cwd?, name?}, run in order until one fails; cwd is relative to the job's "
+            "workspace. workspace: {repo, commit} checks out that pushed commit of a repository "
+            "the node declares, with a persistent build cache. wall_clock_s: the job is stopped "
+            "there (at most 14400). artifacts: relative paths whose size and SHA-256 are "
+            "reported. records: up to 4 small UTF-8 files (a verification's result record, "
+            "16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node "
+            "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
+            "where it may run and what it needs; it waits for room on a busy node and is never "
+            "refused for being busy. Offered only where the owner's authority on the Work names "
+            "submit_job. Each step (with env) is judged as your own shell command would be, "
+            "inside the job's workspace: a step your consent would ask about goes to the owner "
+            "once for the job, and the job runs only if allowed; env other than output and "
+            "locale settings, and words naming places outside the workspace, are asked about."),
+        "inputSchema": {"type": "object", "properties": {
+            "what": {"type": "string"},
+            "arming_post": {"type": "string"},
+            "steps": {"type": "array", "items": {"type": "object", "properties": {
+                "argv": {"type": "array", "items": {"type": "string"}},
+                "cwd": {"type": "string"}, "name": {"type": "string"}},
+                "required": ["argv"]}},
+            "workspace": {"type": "object", "properties": {
+                "repo": {"type": "string"}, "commit": {"type": "string"}},
+                "required": ["repo", "commit"]},
+            "wall_clock_s": {"type": "integer"},
+            "artifacts": {"type": "array", "items": {"type": "string"}},
+            "records": {"type": "array", "items": {"type": "string"}},
+            "platform": {"type": "string"},
+            "env": {"type": "object"},
+            "requires": {"type": "array", "items": {"type": "string"}},
+            "node": {"type": "string"},
+            "cpus": {"type": "integer"},
+            "memory_mb": {"type": "integer"}},
+            "required": ["what", "steps", "wall_clock_s"]},
+    },
+    {
         "name": "await_work",
         "description": (
             "Say that the work you are carrying cannot go on until OTHER work "
@@ -4269,8 +4424,9 @@ ACT_TOOLS = [
         "name": "coordinate_work",
         "description": (
             "Coordinate work around a dependency, on the record. action="
-            "'affected': what depends on a request (work that waits on it, "
-            "work raised under it) and where each stands. action='hold': "
+            "'affected': what depends on a request (named in `expectation` "
+            "or `on`; default: the one you carry) -- work that waits on it, "
+            "work raised under it -- and where each stands. action='hold': "
             "the request (default: the one you carry) waits on `on`; its "
             "live runs are asked to stop; nothing polls: it is released "
             "when `on` changes. context='valid' resumes its session then; "
@@ -4305,6 +4461,61 @@ ACT_TOOLS = [
                 "runs_most": {"type": "integer"},
                 "pause_s": {"type": "number"}},
             "required": ["action"],
+        },
+    },
+    {
+        "name": "initiate_release",
+        "description": (
+            "Initiate a step of the existing mechanical TEST release process from this run. The "
+            "carried Work must hold the explicit `initiate_release` authority in the record. "
+            "Each action is the versioned release tool's own command, which performs every "
+            "check itself; production promotion is owner-only and is always refused here. "
+            "`action: integrate` with `commit`: fast-forward TEST's integration branch to that "
+            "commit, which must be accepted (a reviewer's ACCEPT; or, where the reviewer "
+            "assignment lets Mentis's reviews count, your Work's assigned Reviewer's pass recorded "
+            "with a commit its review checkout holds) and contain the branch's head; waited for, "
+            "its answer is the outcome. `action: build` with `commit` (on the integration branch, "
+            "accepted) and optional `qualification_jobs` (node jobs that ran the configured "
+            "qualification gate on that commit): build or reuse its release and record its "
+            "qualification; started, returns its process id and log; the lifecycle record is its "
+            "outcome. `action: deploy` (the default) with `release` (a release id, or the commit a "
+            "release was built from): deploy it to TEST, with every preflight, drain, switch, smoke "
+            "and recovery check; a release without a recorded passing gate is refused, in words "
+            "saying what is missing. It starts the mechanical process and returns its process id "
+            "and log. YOUR OWN RUN HOLDS THE DEPLOY: the tool switches TEST only when no run is in "
+            "flight there, and this run is in flight until it ends; it waits at most "
+            "wait_for_runs_s (default 900) for every run, yours included, and otherwise refuses, "
+            "stopping nothing. So once a deploy has started, record in your answer what you asked "
+            "(release, op_key, pid, log) without claiming the request met, and END YOUR RUN AT "
+            "ONCE: do not wait, sleep or watch the log. A later run verifies the outcome: the log's "
+            "last lines say TEST switched or what refused it, and `mentis_env.py status` / the "
+            "release lifecycle record say what TEST serves. Mentis starts that later run by itself "
+            "only when the request carries a continuation contract (coordinate_work "
+            "action='bound', recorded by its Work's coordinator or the owner, pause_s at least "
+            "600); otherwise say in your answer that the verification is owed. Your bridge does "
+            "not resend this call by itself; to learn whether a call whose answer was lost "
+            "started, send it again with the same op_key."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["deploy", "build", "integrate"]},
+                "release": {"type": "string",
+                            "description": "deploy: an existing release id, or the commit it was built from"},
+                "commit": {"type": "string", "description": "build, integrate: the commit (7 to 40 hex digits)"},
+                "qualification_jobs": {"type": "array", "items": {"type": "string"}, "maxItems": 8,
+                                       "description": "build: node jobs' operation ids that ran the "
+                                                      "qualification gate on this commit"},
+                "environment": {"type": "string", "enum": ["test", "production"]},
+                "wait_for_runs_s": {
+                    "type": "integer", "minimum": 0, "maximum": 3600,
+                    "description": (
+                        "how long the tool waits for every run on TEST -- yours included -- "
+                        "to end before it refuses; default 900. Leave it out: a shorter wait "
+                        "refuses when your run has not ended in time"),
+                },
+            },
+            "required": ["environment"],
         },
     },
     {
@@ -4660,7 +4871,15 @@ ACT_TOOLS = [
                 "review_of": {"type": "string",
                               "description": "for a review: the request "
                                              "(this work, or work you "
-                                             "delegated) it reviews. Without "
+                                             "delegated: the `expectation` "
+                                             "delegate returned; its "
+                                             "`delegation` id is read as the "
+                                             "Work it handed out) it reviews. "
+                                             "A review "
+                                             "activity or Reviewer Persona "
+                                             "defaults this to the Work being "
+                                             "delegated, so its verdict counts "
+                                             "for that Work. Without "
                                              "`repository` the review works "
                                              "where the reviewed work was "
                                              "done and reads the exact "
@@ -5065,9 +5284,22 @@ _LADDER_SCHEMAS = {
     "request_adoption": ({"entry": {"type": "string"}, "of": {"type": "string"},
         "body": {"type": "object"}, "scope": {"type": "object"},
         "replaces": {"type": "array", "items": {"type": "string"}},
-        "because": {"type": "string"}}, ["because"],
+        "because": {"type": "string"},
+        "presentation": {"type": "object", "description": (
+            "How the owner sees this request in Needs You: summary (one line: what adopting it "
+            "means), group (shared by related requests and decisions; each is still decided on "
+            "its own), recommended {answer: adopt|decline, because}."),
+            "properties": {"summary": {"type": "string", "minLength": 1, "maxLength": 200},
+                           "group": {"type": "string", "minLength": 1, "maxLength": 120},
+                           "recommended": {"type": "object", "properties": {
+                               "answer": {"type": "string", "enum": ["adopt", "decline"]},
+                               "because": {"type": "string", "minLength": 1, "maxLength": 1000}},
+                               "required": ["answer", "because"], "additionalProperties": False}},
+            "additionalProperties": False}}, ["because"],
         "Request adoption only when material should change future behaviour. Name entry, or of plus "
-        "the whole revision body. Only the owner adopts; recording and requesting are separate acts."),
+        "the whole revision body. Only the owner adopts; recording and requesting are separate acts. "
+        "It is an owner decision: give a presentation (summary, group, recommended) so it reads "
+        "at a glance in Needs You."),
     "challenge": ({"target": {"type": "string"}, "because": {"type": "string"},
         "evidence": {"type": "array", "items": {"type": "string"}},
         "regarding": {"type": "array", "items": {"type": "string"},
@@ -5090,6 +5322,28 @@ for _tool in ACT_TOOLS:
         _tool["inputSchema"]["properties"]["because"] = {"type": "string"}
     elif _tool["name"] == "propose_revision":
         _tool["description"] = "Compatibility alias for request_adoption(of, body). " + _tool["description"]
+
+#: `withdraw_decision` (Needs You, 2026-12-04): whoever asked an owner decision
+#: takes it back -- no longer needed, or replaced by a clearer one -- with the
+#: original and its provenance kept. Only its asker; only while it is open.
+ACT_TOOLS.append({
+    "name": "withdraw_decision",
+    "description": (
+        "Withdraw decisions YOU asked the owner that are still open: no longer "
+        "needed, settled by existing governance or an earlier owner direction, "
+        "or replaced by clearer ones (name them in superseded_by). Each leaves "
+        "Needs You; the question, its form and this withdrawal all stay in the "
+        "record. Only whoever asked a decision may withdraw it, and never one "
+        "already answered."),
+    "inputSchema": {"type": "object", "properties": {
+        "questions": {"type": "array", "minItems": 1, "maxItems": 20,
+                      "items": {"type": "string"},
+                      "description": "the decisions' own ids (opr-...), as Needs You and `resolve` list them"},
+        "because": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "superseded_by": {"type": "array", "maxItems": 20, "items": {"type": "string"},
+                          "description": "what replaces them: decisions, adoption requests or posts (ids)"}},
+        "required": ["questions", "because"]},
+})
 
 #: `contribute` (WS-I): a hand-started session's attributed contribution.
 ACT_TOOLS.append({
@@ -5149,7 +5403,10 @@ for _tool in ACT_TOOLS:
     _props = _tool.setdefault("inputSchema", {"type": "object"}).setdefault(
         "properties", {})
     _props.setdefault("op_key", dict(_OP_KEY_SCHEMA))
-    _props.setdefault("authorized_by", dict(_AUTHORIZED_BY_SCHEMA))
+    # initiate_release records no act and is authorized only by the Work's
+    # grant: it takes no `authorized_by` (E-19; front/release.rs refuses it).
+    if _tool["name"] != "initiate_release":
+        _props.setdefault("authorized_by", dict(_AUTHORIZED_BY_SCHEMA))
     if _tool["name"] in SESSION_COORDINATION:
         _props.setdefault("under", dict(_UNDER_SCHEMA))
 
@@ -6528,6 +6785,9 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                    if learned.get("dispatches") else {})}
 
 
+    if name == "withdraw_decision":
+        return _withdraw_decision(cv, args, actor=actor, act=_act, where=_where)
+
     if name == "request_decision":
         """Say that a decision is the owner's, as a fact rather than as prose.
 
@@ -7005,6 +7265,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         return {"ok": True, **got,
                 "note": "marked on the owner's timer, under your name, with "
                         "the owner's direction (this run's request) on it"}
+
+    if name == "submit_job":
+        # Bounded jobs on linked nodes are the native server's alone (crates/mentis-server
+        # src/jobs.rs, front/jobs.rs): this Python worker has no node to run one on.
+        raise NotPermitted("submit_job is served by the native Mentis server only")
 
     if name == "arm_detached":
         from mentis.operational import detached
@@ -7823,7 +8088,8 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     raise NotPermitted(
                         f"{named!r} is not an absolute directory for the "
                         "child to work in")
-                repository = {"path": os.path.normpath(named)}
+                from mentis.conversation.posting import declared_normpath
+                repository = {"path": declared_normpath(named)}
             else:
                 mine = _declared(cv, parent) if parent else None
                 path = (mine if isinstance(mine, str) else
@@ -7843,13 +8109,30 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # that names none works where the reviewed work was done.
         reviewed = str(args.get("review_of") or "").strip() or None
         if reviewed:
+            named_act = cv._act(reviewed) or {}
             mine = reviewed == parent or (
-                (cv._act(reviewed) or {}).get("caused_by") == parent
+                named_act.get("caused_by") == parent
                 and parent is not None)
             if not mine:
                 raise NotPermitted(
                     f"{reviewed!r} is neither this work nor work it "
                     "delegated, so it is not this run's to hand to a review")
+            # A REVIEW NAMES A WORK (demoE E2-4): its request. The
+            # `work-delegated` act that handed one out is read as that Work
+            # (the gate reads it so too); any other act of this lineage is
+            # refused in words, never recorded as a review nothing can count.
+            if reviewed != parent and named_act.get("act") != "expectation-recorded":
+                delegated_work = ((named_act.get("about") or [None])[0]
+                                  if named_act.get("act") == "work-delegated"
+                                  else None)
+                if not (delegated_work and (cv._act(delegated_work) or {}).get("act")
+                        == "expectation-recorded"):
+                    raise NotPermitted(
+                        f"{reviewed!r} is a {named_act.get('act')} act, not a "
+                        "Work: review_of names the request of the work it "
+                        "reviews (this work, or the `expectation` delegate "
+                        "returned for work it delegated)")
+                reviewed = delegated_work
             # WHERE A REVIEW WORKS (owner, 2026-11-25): a review needs reliable
             # evidence of the exact candidate, not a duplicate of its
             # environment. An unnamed review works where the reviewed work
@@ -7862,6 +8145,20 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             named = (repository or {}).get("path")
             where = named or path
             repository = {"review_of": reviewed, **({"path": where} if where else {})}
+        # A REVIEWER-PERSONA / REVIEW ACTIVITY reviews the Work it is handed
+        # even when the caller did not repeat `review_of`. Make that lineage
+        # explicit on the child so delegation and every later dispatch apply
+        # the same participant and runtime separation.
+        from mentis.web.dispatch import review_signal_of as _review_signal_of
+        if not reviewed and parent and _review_signal_of(cv, persona, repository)[0]:
+            reviewed = parent
+            theirs = _declared(cv, reviewed)
+            path = (theirs if isinstance(theirs, str) else
+                    theirs.get("path") if isinstance(theirs, dict) else None)
+            named = (repository or {}).get("path")
+            where = named or path
+            repository = {"review_of": reviewed,
+                          **({"path": where} if where else {})}
         # HOW FAR THE CHILD REACHES. Bounded by default: it receives what this
         # delegation hands it. Widening it to the Conversation is explicit,
         # and only work that reaches the Conversation itself can pass that on.
@@ -7925,13 +8222,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # A DECLARED DEFAULT IS A CONSTRAINT TOO, resolved here so it is on
         # the child's request from the start -- visible before anything runs,
         # and what every later run of it reads. Never derived from the name.
-        from mentis.web.dispatch import (field_sources_of, review_conflict,
-                                         review_signal_of, resolve_runtime,
+        from mentis.web.dispatch import (field_sources_of, review_author_of,
+                                         review_conflict, review_signal_of, resolve_runtime,
                                          routing_inputs, yield_to_review,
                                          yields_to)
         # WHOSE RUNTIME A REVIEW WOULD AVOID, read as its run will read it
         # (`review_signal`): the Persona it wears and the work it reviews.
-        _, author, _ = review_signal_of(cv, persona, repository)
+        is_review, author, _ = review_signal_of(cv, persona, repository)
+        authored = review_author_of(cv, repository)
+        if (is_review and authored
+                and authored.get("actor") == who):
+            raise NotPermitted(
+                "independent review must be delegated to a Participant other "
+                "than the Participant whose run authored the reviewed work")
         # WHAT THE WORK NEEDS, stated structurally and recorded on the request
         # (a pick-up's assignment for discovered work), which every run of it
         # reads. Advice from whoever delegates: any run may give it, it fills
@@ -8249,6 +8552,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                       # execution: only `sandboxed` (`execution.mode`).
                                       **({"execution_mode": child_mode}
                                          if child_mode else {})})
+            # WHAT A DELEGATION PASSES ON: only the GOVERNED operations in force on
+            # the delegating Work. Organising authority and `coordinate` are given
+            # per request by its requester and are never handed down, so a child
+            # never holds more than its parent was granted and a delegation may pass
+            # on (the Rust door's `delegate` is the same rule).
+            inherited = [o for o in (cv.authority_in_force(parent).get("operations")
+                                     or []) if o in GOVERNED]
+            if inherited:
+                cv.grant_authority(
+                    child, inherited, by=actor, source="delegated",
+                    because=("inherited from the explicit governed grant on "
+                             "the Work that delegated this task"),
+                    origin=parent)
             if args.get("restricted"):
                 from mentis import artifacts
                 artifacts.restrict(cv, child, by=actor,
@@ -8316,6 +8632,14 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                            here=here, actor=actor)
             if misplaced:
                 raise NotPermitted(misplaced)
+            outcome_of = args.get("outcome_of")
+            target = surface.corpus.read([outcome_of]) if outcome_of else []
+            authority = (cv.authority_in_force(parent).get("operations") or [])
+            if (target and (target[0].get("definition") or {}).get("name") == "conversation"
+                    and "coordinate" not in authority):
+                raise NotPermitted(
+                    "recording an outcome of a Conversation is organising: ordinary work "
+                    "records the Conversation as in_context and names the adopted material in outcome_of")
         try:
             with surface.corpus.atomic():
                 if name in ("record_material", "propose_material"):
@@ -8366,7 +8690,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                 result = ladder.request(cv, entry=args.get("entry"), of=args.get("of"),
                     body=args.get("body"), scope=args.get("scope"), replaces=args.get("replaces"),
                     because=args.get("because"), by=actor, writer=wrote, context=context,
-                    persona=grant.get("persona"))
+                    persona=grant.get("persona"), presentation=args.get("presentation"))
                 if args.get("of"):
                     result.update(revision_of=args["of"], of_stands=surface.corpus.stands(args["of"])["stands"])
                 evidence = []
@@ -8843,10 +9167,15 @@ def _read_for_return(args: dict, workroot: str, also=()) -> dict:
         raise NotPermitted(f"{asked!r} is {size} bytes; the cap is {MAX_BYTES}")
     with open(real, "rb") as fh:
         data = fh.read(MAX_BYTES + 1)
-    return {"claimed_path": real, "claimed_name": os.path.basename(real),
+    sent = {"claimed_path": real, "claimed_name": os.path.basename(real),
             "media_type": args.get("media_type"), "because": args.get("because"),
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes_b64": base64.b64encode(data).decode("ascii")}
+    # The key the bridge gave this write goes with it: a return is a keyed write,
+    # and the door refuses one without its key ("a write with no op_key").
+    if "op_key" in args:
+        sent["op_key"] = args["op_key"]
+    return sent
 
 
 def _materialise(got: dict, workroot: str) -> tuple[dict, bytes]:
@@ -9415,6 +9744,23 @@ def serve(corpus_path: str, *, via: str | None = None,
             # ON THE NEXT CALL, whatever it is: what was kept goes first.
             flush()
             return _call(name, args)
+        if name in NOT_RESENT:
+            # SENT ONCE, never kept (N9): what was kept goes first, as before
+            # any call; this one's answer, whatever it is, is the agent's.
+            flush()
+            from mentis.outbox import new_key
+            args = dict(args)
+            if not (isinstance(args.get("op_key"), str) and args["op_key"]):
+                args["op_key"] = new_key()
+            try:
+                return _call(name, args)
+            except Exception as exc:                  # noqa: BLE001
+                if not _answer_lost(exc):
+                    raise
+                raise OwnerError(
+                    f"{exc} " + NOT_RESENT_WORDS.format(
+                        op=name, key=args["op_key"]),
+                    status=getattr(exc, "status", None)) from exc
         args, how = write_key(name, args, box, dispatched=dispatched,
                               execution=execution)
         key = box.put(name, args)

@@ -125,6 +125,28 @@ fn posts(context: &Context, ask: &Ask) -> Reply {
     }
 }
 
+/// `_read.posts(corpus, ids, cv)["posts"]`: these posts as `GET /fluid/api/posts?ids=` reads them
+/// now, or `None` where that read fails. Read after a command's commit (`members`' answer).
+pub(crate) fn posts_projection(context: &Context, ids: Vec<String>) -> Option<Py> {
+    let window = &*context.window;
+    let op = Posts { window };
+    let mut read = read_fresh(
+        context,
+        &op,
+        || PostsArgs {
+            ids: ids.clone(),
+            thread: None,
+        },
+        None,
+    )
+    .ok()?;
+    let Prepared(plan) = read.rows.pop()?;
+    match plan.finish(window).ok()? {
+        Finished::Answer(answer) => answer.get("posts").cloned(),
+        Finished::Unresolved(_) => None,
+    }
+}
+
 /// `{**out, "cursor": at}`.
 fn with_cursor(mut read: ReadAnswer<PyRow>) -> Reply {
     let PyRow(mut value) = read.rows.pop().expect("a collection answers one page");
@@ -257,7 +279,7 @@ fn objects(context: &Context, ask: &Ask) -> Reply {
 
 /// `urllib.parse.unquote`, or `None` where something would have been replaced, or where `urlparse` would
 /// have read the path differently: `;` starts its params and `#` its fragment.
-fn unquoted(raw: &str) -> Option<String> {
+pub(crate) fn unquoted(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     if !bytes.iter().all(|byte| matches!(byte, 0x21..=0x7e)) || raw.contains(['#', ';']) {
         return None;

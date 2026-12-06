@@ -29,6 +29,9 @@ def seed(root):
     c = cv.open_conversation("Learning", attributed_to=owner)
     for p in (owner, agent, helper):
         cv.join(p, c, attributed_to=owner)
+    # Reproduce the legacy/demo shape: a Conversation may have an establishing link, but that
+    # never makes the container itself adopted guidance for learning evaluation.
+    cv.corpus.establish(c, attributed_to=owner, reason="legacy conversation establishment")
 
     def request(words, by=owner, of=agent, caused_by=None, detail=None, kind="result"):
         turn = cv.say(c, by, [text(words)], addressed_to=[of] if of else None, written_by=by)
@@ -238,7 +241,7 @@ def seed(root):
             {"for_expectation": several, "supplied_as": "governance", "source_kind": "lesson",
              "scope": "whole-brain", "source_id": budget}]})
     claim(several, "partly", f"The mount's \"retry budget\" for flaky network shares ran out "
-                             f"\u2014 \u00e9puis\u00e9, despite {budget}.")
+                             f"\u2014 \u00e9puis\u00e9, despite {budget}; work happened in {c}.")
     cv.corpus.establish(late, attributed_to=owner, reason="adopted after")
     out.append(several)
     # A question that can't be read is `unread`, and the others are still read.
@@ -253,7 +256,8 @@ def seed(root):
            "operational": db.execute("SELECT COALESCE(MAX(seq), 0) FROM operational").fetchone()[0]}
     db.close()
     corpus.close()
-    print(json.dumps({"requests": out, "seq": seq, "execution": EXECUTION}))
+    print(json.dumps({"requests": out, "seq": seq, "execution": EXECUTION,
+                      "conversation": c}))
 
 
 def consider(root, requests):

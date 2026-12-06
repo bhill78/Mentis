@@ -83,6 +83,23 @@ switch ($Action) {
             [Text.UTF8Encoding]::new($false))
         $workspace = Join-Path $state 'workspace'
         New-Item -ItemType Directory -Path $workspace -Force | Out-Null
+        # The pinned ACP adapters of the runtimes this laptop has (claude, codex) go in MARS's own
+        # adapters folder once, so a run starts them with node directly and never depends on npx
+        # or its cache. Without npm there is nothing to install: the stand-in needs no adapter.
+        if (Get-Command npm -ErrorAction SilentlyContinue) {
+            # Started as a process with its streams sent to files, not `& ... *> file`: under Windows
+            # PowerShell 5.1 a native command's stderr line (npm's "added N packages", which mars
+            # prints there) becomes an ErrorRecord, and with 'Stop' above it would end this script.
+            $adapterLog = Join-Path $state 'adapters-install.log'
+            $adapterErr = Join-Path $state 'adapters-install.err.log'
+            $installer = Start-Process -FilePath $mars -ArgumentList 'adapters', 'install' -Wait -PassThru -NoNewWindow `
+                -RedirectStandardOutput $adapterLog -RedirectStandardError $adapterErr
+            $installerExit = $installer.ExitCode
+            Get-Content -LiteralPath $adapterErr -ErrorAction SilentlyContinue | Add-Content -LiteralPath $adapterLog
+            Remove-Item -LiteralPath $adapterErr -ErrorAction SilentlyContinue
+            if ($installerExit -eq 0) { Get-Content -LiteralPath $adapterLog }
+            else { Write-Host "adapters: not all installed (exit $installerExit), see $adapterLog; runtimes needing them will be listed unavailable" }
+        }
         $marsLine = '\"{0}\" --data-dir \"{1}\" stdio' -f $mars, (Join-Path $state 'mars-data')
         $command = '"{0}" node --server {1} --token-file "{2}" --mars "{3}" --workspace "{4}" 1>>"{5}" 2>>"{6}"' -f `
             $server, $paired.server, $token, $marsLine, $workspace, $log, $errLog

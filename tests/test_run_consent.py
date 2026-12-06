@@ -218,9 +218,14 @@ def test_the_boundary_is_said_in_words(ws, monkeypatch):
     unknown = describe(_shell("cp a.py $TARGET"), cwd=ws["repo"], workspaces=inside)
     assert not unknown.within and "variable" in " ".join(unknown.outside)
     # a category the owner did not permit
-    allowed = describe(_shell("git push"), cwd=ws["repo"], workspaces=inside,
+    allowed = describe(_shell("git push origin feature/x"), cwd=ws["repo"], workspaces=inside,
                        categories=("read", "git", "git-remote"))
     assert allowed.within
+    # BATCH E (demoE E-18): a push that does not name its branch may update a shared one: no
+    # task's consent covers it
+    unnamed = describe(_shell("git push"), cwd=ws["repo"], workspaces=inside,
+                       categories=("read", "git", "git-remote"))
+    assert not unnamed.within and "no task's consent covers this" in " ".join(unnamed.outside)
 
 
 def test_codex_argv_and_its_own_cwd(ws):
@@ -233,9 +238,17 @@ def test_codex_argv_and_its_own_cwd(ws):
 
 
 def test_the_runs_own_mentis_tools_are_its_grants():
+    # named by the runtime (claude-agent-acp's claudeCode.toolName) or by MARS (mars/tool)
+    for meta in ({"claudeCode": {"toolName": "mcp__mentis__find"}},
+                 {"mars/tool": {"name": "mcp__mentis__find"}}):
+        op = describe({"tool_call": {"kind": "other", "title": "find", "field_meta": meta},
+                       "options": OPTS}, cwd=None, workspaces=[])
+        assert op.category == "mentis" and op.within
+    # a title alone is never the identity (mcpfix rev2 F1: gemini-cli titles a shell call with
+    # its command and another server's tool with its `command` argument)
     op = describe({"tool_call": {"kind": "other", "title": "mcp__mentis__find"},
                    "options": OPTS}, cwd=None, workspaces=[])
-    assert op.category == "mentis" and op.within
+    assert op.category != "mentis"
 
 
 # ---------------------------------------------------------------------------

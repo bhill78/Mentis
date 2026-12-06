@@ -189,9 +189,77 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
         "execution node laptop is not linked to this server now (linked: local)"
     );
     assert_eq!(failure.2["before_execution_started"], true);
+    // The words are the act's own evidence too (B3b), not only its `because` and the log.
+    assert_eq!(failure.2["reason"], failure.1.as_str(), "{failure:?}");
     assert_eq!(failure.2["stage"], "selection-or-summon");
     assert_eq!(failure.2["requested"]["node"], "laptop");
     assert_eq!(failure.2["requested"]["runtime"], "native-stand-in");
+
+    // THE WORK STAYS WHERE IT RAN (distaccept E-15): a continuation naming no node and no
+    // repository is not started elsewhere when the node its earlier run ran on is gone...
+    // A review's repository metadata (`{review_of: ...}`, on the earlier request or on the
+    // continuation itself) names no place, so it does not hide the Work's node either (rev3).
+    for mode in [
+        "continues-ran-elsewhere",
+        "continues-reviewed-elsewhere",
+        "continues-as-review-elsewhere",
+    ] {
+        let kept = dispatched(mode).await;
+        assert!(
+            kept.iter().all(|(act, _, _)| act != "execution-started"),
+            "{mode}: a continuation must not be started away from its Work: {kept:?}"
+        );
+        let failure = kept
+            .iter()
+            .find(|(act, _, _)| act == "delivery-failed")
+            .unwrap_or_else(|| panic!("{mode}: the refusal is recorded: {kept:?}"));
+        assert!(
+            failure.1.starts_with(
+                "the Work this continues last ran in \"/srv/work/checkout\" on execution node \
+                 node-gone (run "
+            ) && failure.1.ends_with(
+                "): its continuation runs there; execution node node-gone is not linked to \
+                 this server now, so it is not started elsewhere (name a node or a repository \
+                 to place it there)"
+            ),
+            "{mode}: {failure:?}"
+        );
+        assert_eq!(failure.2["before_execution_started"], true, "{mode}");
+        assert_eq!(failure.2["reason"], failure.1.as_str(), "{mode}: {failure:?}");
+    }
+    // ...and runs in its earlier workspace when that is on this machine.
+    let here = dispatched("continues-ran-here").await;
+    let start = here
+        .iter()
+        .find(|(act, _, _)| act == "execution-started")
+        .unwrap_or_else(|| panic!("the continuation started: {here:?}"));
+    assert!(
+        start.2["workspace"]
+            .as_str()
+            .is_some_and(|workspace| workspace.ends_with("earlier-checkout")),
+        "{start:?}"
+    );
+
+    // B3d: a named runtime its node's MARS reports NOT SIGNED IN (the agent's own report) is
+    // refused before anything starts, and the act says why; it never starts to fail on
+    // `auth_required` after the run began.
+    unsafe { std::env::set_var("MENTIS_STAND_IN_SIGNED_OUT", "1") };
+    let signed_out = dispatched("named-node-signed-out").await;
+    unsafe { std::env::remove_var("MENTIS_STAND_IN_SIGNED_OUT") };
+    assert!(
+        signed_out.iter().all(|(act, _, _)| act != "execution-started"),
+        "a runtime that is not signed in must not be started: {signed_out:?}"
+    );
+    let failure = signed_out
+        .iter()
+        .find(|(act, _, _)| act == "delivery-failed")
+        .unwrap_or_else(|| panic!("the refusal is recorded: {signed_out:?}"));
+    assert_eq!(failure.2["before_execution_started"], true);
+    assert!(
+        failure.1.contains("native-stand-in on node local: the runtime is not signed in"),
+        "{failure:?}"
+    );
+    assert_eq!(failure.2["reason"], failure.1.as_str(), "{failure:?}");
 
     // A runtime that cannot be started on the named node: the failure keeps the node that was
     // asked for and what MARS said went wrong.

@@ -32,10 +32,11 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 32] = [
+pub const MOVED: [&str; 34] = [
     "record_discovered_work",
     "respond",
     "request_decision",
+    "withdraw_decision",
     "contribute",
     "record_material",
     "challenge",
@@ -60,6 +61,7 @@ pub const MOVED: [&str; 32] = [
     "react",
     "deep_dive",
     "arm_detached",
+    "submit_job",
     "await_work",
     "delegate",
     "resume_intake",
@@ -83,8 +85,9 @@ pub const MAGNET_SERVED: [&str; 7] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 21] = [
+pub const SESSION_SERVED: [&str; 22] = [
     "record_discovered_work",
+    "withdraw_decision",
     "contribute",
     "record_material",
     "challenge",
@@ -111,7 +114,7 @@ pub const SESSION_SERVED: [&str; 21] = [
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake" | "delegate" | "workspace_objects" | "initiate_release")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -119,7 +122,7 @@ pub fn family(op: &str) -> Option<&'static str> {
     match op {
         "record_discovered_work" => Some("discovered_work"),
         "respond" => Some("respond"),
-        "request_decision" => Some("decisions"),
+        "request_decision" | "withdraw_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
         "record_material"
         | "challenge"
@@ -132,7 +135,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_verdict" => Some("review_evidence"),
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
-        "arm_detached" => Some("detached"),
+        "arm_detached" | "submit_job" => Some("detached"),
         "await_work" => Some("waits"),
         "delegate" => Some("delegation"),
         "resume_intake" => Some("resume_intake"),
@@ -221,6 +224,10 @@ pub struct World<'a> {
     /// What the render engine said of the exact addresses a reply's object references name, read
     /// before the job (`objectref::wanted`); `None` when it carries none.
     pub exact: Option<&'a crate::objectref::Readings>,
+    /// The linked nodes' declared job capacities, given synchronously by the door for
+    /// `submit_job` so it can tell an unplaceable job apart from one that needs the owner's
+    /// consent, before any question is opened.
+    pub job_nodes: Option<&'a [crate::front::jobs::NodeJobs]>,
 }
 
 /// The forward that asks the door for the catalogues and a second job (nothing was written).
@@ -1733,9 +1740,102 @@ pub(crate) fn authority_in_force(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
 ) -> R<Vec<String>> {
+    Ok(in_force(rec, expectation)?.0)
+}
+
+/// `Conversations.authority_in_force(expectation)` whole, as `brief` answers it: `authority_of`'s
+/// answer with the operations in force, `changed_by` and `narrowed_by`.
+pub(crate) fn authority_in_force_answer(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let (ops, changed_by, narrowed_by) = in_force(rec, expectation)?;
+    let mut out = authority_of_answer(rec, expectation)?;
+    out.set("operations", Py::List(ops.iter().map(Py::str).collect()));
+    out.set("changed_by", Py::opt_str(changed_by.as_deref()));
+    out.set("narrowed_by", Py::opt_str(narrowed_by.as_deref()));
+    Ok(out)
+}
+
+/// `Conversations.authority_of(expectation)`: the three answers, in Python's keys and order.
+fn authority_of_answer(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let empty = |because: &str, unresolved: Option<Vec<String>>| {
+        let mut out = pyjson::dict([
+            ("operations", Py::List(Vec::new())),
+            ("source", Py::None),
+            ("origin", Py::None),
+            ("act", Py::None),
+        ]);
+        if let Some(ids) = unresolved {
+            out.set("unresolved", Py::List(ids.iter().map(Py::str).collect()));
+        }
+        out.set("because", Py::str(because));
+        out
+    };
+    let exp = if expectation.is_empty() { None } else { rec.act(Some(expectation))? };
+    let Some(exp) = exp else {
+        return Ok(empty("this run carries no request", None));
+    };
+    let acts: Vec<Act> = rec
+        .children(expectation)?
+        .into_iter()
+        .filter(|a| a.is(AUTHORITY_GRANTED) && a.actor == exp.actor)
+        .collect();
+    let a = match acts.as_slice() {
+        [] => {
+            return Ok(empty(
+                "no organising authority was recorded for this request, so it is ordinary work",
+                None,
+            ));
+        }
+        [a] => a,
+        many => {
+            return Ok(empty(
+                "several authority records for one request; which applies is a person's decision",
+                Some(many.iter().map(|a| a.id.clone()).collect()),
+            ));
+        }
+    };
+    let (ops, source) = authority_of(rec, expectation)?;
+    let origin = match a.detail_get("origin")? {
+        None | Some(Py::None) => None,
+        Some(Py::Str(value)) => Some(value.clone()),
+        Some(_) => return fwd("an authority origin that isn't text"),
+    };
+    let mut legacy: Vec<&str> = Vec::new();
+    if let Some(Py::List(items)) = a.detail_get("operations")? {
+        for (old, _) in LEGACY_AUTHORITY {
+            if items.iter().any(|o| o.as_str() == Some(old)) {
+                legacy.push(old);
+            }
+        }
+    }
+    legacy.sort_unstable();
+    let mut out = pyjson::dict([
+        ("operations", Py::List(ops.iter().map(Py::str).collect())),
+        ("source", Py::opt_str(source.as_deref())),
+        ("origin", Py::opt_str(origin.as_deref())),
+        ("act", Py::str(&a.id)),
+        ("because", Py::opt_str(a.because.as_deref())),
+    ]);
+    if !legacy.is_empty() {
+        let mut read_as = pyjson::dict([]);
+        for old in legacy {
+            let new = LEGACY_AUTHORITY.iter().find(|(o, _)| *o == old).map_or(old, |(_, n)| *n);
+            read_as.set(old, Py::str(new));
+        }
+        out.set("read_as", read_as);
+    }
+    Ok(out)
+}
+
+/// What `authority_in_force` computes: the operations in force, and the owner's words that
+/// changed (`changed_by`) and narrowed (`narrowed_by`) them.
+fn in_force(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<(Vec<String>, Option<String>, Option<String>)> {
     let (mut ops, _) = authority_of(rec, expectation)?;
+    let mut narrowed_by: Option<String> = None;
     let Some(owner) = owner(rec)? else {
-        return Ok(ops);
+        return Ok((ops, None, None));
     };
     let mut changed_by: Option<String> = None;
     if let Some((id, said)) = owner_word(rec, expectation, &owner)?
@@ -1762,15 +1862,16 @@ pub(crate) fn authority_in_force(
                 said = None;
             }
         }
-        if let Some((_, words)) = said {
+        if let Some((sid, words)) = said {
             let kept: Vec<String> = ops.iter().filter(|o| words.contains(o)).cloned().collect();
             if kept != ops {
                 ops = kept;
+                narrowed_by = Some(sid);
             }
         }
         cur = a.caused_by;
     }
-    Ok(ops)
+    Ok((ops, changed_by, narrowed_by))
 }
 
 /// `dispatch.authority_for`: the complete authority statement recorded on a native start.
@@ -1797,8 +1898,9 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
             "several authority records for one request; which applies is a person's decision".to_owned(),
             many.iter().map(|grant| grant.id.clone()).collect()),
     };
-    const AUTHORITY: [&str; 7] = ["open_topic", "open_conversation", "summon_participant",
-        "propose_material", "respond", "write_source", "coordinate"];
+    const AUTHORITY: [&str; 9] = ["open_topic", "open_conversation", "summon_participant",
+        "propose_material", "respond", "write_source", "coordinate", "initiate_release",
+        "submit_job"];
     let current = authority_in_force(rec, expectation)?;
     let organising: Vec<String> = AUTHORITY.iter()
         .filter(|operation| current.iter().any(|held| held == **operation))
@@ -1824,7 +1926,7 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
 /// the operations the record holds now. Never from the mirror: the owner may have widened or
 /// narrowed the work since the grant was minted.
 pub(crate) fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool> {
-    let held = permitted_now(
+    let (_, held) = permitted_now(
         rec,
         &grant.scope,
         grant.operations.as_deref(),
@@ -1833,13 +1935,15 @@ pub(crate) fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool
     Ok(held.contains(&op))
 }
 
-/// Everything [`admitted`] admits of a grant, in `permitted`'s order.
+/// The effective scope and everything [`admitted`] admits, in `permitted`'s order. The scope is
+/// the one Python's `_authority_now` puts in a refusal after a later owner word narrows or widens
+/// a dispatched request.
 pub(crate) fn permitted_now(
     rec: &mut Rec<'_, '_>,
     scope: &str,
     operations: Option<&[String]>,
     expectation: Option<&str>,
-) -> R<Vec<&'static str>> {
+) -> R<(String, Vec<&'static str>)> {
     use mentis_ops::rules::permitted::permitted;
     if let Some(exp) = expectation.filter(|e| !e.is_empty())
         && matches!(scope, "organising" | "worker")
@@ -1847,10 +1951,10 @@ pub(crate) fn permitted_now(
         let now = authority_in_force(rec, exp)?;
         if now.as_slice() != operations.unwrap_or_default() {
             let scope = if now.is_empty() { "worker" } else { "organising" };
-            return Ok(permitted(Some(scope), Some(&now)));
+            return Ok((scope.to_owned(), permitted(Some(scope), Some(&now))));
         }
     }
-    Ok(permitted(Some(scope), operations))
+    Ok((scope.to_owned(), permitted(Some(scope), operations)))
 }
 
 /// Open one established Conversation, join its opener, and record where the work went.
@@ -1920,11 +2024,10 @@ fn open_topic(
         else {
             return fwd("a session Topic with no Conversation");
         };
-        let opened = rec.of_execution(grant.execution.as_deref().unwrap_or(""))?
-            .into_iter().any(|a| a.is("conversation-opened")
-                && a.conversation.as_deref() == Some(asked));
-        if !opened {
-            return fwd("a Conversation this session did not open");
+        if let Err(refused) = crate::conversation_interactions::check_where(
+            rec, grant, Some(asked), true, &w, "open_topic",
+        )? {
+            return Ok(refused);
         }
         asked.to_owned()
     } else {
@@ -2494,6 +2597,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
+        "withdraw_decision" => crate::withdraw_decision::withdraw_decision(rec, grant, args, world),
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
         "record_material" => crate::ladder_writes::record_material(rec, grant, args, world),
         "challenge" => crate::ladder_writes::challenge(rec, grant, args, world),
@@ -2522,6 +2626,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
         "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
+        "submit_job" => crate::jobs::submit_job(rec, grant, args, world),
         "await_work" => crate::waits::await_work(rec, grant, args, world),
         "delegate" => crate::delegate::delegate(rec, grant, args, world),
         "resume_intake" => crate::resume_intake::resume_intake(rec, grant, args, world),
@@ -2574,8 +2679,8 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
-    let (report_at, token, offers, exact) =
-        (world.report_at, world.token, world.offers, world.exact);
+    let (report_at, token, offers, exact, job_nodes) =
+        (world.report_at, world.token, world.offers, world.exact, world.job_nodes);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -2609,6 +2714,7 @@ fn decide(
             token,
             offers,
             exact,
+            job_nodes,
         };
         // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
         // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays
@@ -2781,7 +2887,7 @@ pub fn job(
 pub use crate::leases::{forwarded, unwritten};
 
 /// One start an op asked the door for once its write is durable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dispatch {
     /// The request to run.
     pub expectation: String,
@@ -2819,6 +2925,7 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
                     because: text(one, "because"),
                     work: text(one, "work"),
                     question: text(one, "question"),
+                    deadline_s: one.get("deadline_s").filter(|said| **said != Py::None).cloned(),
                 },
             })
         })
@@ -2829,8 +2936,9 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
 const HANDOFF_MOST: usize = 1024 * 1024;
 
 /// `dispatch._handoff_body(expectation, None, said)` of one `dispatch_soon(**kw)`: the request,
-/// no `work-resumed` hand-off, and the caller's `because`/`work`/`question` where each is a
-/// non-empty string; past the hand-off's bound the words are left to the record's.
+/// no `work-resumed` hand-off, the caller's `because`/`work`/`question` where each is a
+/// non-empty string and its `deadline_s` where it said one; past the hand-off's bound the words
+/// are left to the record's.
 fn handoff_body(kw: &Py) -> Py {
     let mut body = vec![
         ("expectation".to_owned(), kw.get("expectation").cloned().unwrap_or(Py::None)),
@@ -2840,6 +2948,9 @@ fn handoff_body(kw: &Py) -> Py {
         if let Some(v) = kw.get(key).and_then(Py::as_str).filter(|v| !v.is_empty()) {
             body.push((key.to_owned(), Py::str(v)));
         }
+    }
+    if let Some(deadline) = kw.get("deadline_s").filter(|said| **said != Py::None) {
+        body.push(("deadline_s".to_owned(), deadline.clone()));
     }
     let mut body = Py::Dict(body);
     if body.dumps().len() > HANDOFF_MOST

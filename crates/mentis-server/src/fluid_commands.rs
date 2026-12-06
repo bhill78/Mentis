@@ -18,14 +18,15 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use mentis_ops::fill::Checker;
 use mentis_ops::rules;
+use mentis_ops::window::Window;
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::write::opkeys;
 use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{Flow, Id, Param, Value};
 use serde_json::Value as Json;
 
-use crate::agent_post::{self, PRIOR_KEY, World};
+use crate::agent_post::{self, World};
 use crate::anchors::{self, Clock, Doer, Held, anchor_turn, conversation_of};
 use crate::artifacts::{InTxn, R, Rec, Stop, fwd, text_col};
 use crate::leases::{Answer, is_py_space};
@@ -37,7 +38,6 @@ use crate::versions::{
     line_of,
 };
 
-const KEYED: &str = "operation-keyed";
 const DELETION: &str = "deletion";
 const TOPIC: &str = "topic";
 const REACTION: &str = "reaction";
@@ -59,6 +59,9 @@ pub const STATEMENTS: [&str; 2] = [FILING_LINKS, MANAGED_ON_TURN];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    ResponseSets,
+    ResponseSet(String, String),
+    Interpretation(String, String),
     Edit(String),
     Delete(String),
     Topics(String),
@@ -69,9 +72,80 @@ pub enum Command {
     DeepDives(String),
     Address(String),
     WithdrawReaction(String),
+    /// `POST /fluid/api/conversations` (`crate::conversation_commands`).
+    OpenConversation,
+    /// `POST /fluid/api/conversations/<id>/name`.
+    NameConversation(String),
+    /// `POST /fluid/api/conversations/<id>/<archive|unarchive|trash|restore>`.
+    ConversationState(
+        String,
+        crate::conversation_commands::Change,
+        crate::conversation_commands::Here,
+    ),
+    /// `POST /fluid/api/conversations/<id>/members`.
+    ConversationMembers(String),
+    /// `POST /fluid/api/conversations/group`.
+    GroupConversation,
+}
+
+impl Command {
+    /// The Conversation whose Fluid projection the answer carries (`_project_conversation`),
+    /// when the command is one of the Conversation commands; `Some(None)` for one that names it
+    /// only in its answer (`open`).
+    pub fn projected(&self) -> Option<Option<&str>> {
+        match self {
+            Command::OpenConversation | Command::GroupConversation => Some(None),
+            Command::NameConversation(cid)
+            | Command::ConversationState(cid, _, _)
+            | Command::ConversationMembers(cid) => Some(Some(cid)),
+            _ => None,
+        }
+    }
+
+    /// Whether the answer also carries the posts it changed as they now read (`members`:
+    /// `out["posts"]`, after the projection).
+    pub fn posts_projected(&self) -> bool {
+        matches!(self, Command::ConversationMembers(_))
+    }
 }
 
 pub fn parse_path(path: &str) -> Option<Command> {
+    if path == "/fluid/api/response-sets" {
+        return Some(Command::ResponseSets);
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/response-sets/") {
+        let (sid, verb) = rest.split_once('/')?;
+        if !sid.is_empty() && !sid.contains('/') && !verb.is_empty() && !verb.contains('/') {
+            return Some(Command::ResponseSet(sid.to_owned(), verb.to_owned()));
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/interpretations/") {
+        let (iid, verb) = rest.split_once('/')?;
+        if !iid.is_empty() && !iid.contains('/') && matches!(verb, "confirm" | "change" | "decline")
+        {
+            return Some(Command::Interpretation(iid.to_owned(), verb.to_owned()));
+        }
+    }
+    if path == "/fluid/api/conversations" {
+        return Some(Command::OpenConversation);
+    }
+    if path == "/fluid/api/conversations/group" {
+        return Some(Command::GroupConversation);
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/conversations/") {
+        let (cid, verb) = rest.split_once('/')?;
+        if cid.is_empty() || verb.contains('/') {
+            return None;
+        }
+        if verb == "name" {
+            return Some(Command::NameConversation(cid.to_owned()));
+        }
+        if verb == "members" {
+            return Some(Command::ConversationMembers(cid.to_owned()));
+        }
+        return crate::conversation_commands::Change::named(verb)
+            .map(|change| Command::ConversationState(cid.to_owned(), change, Default::default()));
+    }
     if let Some(rest) = path.strip_prefix("/fluid/api/posts/") {
         let (tid, verb) = rest.split_once('/')?;
         if tid.is_empty() || tid.contains('/') || verb.contains('/') {
@@ -100,36 +174,54 @@ pub fn parse_path(path: &str) -> Option<Command> {
 }
 
 pub fn addresses_an_agent(cmd: &Command, body: &Json) -> bool {
-    matches!(cmd, Command::Address(_))
-        && body.get("action").and_then(Json::as_str) == Some(ASK_PARTICIPANT)
+    matches!(cmd, Command::ResponseSet(_, verb) if verb == "send-back")
+        || (matches!(cmd, Command::Address(_))
+            && body.get("action").and_then(Json::as_str) == Some(ASK_PARTICIPANT))
+}
+
+pub fn needs_render_bundle(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _)
+    )
 }
 
 #[derive(Clone, Debug)]
 pub struct Done {
+    /// 200, or 201 where Python's door answers a new Conversation created.
+    pub status: u16,
     pub body: Py,
     /// The requests recorded now, each to be handed to dispatch once with what the door says of it.
     pub dispatch: Vec<(String, CallerSaid)>,
+    /// Completed expectations whose held completion claims are reconciled after this transaction.
+    pub reconcile: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Decision {
     Done(Done),
-    Refused { status: u16, body: Py },
+    Refused {
+        status: u16,
+        body: Py,
+    },
     /// A refusal that is answered after its writes COMMIT (a managed request's audit act is kept).
-    Audited { status: u16, body: Py },
+    Audited {
+        status: u16,
+        body: Py,
+    },
     NeedsOffers,
     Forward(&'static str),
 }
 
-fn py_strip(s: &str) -> &str {
+pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
 }
 
-fn json_py(value: &Json) -> Option<Py> {
+pub(crate) fn json_py(value: &Json) -> Option<Py> {
     pyjson::loads(&value.to_string())
 }
 
-fn bad_request(error: impl Into<String>) -> Decision {
+pub(crate) fn bad_request(error: impl Into<String>) -> Decision {
     Decision::Refused {
         status: 400,
         body: dict([
@@ -163,7 +255,7 @@ fn not_a_post(tid: &str) -> Decision {
     }
 }
 
-fn refused_dict(mut body: Py) -> Decision {
+pub(crate) fn refused_dict(mut body: Py) -> Decision {
     let status = body
         .get("status")
         .and_then(|v| match v {
@@ -175,14 +267,19 @@ fn refused_dict(mut body: Py) -> Decision {
     Decision::Refused { status, body }
 }
 
-fn done(body: Py) -> Decision {
+pub(crate) fn done(body: Py) -> Decision {
     Decision::Done(Done {
+        status: 200,
         body,
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     })
 }
 
-fn conversation_of_topic(rec: &mut Rec<'_, '_>, topic: &str) -> R<Option<String>> {
+pub(crate) fn conversation_of_topic(
+    rec: &mut Rec<'_, '_>,
+    topic: &str,
+) -> R<Option<String>> {
     Ok(links_from(rec, topic, TOPIC_OF)?
         .into_iter()
         .next()
@@ -207,7 +304,7 @@ fn the_post(rec: &mut Rec<'_, '_>, tid: &str) -> R<Option<Row>> {
 }
 
 /// `mentis.web._attributed(body, key, corpus=corpus)`.
-fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String, Py>> {
+pub(crate) fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String, Py>> {
     let raw = body.get(key);
     if let Some(Json::String(s)) = raw {
         let trimmed = py_strip(s);
@@ -242,70 +339,23 @@ fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String,
 
 // -- opkeys (`anchors.prior_outcome` and `anchors.record_outcome`) -------------------------------
 
-fn prior_outcome(
+pub(crate) fn prior_outcome(
     rec: &mut Rec<'_, '_>,
     actor: &str,
     op_val: Option<&Json>,
     request: &Py,
 ) -> R<Option<Result<Py, Py>>> {
-    let Some(raw) = op_val else {
-        return Ok(None);
-    };
-    if raw.is_null() {
-        return Ok(None);
-    }
-    if raw.as_str() == Some("") {
-        return Ok(None);
-    }
-    let Some(op) = raw
-        .as_str()
-        .filter(|s| !py_strip(s).is_empty() && s.chars().count() <= 200)
-    else {
-        return Ok(Some(Err(dict([(
-            "error",
-            Py::str("an operation key is a non-empty string of at most 200 characters"),
-        )]))));
-    };
-    let wanted = opkeys::digest(request);
-    let mut prior = None;
-    let mut odd = false;
-    rec.tx.query(
-        PRIOR_KEY,
-        &[Param::Text(actor), Param::Text(op)],
-        &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
-                None => odd = true,
-            }
-            Ok(Flow::Stop)
+    let op_py = match op_val {
+        None => None,
+        Some(raw) => match json_py(raw) {
+            Some(py) => Some(py),
+            None => return fwd("an operation key this can't spell"),
         },
-    )?;
-    if odd {
-        return fwd("an operation key's record this can't read");
-    }
-    let Some((first, detail)) = prior else {
-        return Ok(None);
     };
-    if detail.get("digest").and_then(Py::as_str) != Some(wanted.as_str()) {
-        return Ok(Some(Err(dict([
-            (
-                "error",
-                Py::str(
-                    "this operation key was already used for a different request; nothing was written. A new occurrence uses a new key",
-                ),
-            ),
-            ("op", Py::str(op)),
-            ("first", Py::str(first)),
-        ]))));
-    }
-    let Some(mut result @ Py::Dict(_)) = detail.get("result").cloned() else {
-        return fwd("an operation key without its result");
-    };
-    result.set("replayed", Py::Bool(true));
-    Ok(Some(Ok(result)))
+    anchors::prior_outcome_py(rec, actor, op_py.as_ref(), request)
 }
 
-fn record_keyed_outcome(
+pub(crate) fn record_keyed_outcome(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     actor: &str,
@@ -314,32 +364,7 @@ fn record_keyed_outcome(
     result: &Py,
     conversation: Option<&str>,
 ) -> R<String> {
-    let digest = opkeys::digest(request);
-    let about = match result {
-        Py::Dict(items) => items
-            .iter()
-            .filter(|(_, value)| value.as_str().is_some_and(|id| id.starts_with("ent-")))
-            .map(|(_, value)| value.clone())
-            .take(8)
-            .collect(),
-        _ => Vec::new(),
-    };
-    append_act(
-        rec,
-        world,
-        actor,
-        KEYED,
-        conversation,
-        None,
-        None,
-        None,
-        about,
-        Some(dict([
-            ("op", Py::str(op)),
-            ("digest", Py::str(&digest)),
-            ("result", result.clone()),
-        ])),
-    )
+    anchors::record_keyed_outcome(rec, world, actor, op, request, result, conversation)
 }
 
 // -- edit, delete and withdraw (`versions.edit`, `versions.delete`) ------------------------------
@@ -505,9 +530,15 @@ fn read_filing_links(rec: &mut Rec<'_, '_>, tid: &str) -> R<Vec<FilingRow>> {
 
 /// `cv.filing(tid, topic)`: the active `about-topic` link id from `tid` to `topic`, or `None`.
 fn current_filing(rec: &mut Rec<'_, '_>, tid: &str, topic: &str) -> R<Option<String>> {
-    let links: Vec<String> = links_from(rec, tid, ABOUT_TOPIC)?
+    link_now(rec, tid, ABOUT_TOPIC, topic)
+}
+
+/// `cv._links_now(relation, frm=tid, to=to)[-1]`: the latest link of this relation from `tid` to
+/// `to` that nothing has ended, or `None`.
+fn link_now(rec: &mut Rec<'_, '_>, tid: &str, relation: &str, to: &str) -> R<Option<String>> {
+    let links: Vec<String> = links_from(rec, tid, relation)?
         .into_iter()
-        .filter(|(_, to)| to == topic)
+        .filter(|(_, there)| there == to)
         .map(|(id, _)| id)
         .collect();
     if links.is_empty() {
@@ -571,9 +602,10 @@ fn topics_of_in(rec: &mut Rec<'_, '_>, tid: &str, conversation: Option<&str>) ->
             continue;
         }
         if let Some(wanted) = conversation
-            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted) {
-                continue;
-            }
+            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted)
+        {
+            continue;
+        }
         out.push(topic);
     }
     Ok(out)
@@ -675,26 +707,7 @@ fn end_one_filing(
     let Some(fid) = current_filing(rec, tid, topic)? else {
         return Ok(Ok(None));
     };
-    let reason = because.unwrap_or("un-filed");
-    let record = append_entry(
-        rec,
-        world,
-        DELETION,
-        dict([("reason", Py::str(reason))]),
-        by,
-        Some(UNATTRIBUTED),
-        None,
-    )?;
-    let sup = append_link(
-        rec,
-        world,
-        &record,
-        &fid,
-        SUPERSEDES,
-        reason,
-        by,
-        Some(UNATTRIBUTED),
-    )?;
+    let (record, sup) = end_link(rec, world, &fid, by, because.unwrap_or("un-filed"))?;
     let act_id = append_act(
         rec,
         world,
@@ -718,6 +731,146 @@ fn end_one_filing(
         ("link", Py::str(&sup)),
         ("act", Py::str(&act_id)),
     ]))))
+}
+
+/// `cv._end_link(link_id, by, because, written_by)`: the `deletion` record carrying the reason and
+/// the `supersedes` link from it to the ended link, as (deletion, link).
+fn end_link(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    link_id: &str,
+    by: &str,
+    because: &str,
+) -> R<(String, String)> {
+    let record = append_entry(
+        rec,
+        world,
+        DELETION,
+        dict([("reason", Py::str(because))]),
+        by,
+        Some(UNATTRIBUTED),
+        None,
+    )?;
+    let sup = append_link(
+        rec,
+        world,
+        &record,
+        link_id,
+        SUPERSEDES,
+        because,
+        by,
+        Some(UNATTRIBUTED),
+    )?;
+    Ok((record, sup))
+}
+
+/// `cv.ensure_writable(*ids)` asked by a Fluid command: the 409 Fluid's door answers
+/// (`{**refusal, "refused": True}`), or `None`.
+pub(crate) fn not_writable(rec: &mut Rec<'_, '_>, ids: &[&str]) -> R<Option<Decision>> {
+    match rec.tx.ensure_writable(ids) {
+        Ok(()) => Ok(None),
+        Err(WriteError::NotWritable {
+            code,
+            conversation,
+            error,
+            ..
+        }) => Ok(Some(Decision::Refused {
+            status: 409,
+            body: dict([
+                ("error", Py::str(error)),
+                ("code", Py::str(code)),
+                ("conversation", Py::str(conversation)),
+                ("refused", Py::Bool(true)),
+            ]),
+        })),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `cv.link_into(tid, cid, by, written_by)` of a post `inclusion_refusal` lets in, whose home is
+/// `home`: (the link, whether it was written now). Linked once at a time.
+pub(crate) fn link_into(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    tid: &str,
+    cid: &str,
+    home: &str,
+    by: &str,
+) -> R<Result<(String, bool), Decision>> {
+    if let Some(refused) = not_writable(rec, &[tid, cid])? {
+        return Ok(Err(refused));
+    }
+    if let Some(now) = link_now(rec, tid, LINKED_INTO, cid)? {
+        return Ok(Ok((now, false)));
+    }
+    let lid = append_link(rec, world, tid, cid, LINKED_INTO, "linked here", by, Some(UNATTRIBUTED))?;
+    append_act(
+        rec,
+        world,
+        by,
+        "turn-linked",
+        Some(cid),
+        Some(tid),
+        None,
+        None,
+        vec![Py::str(cid), Py::str(&lid)],
+        Some(dict([("link", Py::str(&lid)), ("home", Py::str(home))])),
+    )?;
+    Ok(Ok((lid, true)))
+}
+
+/// What `cv.unlink` ended: the link, its `deletion` record, and how many filings ended with it.
+pub(crate) struct Unlinked {
+    pub(crate) ends: String,
+    pub(crate) deletion: String,
+    pub(crate) unfiled: usize,
+}
+
+/// `cv.unlink(tid, cid, by, written_by)`: end the link that shows this post there, and its filings
+/// there with it, each recorded on its own; `None` when it is not linked there now.
+pub(crate) fn unlink(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    tid: &str,
+    cid: &str,
+    by: &str,
+) -> R<Result<Option<Unlinked>, Decision>> {
+    if let Some(refused) = not_writable(rec, &[tid, cid])? {
+        return Ok(Err(refused));
+    }
+    let Some(now) = link_now(rec, tid, LINKED_INTO, cid)? else {
+        return Ok(Ok(None));
+    };
+    let mut unfiled = 0;
+    for topic in topics_of_in(rec, tid, Some(cid))? {
+        match end_one_filing(rec, world, tid, &topic, by, Some("its link was removed"))? {
+            Ok(Some(_)) => unfiled += 1,
+            Ok(None) => {}
+            Err(refused) => return Ok(Err(refused)),
+        }
+    }
+    let (deletion, link) = end_link(rec, world, &now, by, "link removed")?;
+    append_act(
+        rec,
+        world,
+        by,
+        "turn-unlinked",
+        Some(cid),
+        Some(tid),
+        None,
+        None,
+        vec![Py::str(cid), Py::str(&now)],
+        Some(dict([
+            ("ends", Py::str(&now)),
+            ("deletion", Py::str(&deletion)),
+            ("link", Py::str(&link)),
+        ])),
+    )?;
+    Ok(Ok(Some(Unlinked {
+        ends: now,
+        deletion,
+        unfiled,
+    })))
 }
 
 fn optional_str_field<'a>(body: &'a Json, key: &str) -> R<Option<&'a str>> {
@@ -819,6 +972,7 @@ fn file_topics(
         .collect();
     let filings = filings_of(rec, tid)?;
     Ok(Decision::Done(Done {
+        status: 200,
         body: dict([
             ("turn", Py::str(tid)),
             ("topic", Py::str(&topic)),
@@ -830,6 +984,7 @@ fn file_topics(
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -869,6 +1024,7 @@ fn unfile_topic(
     let filings = filings_of(rec, tid)?;
     let was_filed = ended.is_some();
     Ok(Decision::Done(Done {
+        status: 200,
         body: dict([
             ("turn", Py::str(tid)),
             ("topic", Py::str(topic)),
@@ -879,6 +1035,7 @@ fn unfile_topic(
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -937,6 +1094,7 @@ fn move_topic(rec: &mut Rec<'_, '_>, world: &mut World<'_>, tid: &str, body: &Js
         .collect();
     let filings = filings_of(rec, tid)?;
     Ok(Decision::Done(Done {
+        status: 200,
         body: dict([
             ("turn", Py::str(tid)),
             ("topic", Py::str(topic)),
@@ -948,6 +1106,7 @@ fn move_topic(rec: &mut Rec<'_, '_>, world: &mut World<'_>, tid: &str, body: &Js
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -1370,8 +1529,10 @@ fn address_post(
             Some(Ok(mut replayed)) => {
                 replayed.set("post", Py::str(tid));
                 return Ok(Decision::Done(Done {
+                    status: 200,
                     body: replayed,
                     dispatch: Vec::new(),
+                    reconcile: Vec::new(),
                 }));
             }
             Some(Err(refusal)) => return Ok(refused_dict(refusal)),
@@ -1510,6 +1671,7 @@ fn address_post(
             because: Some("the sender asked this participant to act on an existing turn".into()),
             work: Some(work),
             question: None,
+            deadline_s: None,
         };
         dispatch.push((exp, said));
     }
@@ -1518,16 +1680,28 @@ fn address_post(
     }
     out.set("post", Py::str(tid));
     Ok(Decision::Done(Done {
+        status: 200,
         body: out,
         dispatch,
+        reconcile: Vec::new(),
     }))
 }
 
-fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'_>) -> R<Decision> {
+fn decide(
+    rec: &mut Rec<'_, '_>,
+    cmd: &Command,
+    body: &Json,
+    world: &mut World<'_>,
+    checker: Option<Checker<'_>>,
+    brain: Option<&str>,
+) -> R<Decision> {
     if !body.is_object() {
         return Ok(bad_request("the body is a JSON object"));
     }
     match cmd {
+        Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _) => {
+            crate::response_writes::decide(rec, cmd, body, world, checker, brain)
+        }
         Command::Edit(tid) => edit_post(rec, world, tid, body),
         Command::Delete(tid) => delete_post(rec, world, tid, body),
         Command::Topics(tid) => file_topics(rec, world, tid, body),
@@ -1554,6 +1728,15 @@ fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'
         Command::Comments(tid) => comment_post(rec, world, tid, body),
         Command::Address(tid) => address_post(rec, world, tid, body),
         Command::WithdrawReaction(rid) => withdraw_reaction(rec, world, rid, body),
+        Command::OpenConversation => crate::conversation_commands::open(rec, world, body),
+        Command::NameConversation(cid) => crate::conversation_commands::rename(rec, world, cid, body),
+        Command::ConversationMembers(cid) => {
+            crate::conversation_commands::members(rec, world, cid, body)
+        }
+        Command::GroupConversation => crate::conversation_commands::group(rec, world, body),
+        Command::ConversationState(cid, change, here) => {
+            crate::conversation_commands::change_state(rec, world, cid, *change, here, body)
+        }
     }
 }
 
@@ -1562,9 +1745,11 @@ pub fn job(
     cmd: &Command,
     body: &Json,
     world: &mut World<'_>,
+    checker: Option<Checker<'_>>,
+    brain: Option<&str>,
 ) -> Result<Decision, WriteError> {
     let mut rec = Rec::new(tx, world.root);
-    match decide(&mut rec, cmd, body, world) {
+    match decide(&mut rec, cmd, body, world, checker, brain) {
         Ok(decision) => Ok(decision),
         Err(Stop::Forward(why)) => Ok(Decision::Forward(why)),
         Err(Stop::Write(error)) => Err(error),
@@ -1579,6 +1764,9 @@ pub fn run(
     now: f64,
     mut new_id: Box<dyn FnMut(&str) -> String + Send>,
     offers: Option<Vec<NodeOffer>>,
+    window: Option<Arc<Window>>,
+    bundle: Option<Arc<mentis_extract::Bundle>>,
+    brain: Option<String>,
 ) -> Result<Decision, WriteError> {
     let rolled_back: Arc<Mutex<Option<Decision>>> = Arc::default();
     let said = rolled_back.clone();
@@ -1589,7 +1777,15 @@ pub fn run(
             new_id: &mut *new_id,
             offers: offers.as_deref(),
         };
-        match job(tx, &cmd, &body, &mut world)? {
+        let checker = window
+            .as_deref()
+            .zip(bundle.as_deref())
+            .map(|(window, bundle)| Checker {
+                engines: window.engines(),
+                bundle,
+                path: bundle.path.to_str().unwrap_or(""),
+            });
+        match job(tx, &cmd, &body, &mut world, checker, brain.as_deref())? {
             done @ (Decision::Done(_) | Decision::Audited { .. }) => Ok(done),
             other => {
                 *said

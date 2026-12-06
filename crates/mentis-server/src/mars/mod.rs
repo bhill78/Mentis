@@ -51,6 +51,8 @@ pub mod managed;
 pub mod mode;
 pub mod model;
 pub mod node;
+pub mod node_jobs;
+pub mod node_update;
 pub mod outcome;
 pub mod owed;
 pub mod permissions;
@@ -60,6 +62,7 @@ pub mod prompt;
 mod prompt_text;
 pub mod provenance;
 pub mod quota;
+pub mod runtime_catalogue;
 pub mod recovery;
 pub mod reply;
 pub mod run_reply;
@@ -96,6 +99,69 @@ const STDERR_KEPT: usize = 40;
 pub const INSTANCE_META: &str = "mentis/instance";
 /// The execution node the front's own child `mars stdio` is.
 pub const LOCAL: &str = "local";
+
+/// The server's own node's declared capabilities (`MENTIS_NODE_CAPABILITIES`, comma-separated,
+/// judged as a linked node's `--capability`), as the facts a linked node's hello carries; `None`
+/// when it declares none or the list is not one.
+pub fn local_facts() -> Option<Value> {
+    let given: Vec<String> = std::env::var("MENTIS_NODE_CAPABILITIES")
+        .ok()?
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match node::capabilities(given) {
+        Ok(declared) if !declared.is_empty() => Some(json!({"capabilities": declared})),
+        Ok(_) => None,
+        Err(why) => {
+            crate::front::say(&format!("MENTIS_NODE_CAPABILITIES ignored: {why}"));
+            None
+        }
+    }
+}
+/// The commit this server was built from (`build.rs`), `None` when the build had no checkout.
+/// A linked node's hello carries its own (`commit`), so the two releases can be compared.
+pub fn build_commit() -> Option<&'static str> {
+    option_env!("MENTIS_BUILD_COMMIT")
+}
+
+/// Why a linked node's binaries cannot take this server's work: they were built from another
+/// commit than the server's, or are older than the hello's `commit` and say none. A release moves
+/// the server and the bridge it hands every run together, so a node still on the previous release
+/// would run fixed behaviour silently old (accept6 D8: `return_artifact` refused on such a node).
+/// `None` when the node is this server's own, has said no hello yet, or the server's own build is
+/// unknown (nothing to compare against).
+pub fn build_differs(node: &str, facts: Option<&Value>) -> Option<String> {
+    build_differs_from(build_commit(), node, facts)
+}
+
+pub(crate) fn build_differs_from(
+    server: Option<&str>,
+    node: &str,
+    facts: Option<&Value>,
+) -> Option<String> {
+    if node == LOCAL {
+        return None;
+    }
+    let (server, facts) = (server?, facts?);
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    match facts.get("commit").and_then(Value::as_str) {
+        Some(theirs) if theirs.eq_ignore_ascii_case(server) => None,
+        Some(theirs) => Some(format!(
+            "execution node {node} runs build {} but this server is build {}: update the node's \
+             binaries with this release (or unlink it)",
+            short(theirs),
+            short(server)
+        )),
+        None => Some(format!(
+            "execution node {node} runs an older build that does not report its commit (this \
+             server is build {}): update the node's binaries with this release (or unlink it)",
+            short(server)
+        )),
+    }
+}
+
 /// Where `session/new`'s `_meta`, or a sessionless request's `params`, names the node it goes to.
 pub const NODE_META: &str = "mentis/node";
 /// A node's hello (node to server), and the server's word of a node to relay clients.
@@ -108,6 +174,12 @@ const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// while a backend is still starting, and waiting exactly that long lost the whole listing, so the
 /// first dispatch found no runtime at all.
 const OWN_ASK_S: u64 = 15;
+/// A remote offer must allow MARS's legitimate cold first probe to use its own ask bound. Offers
+/// run concurrently, so a silent node spends this once for the set, not once before every peer.
+const REMOTE_OFFER_S: u64 = OWN_ASK_S;
+/// Starting the local MARS may legitimately consume each of initialize, catalogue and capacity's
+/// own bound. It is still bounded independently of every linked node.
+const LOCAL_OFFER_S: u64 = OWN_ASK_S * 3 + 5;
 const NATIVE_EVENT_CHANNEL: usize = 256;
 const NATIVE_EVENT_RETAINED: usize = 128;
 static NEXT_LINK_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -140,6 +212,9 @@ impl NodeOffer {
     /// started to die at delivery. Capacity is selection evidence, not authority to reject an
     /// explicit node/runtime placement; MARS owns the definitive admission decision.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
+        if let Some(why) = build_differs(&self.node, self.facts.as_ref()) {
+            return Err(why);
+        }
         let backend = self
             .backends
             .iter()
@@ -1075,6 +1150,16 @@ impl Mars {
         ));
         self.tell_clients(&json!({"jsonrpc": "2.0", "method": NODE_METHOD,
             "params": {"node": node, "state": "linked", "recover": owed}}));
+        // The node-side MARS probes lazily on its first catalogue request. Warm that cache once on
+        // every new link generation so the first real dispatch normally reads the held catalogue.
+        // `ask_link` bounds initialization and this single request; there is no retry or polling.
+        let warming = Arc::clone(self);
+        let warm_link = link.clone();
+        tokio::spawn(async move {
+            let _ = warming
+                .ask_link(&warm_link, "_mars/backends", json!({}))
+                .await;
+        });
         link
     }
 
@@ -1152,6 +1237,49 @@ impl Mars {
         self.ask_link(&link, method, params).await
     }
 
+    /// Ask linked node `node` to run a bounded job (`_mars/job`, placed by the node itself:
+    /// `node_jobs.rs`), waiting up to `limit` for it to end. `Ok(Ok(result))`: it ended;
+    /// `Ok(Err(error))`: the node or its MARS refused or failed it, the JSON-RPC error whole;
+    /// `Err(words)`: no answer (not linked, the link went, or the limit passed).
+    pub async fn ask_job(
+        &self,
+        node: &str,
+        params: Value,
+        limit: std::time::Duration,
+    ) -> Result<Result<Value, Value>, String> {
+        let link = self
+            .remote(node)
+            .ok_or_else(|| format!("execution node {node} is not linked"))?;
+        self.initialized(&link).await?;
+        let (tell, told) = oneshot::channel();
+        link.own_request(node_jobs::JOB_METHOD, params, Some(tell));
+        match tokio::time::timeout(limit, told).await {
+            Ok(Ok(answer)) => match (answer.get("result"), answer.get("error")) {
+                (Some(result), _) => Ok(Ok(result.clone())),
+                (None, Some(error)) => Ok(Err(error.clone())),
+                (None, None) => Err(format!("execution node {node} answered the job with nothing")),
+            },
+            Ok(Err(_)) => Err(format!("execution node {node} went before the job ended")),
+            Err(_) => Err(format!(
+                "execution node {node} did not answer the job within {} s",
+                limit.as_secs()
+            )),
+        }
+    }
+
+    /// Tell linked node `node` to stop job `job` (`_mars/job/cancel`); whether it was linked.
+    pub fn cancel_job(&self, node: &str, job: &str) -> bool {
+        match self.remote(node) {
+            Some(link) => {
+                let line = json!({"jsonrpc": "2.0", "method": "_mars/job/cancel",
+                                  "params": {"jobId": job}});
+                link.send_mars(line.to_string());
+                true
+            }
+            None => false,
+        }
+    }
+
     async fn ask_link(
         &self,
         link: &Arc<Link>,
@@ -1198,6 +1326,13 @@ impl Mars {
                 .unwrap_or_else(|| format!("execution node {node} is not linked"))
         };
         let facts = link.as_ref().and_then(|link| link.facts());
+        // The server's own node says no hello: what it declares comes from its environment
+        // (`MENTIS_NODE_CAPABILITIES`, comma-separated), as a linked node's `--capability` does.
+        let facts = if node == LOCAL && facts.is_none() {
+            local_facts()
+        } else {
+            facts
+        };
         let generation = link.as_ref().map_or(0, |link| link.generation());
         let backends = match &link {
             Some(link) => self.ask_link(link, "_mars/backends", json!({})).await,
@@ -1228,9 +1363,53 @@ impl Mars {
         }
     }
 
+    async fn bounded_offer(&self, node: &str) -> NodeOffer {
+        let bound_s = if node == LOCAL { LOCAL_OFFER_S } else { REMOTE_OFFER_S };
+        match tokio::time::timeout(std::time::Duration::from_secs(bound_s), self.offer(node)).await {
+            Ok(offer) => offer,
+            Err(_) => {
+                let error = format!("execution node {node} offer did not answer within {bound_s} s");
+                NodeOffer {
+                    node: node.to_owned(),
+                    generation: self.remote(node).map_or(0, |link| link.generation()),
+                    facts: self.remote(node).and_then(|link| link.facts()),
+                    backends: Vec::new(),
+                    capacity: json!({}),
+                    backends_error: Some(error.clone()),
+                    capacity_error: Some(error),
+                }
+            }
+        }
+    }
+
     /// What the server's own MARS offers: the local node alone.
     pub async fn local_offer(&self) -> NodeOffer {
         self.offer(LOCAL).await
+    }
+
+    /// The local node's catalogue alone (`_mars/backends`, as Python's `execution.backends()` asks
+    /// it: no capacity read), with the generation of the link that answered. A MARS that cannot
+    /// be started or asked answers nothing, as Python's client gives `[]`.
+    pub async fn local_backends(&self) -> (u64, Vec<Value>) {
+        let Ok(link) = self.link().await else {
+            return (0, Vec::new());
+        };
+        let backends = self
+            .ask_link(&link, "_mars/backends", json!({}))
+            .await
+            .ok()
+            .and_then(|answer| answer.get("backends").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        (link.generation(), backends)
+    }
+
+    /// The generation of the local link held now, without starting one; None while the link is
+    /// being replaced, or when none was ever started.
+    pub fn local_generation(&self) -> Option<u64> {
+        self.link
+            .try_lock()
+            .ok()
+            .and_then(|held| held.as_ref().map(|link| link.generation()))
     }
 
     /// Whether this front holds a MARS to ask.
@@ -1243,11 +1422,27 @@ impl Mars {
     pub async fn offers(&self) -> Vec<NodeOffer> {
         let mut nodes = vec![LOCAL.to_owned()];
         nodes.extend(self.linked());
-        let mut offers = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            offers.push(self.offer(&node).await);
-        }
-        offers
+        // Poll every node together. A silent linked node becomes an unavailable offer at its own
+        // bound; it cannot spend that bound once per node before an answering node is considered.
+        let mut pending: Vec<_> = nodes.iter()
+            .map(|node| Some(Box::pin(self.bounded_offer(node))))
+            .collect();
+        let mut answered: Vec<Option<NodeOffer>> = vec![None; pending.len()];
+        std::future::poll_fn(|cx| {
+            let mut waiting = false;
+            for (index, slot) in pending.iter_mut().enumerate() {
+                let Some(future) = slot.as_mut() else { continue };
+                match std::future::Future::poll(future.as_mut(), cx) {
+                    std::task::Poll::Ready(offer) => {
+                        answered[index] = Some(offer);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => waiting = true,
+                }
+            }
+            if waiting { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+        }).await;
+        answered.into_iter().flatten().collect()
     }
 
     /// Validate a runtime after its node has been chosen.
@@ -1654,6 +1849,21 @@ async fn native_wait(
     .await
 }
 
+/// Runs `wait`, which may block for as long as the owner takes to answer (the permission
+/// callback waits on the record), without stranding the runtime worker's other work: on a
+/// multi-thread runtime the worker's queued tasks, its LIFO slot included, are handed to another
+/// thread for the wait (`block_in_place`). Otherwise (a current-thread runtime, no runtime) it is
+/// called as it stands. A blocking wait called in place left the task its worker had just woken
+/// unrun: on Linux the owner's own answer to the question never returned (mcpfix, 2026-12-04).
+fn waiting_off_the_runtime<T>(wait: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 async fn native_wait_optional(
@@ -1751,7 +1961,7 @@ async fn native_wait_optional(
                     Some(message),
                 ));
             };
-            let decision = permission(&message);
+            let decision = waiting_off_the_runtime(|| permission(&message));
             let Value::Object(answer) = json!({
                 "jsonrpc": "2.0", "id": id,
                 "result": decision.result
@@ -1835,6 +2045,10 @@ struct Ask {
     method: String,
     /// MARS's own id, where the relay gave the client another (a remote node's request).
     original: Option<Value>,
+    /// For `session/request_permission`: the tool call's title and native worker parent, for
+    /// `RunFeed`'s permission entry when answered.
+    title: Option<String>,
+    parent: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -2307,7 +2521,33 @@ impl Link {
                     if ask.method == "session/request_permission"
                         && let Some(session) = &ask.session
                     {
-                        self.runs.permission_answered_on(&self.node, session);
+                        let outcome_obj = message
+                            .get("result")
+                            .and_then(|r| r.get("outcome"));
+                        let outcome = outcome_obj
+                            .and_then(|o| o.get("outcome"))
+                            .and_then(Value::as_str);
+                        let option = outcome_obj
+                            .and_then(|o| o.get("optionId").or_else(|| o.get("option_id")))
+                            .and_then(Value::as_str);
+                        let answered_by = if matches!(
+                            state.clients.get(&ask.client),
+                            Some(ClientSender::Native { .. })
+                        ) {
+                            Some("mentis")
+                        } else {
+                            None
+                        };
+                        self.runs.permission_answered_detail_on(
+                            &self.node,
+                            session,
+                            ask.title.as_deref(),
+                            ask.parent.as_deref(),
+                            outcome,
+                            answered_by,
+                            option,
+                            now(),
+                        );
                     }
                     if let Some(original) = ask.original {
                         message.insert("id".into(), original);
@@ -2382,6 +2622,18 @@ impl Link {
             if method == NODE_METHOD && self.remote() {
                 // The node's hello: what it is, from its own side.
                 state.facts = message.get("params").cloned();
+                // A node of another build that takes updates is offered this release's binaries
+                // for its platform (`node_update.rs`); until it comes back on this build, no work
+                // is placed on it (`build_differs`).
+                let offered = node_update::offer(&self.node, state.facts.as_ref());
+                drop(state);
+                if let Some(offered) = offered {
+                    say(&format!(
+                        "node {}: offered this release's binaries ({})",
+                        self.node, offered["params"]["platform"]
+                    ));
+                    self.send_mars(offered.to_string());
+                }
                 return;
             }
             let owner = session
@@ -2407,6 +2659,25 @@ impl Link {
                     } else {
                         (id, None)
                     };
+                    let (title, parent) = if method == "session/request_permission" {
+                        let tool_call = message
+                            .get("params")
+                            .and_then(|p| p.get("toolCall").or_else(|| p.get("tool_call")));
+                        let title = tool_call
+                            .and_then(|tc| tc.get("title"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let parent = tool_call
+                            .and_then(|tc| tc.get("_meta"))
+                            .and_then(|m| m.get("mars/tool"))
+                            .and_then(|t| t.get("parent"))
+                            .and_then(Value::as_str)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_owned);
+                        (title, parent)
+                    } else {
+                        (None, None)
+                    };
                     state.asks.insert(
                         given.to_string(),
                         Ask {
@@ -2414,6 +2685,8 @@ impl Link {
                             session,
                             method: method.clone(),
                             original,
+                            title,
+                            parent,
                         },
                     );
                     Self::send_client(&state, owner, Value::Object(message).to_string());
@@ -2630,6 +2903,27 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    /// accept6 D8: what is compared, and what is not judged.
+    #[test]
+    fn a_node_build_is_judged_against_the_server_build_only_when_both_are_known() {
+        let ours = "a".repeat(40);
+        let hello = |commit: Value| json!({"build": "0.1.0", "commit": commit});
+        let judge = |server: Option<&str>, node: &str, facts: Option<Value>| {
+            build_differs_from(server, node, facts.as_ref())
+        };
+        assert_eq!(judge(Some(&ours), "node-x", Some(hello(json!(ours.to_ascii_uppercase())))), None);
+        let other = judge(Some(&ours), "node-x", Some(hello(json!("b".repeat(40))))).unwrap();
+        assert!(other.contains("node-x runs build bbbbbbbbbbbb but this server is build aaaaaaaaaaaa"), "{other}");
+        for older in [json!(null), json!(7)] {
+            let why = judge(Some(&ours), "node-x", Some(hello(older))).unwrap();
+            assert!(why.contains("older build that does not report its commit"), "{why}");
+        }
+        // The server's own node, a node that has said no hello, an unknown server build: no judgement.
+        assert_eq!(judge(Some(&ours), LOCAL, Some(hello(json!(null)))), None);
+        assert_eq!(judge(Some(&ours), "node-x", None), None);
+        assert_eq!(judge(None, "node-x", Some(hello(json!("b".repeat(40))))), None);
+    }
+
     use super::*;
 
     #[test]
@@ -2873,6 +3167,196 @@ mod tests {
         let offers = asking.await.unwrap();
         assert_eq!(offers[0].backends_error, None);
         assert_eq!(offers[0].place("ready").unwrap().runtime, "ready");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_remote_nodes_do_not_delay_an_answering_local_offer() {
+        async fn answer(
+            link: &Link,
+            sent: &mut mpsc::UnboundedReceiver<String>,
+            method: &str,
+            result: Value,
+        ) {
+            let line = sent.recv().await.unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], method);
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (local, mut local_sent) = Link::wire(LOCAL, None, mars.runs().clone());
+        *mars.link.lock().await = Some(local.clone());
+        let (silent_a, _silent_a_sent) = Link::wire("node-a", None, mars.runs().clone());
+        let (silent_b, _silent_b_sent) = Link::wire("node-b", None, mars.runs().clone());
+        {
+            let mut nodes = mars.nodes.lock().unwrap();
+            nodes.insert("node-a".into(), silent_a);
+            nodes.insert("node-b".into(), silent_b);
+        }
+
+        let began = tokio::time::Instant::now();
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.offers().await })
+        };
+        answer(
+            &local,
+            &mut local_sent,
+            "initialize",
+            json!({"protocolVersion": 1}),
+        )
+        .await;
+        answer(
+            &local,
+            &mut local_sent,
+            "_mars/backends",
+            json!({"backends": [{"id": "local-ready", "available": true}]}),
+        )
+        .await;
+        answer(
+            &local,
+            &mut local_sent,
+            "_mars/capacity",
+            json!({"capacity": {}}),
+        )
+        .await;
+
+        let offers = asking.await.unwrap();
+        assert!(
+            began.elapsed() <= std::time::Duration::from_secs(16),
+            "silent nodes held the usable local offer for {:?}",
+            began.elapsed()
+        );
+        assert_eq!(offers.len(), 3);
+        assert_eq!(offers[0].place("local-ready").unwrap().node, LOCAL);
+        assert!(offers[1].backends_error.is_some());
+        assert!(offers[2].backends_error.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_healthy_remote_first_probe_within_mars_s_ask_bound_is_offered() {
+        async fn answer(
+            link: &Link,
+            sent: &mut mpsc::UnboundedReceiver<String>,
+            method: &str,
+            after: std::time::Duration,
+            result: Value,
+        ) {
+            let line = sent.recv().await.unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], method);
+            tokio::time::sleep(after).await;
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (remote, mut sent) = Link::wire("node-cold", None, mars.runs().clone());
+        mars.nodes
+            .lock()
+            .unwrap()
+            .insert("node-cold".into(), remote.clone());
+
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.bounded_offer("node-cold").await })
+        };
+        answer(
+            &remote,
+            &mut sent,
+            "initialize",
+            std::time::Duration::ZERO,
+            json!({"protocolVersion": 1}),
+        )
+        .await;
+        answer(
+            &remote,
+            &mut sent,
+            "_mars/backends",
+            std::time::Duration::from_secs(7),
+            json!({"backends": [{"id": "cold-ready", "available": true}]}),
+        )
+        .await;
+        if let Ok(Some(line)) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            sent.recv(),
+        )
+        .await
+        {
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], "_mars/capacity");
+            remote.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"capacity": {}}})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let offer = asking.await.unwrap();
+        assert_eq!(offer.backends_error, None);
+        assert_eq!(offer.place("cold-ready").unwrap().node, "node-cold");
+    }
+
+    #[tokio::test]
+    async fn attaching_and_relinking_each_warm_the_remote_catalogue_once() {
+        async fn serve_one_link(
+            mut stream: tokio::io::DuplexStream,
+            warmed: mpsc::UnboundedSender<()>,
+        ) {
+            let (reader, mut writer) = tokio::io::split(&mut stream);
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            for expected in ["initialize", "_mars/backends"] {
+                line.clear();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    reader.read_line(&mut line),
+                )
+                .await
+                .expect("the link warm is bounded")
+                .unwrap();
+                let asked: Value = serde_json::from_str(line.trim()).unwrap();
+                assert_eq!(asked["method"], expected);
+                let result = if expected == "initialize" {
+                    json!({"protocolVersion": 1})
+                } else {
+                    warmed.send(()).unwrap();
+                    json!({"backends": []})
+                };
+                writer
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (warmed, mut warms) = mpsc::unbounded_channel();
+        for _ in 0..2 {
+            let (front, node) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(front);
+            let link = mars.attach("node-warm", None, reader, writer);
+            serve_one_link(node, warmed.clone()).await;
+            tokio::time::timeout(std::time::Duration::from_secs(2), warms.recv())
+                .await
+                .expect("one warm request")
+                .expect("warm sender remains live");
+            link.cut();
+        }
+        assert!(warms.try_recv().is_err(), "one warm per link generation");
     }
 
     #[tokio::test]
@@ -3356,6 +3840,96 @@ mod tests {
         }
         let terminal: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
         assert_eq!(terminal["id"], 99);
+    }
+
+    /// A RUN WAITING FOR THE OWNER'S ANSWER DOES NOT STRAND THE SERVER'S OTHER WORK.
+    ///
+    /// The permission callback waits (synchronously) until the owner answers in the record. It
+    /// was called on the run's runtime worker as it stood, so work that worker had just woken sat
+    /// in its LIFO slot, which no other worker takes: on Linux the owner's own Deny
+    /// (`POST /api/conversations/{c}/turns`) never answered while the run waited for it (mcpfix,
+    /// 2026-12-04, gdb on devbox: one worker in `LivePolicy::wait_deciding`, seven parked). Here
+    /// the callback wakes a task and then waits for it, as the answer's commit waited on the POST.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_permission_wait_does_not_strand_work_its_worker_woke() {
+        let (link, _sent) = Link::wire(LOCAL, None, Arc::new(Runs::new()));
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
+        assert!(link.add_native_client(94, sender, queued_updates, Arc::new(AtomicU64::new(0))));
+        Link::send_client(
+            &link.lock(),
+            94,
+            json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+                   "params": {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "x"},
+                              "options": []}})
+            .to_string(),
+        );
+        Link::send_client(
+            &link.lock(),
+            94,
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "end_turn"}}).to_string(),
+        );
+        // The other work: a task waiting to be woken, as the owner's POST waited for its commit.
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let (wake_tx, wake_rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let other = tokio::spawn(async move {
+            let _ = ready_tx.send(());
+            let _ = wake_rx.await;
+            let _ = done_tx.send(());
+        });
+        ready_rx.await.unwrap();
+        let ran = Arc::new(AtomicU64::new(0));
+        let saw = ran.clone();
+        let mut wake = Some(wake_tx);
+        let mut permission: Box<dyn FnMut(&Value) -> PermissionDecision + Send> =
+            Box::new(move |_| {
+                let _ = wake.take().expect("one request").send(());
+                if done_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                    saw.store(1, Ordering::SeqCst);
+                }
+                PermissionDecision {
+                    result: json!({"outcome": {"outcome": "cancelled"}}),
+                    reason: "test".into(),
+                }
+            });
+        let mut on_update: Box<dyn FnMut(&TimedUpdate) + Send> = Box::new(|_| {});
+        // On a runtime worker, as a run is (`front::dispatch::spawn`).
+        let link_in_run = link.clone();
+        tokio::spawn(async move {
+            let mut retained = Vec::new();
+            let mut truncated = 0;
+            let mut folded = evidence::Folded::default();
+            let mut acknowledged = false;
+            native_wait_optional(
+                &link_in_run,
+                &mut receiver,
+                94,
+                &json!(2),
+                &mut retained,
+                &mut truncated,
+                &mut folded,
+                &mut acknowledged,
+                None,
+                "prompt",
+                None,
+                Some((&mut permission, &mut on_update)),
+            )
+            .await
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        other.await.unwrap();
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            1,
+            "the task the waiting run woke ran while the run waited"
+        );
     }
 
     /// A LONG, TOOL-HEAVY TURN KEEPS ALL OF ITS ANSWER.

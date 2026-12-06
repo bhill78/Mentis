@@ -25,7 +25,7 @@ pub const KEYED: &str = "operation-keyed";
 /// `opkeys.KEY_PREFIX`.
 pub const KEY_PREFIX: &str = "opkey:";
 /// What the door acts on after the operation and a replay must not: `opkeys._NOT_REPLAYED`.
-const NOT_REPLAYED: [&str; 2] = ["dispatch", "dispatches"];
+const NOT_REPLAYED: [&str; 3] = ["dispatch", "dispatches", "run_jobs"];
 
 /// `opkeys.key_ref(owner, name)`.
 pub fn key_ref(owner: &str, name: &str) -> String {

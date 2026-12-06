@@ -1122,12 +1122,19 @@ async fn the_table_in_the_binary_owns_the_read_routes() {
     );
 
     // A spelling the table doesn't name, and what only Python can read, are Python's.
-    for target in ["/api/pulse/", "/api/pulse?since=1%ff", "/fluid/api/topics/"] {
+    for target in ["/api/pulse/", "/fluid/api/topics/"] {
         let before = python.seen.lock().unwrap().len();
         let (_, body) = body_of(front.address, target).await;
         assert_eq!(body, "ok", "{target}");
         assert_eq!(python.seen.lock().unwrap().len(), before + 1, "{target}");
     }
+
+    // The pulse's Python handler is retired: a shape only Python read is refused here, nothing sent.
+    let before = python.seen.lock().unwrap().len();
+    let (line, body) = body_of(front.address, "/api/pulse?since=1%ff").await;
+    assert_eq!(line, "HTTP/1.1 422 Unprocessable Entity", "{body}");
+    assert!(body.contains("UnsupportedShape"), "{body}");
+    assert_eq!(python.seen.lock().unwrap().len(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]

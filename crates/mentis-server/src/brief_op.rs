@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use mentis_ops::acts::Act;
 use mentis_ops::current_work::tail::{CAP, cursor_text, since};
 use mentis_ops::current_work::trunks::Trunks;
 use mentis_ops::current_work::{CurrentWork, Model, NotCurrent, WAIT};
@@ -178,10 +179,8 @@ fn from_request(rec: &mut Rec<'_, '_>, asked: &mut Asked<'_>, participant: &str)
     if asked.workflow.is_some() {
         return Ok(());
     }
-    let session = act.detail.get("manual_session").is_some_and(Py::truthy)
-        || (act.is("expectation-recorded")
-            && crate::session_work::taken_up_by(rec, &act, participant)?);
-    if session {
+    // `_session_carries`: the session's own request, work it took up, or owner Work granted to it.
+    if crate::session_work::session_carries(rec, &id, participant)? {
         let named = crate::change_workflow::governed_named(rec, &act)?;
         asked.workflow = crate::change_workflow::workflows_of(rec, &named)?.pop();
     }
@@ -216,6 +215,8 @@ struct Own {
     /// Whether there is a request, whose repository declaration then says where the work is.
     of_request: bool,
     repository: Option<Py>,
+    /// `authority_in_force` of the stripped request, wherever one was named (`Surface.brief`).
+    authority: Option<Py>,
 }
 
 fn follow_up_py(held: &FollowUp) -> Py {
@@ -228,6 +229,10 @@ fn follow_up_py(held: &FollowUp) -> Py {
 
 fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<Own> {
     let expectation = expectation.map(python::strip);
+    let authority = match expectation {
+        Some(id) => Some(crate::turns::authority_in_force_answer(rec, id)?),
+        None => None,
+    };
     let mut given = said;
     let mut generation = 0;
     let mut in_reply_to = String::new();
@@ -269,6 +274,7 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
         in_reply_to,
         of_request: expectation.is_some(),
         repository,
+        authority,
     })
 }
 
@@ -297,30 +303,50 @@ fn listed(model: &Model, conversation: &str, observes: bool) -> Result<Vec<Py>, 
         .collect())
 }
 
+/// The requests recorded after the model's cursor that it does not hold yet and that are work of
+/// their own, in this Conversation or (`None`) any, in write order. `None` where more was written
+/// than a tail reads.
+pub(crate) fn new_requests(
+    scope: &mut dyn ReadScope,
+    model_cursor: Position,
+    mut trunks: Trunks,
+    held: &[String],
+    conversation: Option<&str>,
+) -> Result<Option<Vec<Act>>, OpError> {
+    let Some(tail) = since(scope, model_cursor, CAP)? else {
+        return Ok(None);
+    };
+    let fetched = Trunks::fetch(scope, &tail)?;
+    trunks.after(&tail, fetched);
+    Ok(Some(
+        tail.acts
+            .into_iter()
+            .map(|(_, act)| act)
+            .filter(|act| {
+                act.is("expectation-recorded")
+                    && conversation.is_none_or(|cid| act.conversation.as_deref() == Some(cid))
+                    && !held.contains(&act.id)
+                    && trunks.contains(&act.id)
+            })
+            .collect(),
+    ))
+}
+
 /// The requests recorded after the model's cursor that it does not hold yet, in this
 /// Conversation and work of their own (`CurrentWork.standing`'s `recorded_since`), each by its
 /// post's first line. `None` where more was written than a tail reads.
 fn recorded_since(
     scope: &mut dyn ReadScope,
     model_cursor: Position,
-    mut trunks: Trunks,
+    trunks: Trunks,
     held: &[String],
     conversation: &str,
 ) -> Result<Option<Vec<Py>>, OpError> {
-    let Some(tail) = since(scope, model_cursor, CAP)? else {
+    let Some(new) = new_requests(scope, model_cursor, trunks, held, Some(conversation))? else {
         return Ok(None);
     };
-    let fetched = Trunks::fetch(scope, &tail)?;
-    trunks.after(&tail, fetched);
     let mut rows = Vec::new();
-    for (_, act) in &tail.acts {
-        if !act.is("expectation-recorded")
-            || act.conversation.as_deref() != Some(conversation)
-            || held.contains(&act.id)
-            || !trunks.contains(&act.id)
-        {
-            continue;
-        }
+    for act in &new {
         let mut title = String::new();
         if let Some(turn) = act.turn.as_deref().filter(|turn| !turn.is_empty()) {
             let mut body = None;
@@ -587,6 +613,7 @@ pub fn answered(
     let carried = brief::Carried {
         persona: worn.as_ref().map(|(_, wearing)| wearing),
         workflow: named.as_ref().map(|(_, named)| named),
+        authority: own.authority.as_ref(),
     };
     if !asked.detail {
         return brief::compact(&shared, &mine, &participant, &alias, carried);
@@ -600,6 +627,10 @@ pub fn answered(
         asked.work.as_deref(),
         carried,
     )?;
+    let mut parts = parts;
+    if let Some(authority) = own.authority {
+        parts.push(("authority", authority));
+    }
     brief::whole(parts, &shared, &mine, &participant, &alias)
 }
 

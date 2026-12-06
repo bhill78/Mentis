@@ -185,6 +185,8 @@
 .fc-ops-fly .fc-ops-o.on { background: var(--accent-wash); }
 .fc-ops-o.on .fc-ops-on { color: var(--accent-ink); font-weight: 600; }
 .fc-ops-o.off { opacity: .5; }
+/* refused until what it depends on is known (the fly says why) */
+.fc-ops-fly .fc-ops-o:disabled { opacity: .5; cursor: default; background: none; }
 .fc-ops-o.warn .fc-ops-on { color: var(--attention); }
 .fc-ops-o.warn .fc-ops-note { color: var(--attention); opacity: .85; }
 
