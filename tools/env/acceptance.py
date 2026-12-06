@@ -49,6 +49,15 @@ covers a head):
      --supersedes by a reviewer assigned to the slice's lane).
 Unknown or unreadable means refused.
 
+WHAT AN ACCEPT COVERS (maintenance 2026-12-06: acceptance is bound to the changes reviewed, so
+unrelated, unaccepted or rejected work cannot inherit it through integration). A Mentis review
+pass covers its head's FIRST-PARENT line: work its candidate merged in through a second parent
+needs its own acceptance. A verdicts-file ACCEPT recorded with `--base B` covers `B..head` only
+(and answers a rejection only inside that range); `record` refuses an ACCEPT of a merge commit
+unless it says what the review covered: `--base <the commit it was reviewed against>`, or
+`--whole-history` when the review covered everything below it not already accepted. Older lines
+(no base) keep covering their head's history.
+
 WHERE IT IS ENFORCED. The pre-push hook (installed into the repository's common hooks folder,
 so every worktree of that repository has it) refuses a push to a protected ref unless the
 pushed commit is covered AT THE MOMENT OF THE PUSH; it runs an installed copy of this file, not
@@ -57,8 +66,16 @@ whose commit is not covered. The integration scripts check before they merge and
 they push. The only exception is the owner's override: `MENTIS_ACCEPTANCE_OVERRIDE="<the
 owner's words>"` for a push, `--acceptance-override "<the owner's words>"` for the release
 tool, each appended to the overrides record before anything happens; when it cannot be
-recorded, nothing happens. `git push --no-verify` skips any client hook: the release tool's
-own check still refuses to deploy what the hook would have refused.
+recorded, nothing happens. The words must name the commit they override (or the release, whose
+id carries it) and every REJECTED commit (current CHANGES NEEDED, unanswered requested slice) they
+waive, by an id of at least 7 characters; otherwise the override is neither recorded nor
+applied (maintenance 2026-12-06: an override for one candidate also waived a commit reported as
+rejected that the words never named). `git push --no-verify` skips any client hook: the release
+tool's own check still refuses to deploy what the hook would have refused. A hook records the
+installed gate and environments file it was copied from (`installed_from`); when that gate's
+code or resolved settings have changed since, or a hook does not say (installed before
+2026-12-06), it refuses every protected push, override or not, until re-installed
+(`install-hook`), and `hook-status` / `integrate-test` say it is not in force.
 
 LOCAL CI (owner, 2026-12-04: no GitHub-hosted compute, no other CI service; coverage preserved,
 never waived). The `ci` section names, per repository, the platforms whose local CI result is
@@ -112,6 +129,17 @@ block = CHANGES NEEDED, incomplete = no acceptance (withdraws an earlier pass of
 lane of such a verdict is `mentis:<the enclosing Work>`, its reviewer `mentis:<participant>`. A
 configured Brain that cannot be read refuses everything, as a damaged verdicts file does: a block
 recorded there could not be seen. The verdicts file keeps working beside it (transition).
+SEVERAL BRAINS (maintenance 2026-12-06): `"mentis_reviews": {"environments": ["test",
+"day-to-day"]}` reads each named environment's Brain, read-only, so Work coordinated in
+DAY-TO-DAY deploys to TEST on the review recorded where it was coordinated, with no second review
+or Work record. Nothing is copied between Brains: each verdict is judged only against the
+records of the Brain that holds it (its request, Work, reviewer and author), and is named with
+that Brain in the evidence. A named environment without a Brain refuses. THE AUTHOR'S RUNTIME: a
+verdict on a runtime the reviewed Work ran on counts only when the dispatcher's own
+execution-started act for that review run records it was asked to avoid that runtime, selected it
+anyway with the caller naming none, and disclosed that nothing else could take the review (the
+Workflow's exception: review runs on another runtime when a capable one exists). The participant
+and run rules are unchanged.
 
 Standard library only.
 """
@@ -161,10 +189,20 @@ class Settings:
                                      else doc.get("baseline") or []) if b]
         self.protected = list(doc.get("protected_refs") or ["refs/heads/test/integration", "refs/heads/main"])
         mr = doc.get("mentis_reviews")
-        if mr is not None and not (isinstance(mr, dict) and mr.get("brain")):
+        if mr is not None and not (isinstance(mr, dict) and (mr.get("brain") or mr.get("brains"))):
             raise NotCovered(f"{source}: mentis_reviews names no Brain (resolve_section fills it from the "
                              f"environment it names)")
-        self.brain = pathlib.Path(mr["brain"]) if mr else None
+        #: [(environment, Brain folder)]: every Brain whose reviews count (maintenance 2026-12-06:
+        #: Work coordinated in DAY-TO-DAY is reviewed in DAY-TO-DAY's Brain, so the gate reads each
+        #: named environment's Brain, read-only; a verdict is judged only against its own Brain)
+        self.brains = []
+        if mr:
+            listed = mr.get("brains") or [{"environment": mr.get("environment") or "", "brain": mr["brain"]}]
+            for b in listed:
+                if not (isinstance(b, dict) and b.get("brain")):
+                    raise NotCovered(f"{source}: mentis_reviews.brains has an entry naming no Brain: {b!r}")
+                self.brains.append((str(b.get("environment") or ""), pathlib.Path(b["brain"])))
+        self.brain = self.brains[0][1] if self.brains else None
         self.doc = doc
 
     def assigned(self, lane: str) -> list:
@@ -179,7 +217,14 @@ def resolve_section(doc: dict) -> "dict | None":
     if not isinstance(sec, dict):
         return sec
     mr = sec.get("mentis_reviews")
-    if isinstance(mr, dict) and mr.get("environment") and not mr.get("brain"):
+    if isinstance(mr, dict) and mr.get("environments") and not mr.get("brains"):
+        # several environments: each one's Brain. A named environment without a Brain fills in
+        # none, so Settings refuses: a block recorded there could not be seen
+        envs = doc.get("environments") or {}
+        brains = [{"environment": n, "brain": (envs.get(n) or {}).get("brain")} for n in mr["environments"]]
+        if all(b["brain"] for b in brains):
+            sec = {**sec, "mentis_reviews": {**mr, "brains": brains}}
+    elif isinstance(mr, dict) and mr.get("environment") and not mr.get("brain"):
         env = (doc.get("environments") or {}).get(mr["environment"]) or {}
         if env.get("brain"):
             sec = {**sec, "mentis_reviews": {**mr, "brain": env["brain"]}}
@@ -280,6 +325,8 @@ def read_verdicts(s: Settings) -> list:
             raise NotCovered(f"{s.verdicts} line {n} is not JSON: the record cannot be read")
         if not isinstance(v, dict) or len(str(v.get("head", ""))) != 40:
             raise NotCovered(f"{s.verdicts} line {n} is not a verdict (head, verdict): the record cannot be read")
+        if v.get("base") is not None and len(str(v["base"])) != 40:
+            raise NotCovered(f"{s.verdicts} line {n} has a base that is not a full commit id: the record cannot be read")
         if "scope" in v and v["scope"] is not None and not isinstance(v["scope"], str):
             raise NotCovered(f"{s.verdicts} line {n} has a non-string scope: the record cannot be read")
         if "needs_slices" in v and v["needs_slices"] is not None:
@@ -338,19 +385,22 @@ def read_brain_verdicts(s: Settings, skipped: "list | None" = None) -> list:
     record (head = the commit as written, maybe short; resolved per repository by
     `verdicts_for`). [] when no Brain is configured. Unreadable refuses (NotCovered).
     `skipped` (given) receives each review verdict naming a commit that is NOT counted, and why."""
-    if s.brain is None:
-        return []
-    con = _brain(s.brain)
-    try:
-        return _brain_verdicts(con, skipped)
-    except sqlite3.Error as exc:
-        raise NotCovered(f"the Brain whose reviews count ({s.brain}) could not be read: {exc}")
-    finally:
-        con.close()
+    out = []
+    for env, path in s.brains:
+        con = _brain(path)
+        try:
+            for v in _brain_verdicts(con, skipped, env):
+                out.append(v)
+        except sqlite3.Error as exc:
+            raise NotCovered(f"the Brain whose reviews count ({path}) could not be read: {exc}")
+        finally:
+            con.close()
+    return out
 
 
-def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None) -> list:
+def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None, env: str = "") -> list:
     act = {}
+    where = f" in {env}'s Brain" if env else ""
 
     def one(i):
         if i not in act:
@@ -411,10 +461,26 @@ def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None) -> l
         return None, (f"its review request's review_of {i} is a {r[1]} act, not a Work's request "
                       f"(expectation) or the work-delegated act that handed one out")
 
+    def unavoidable(request_id, execution, rt):
+        """The id of the dispatcher's execution-started act for this review run when it records
+        that the author's runtime `rt` was to be avoided and was selected anyway, the caller having
+        named no runtime (`mars.chooser`: "independence by runtime was not achievable"); else None."""
+        if not execution:
+            return None
+        for i, detail in con.execute("SELECT id, detail FROM operational WHERE act = 'execution-started' "
+                                     "AND caused_by = ? AND execution = ?", (request_id, execution)):
+            dd = _jd(detail)
+            si = dd.get("selection_inputs") if isinstance(dd.get("selection_inputs"), dict) else {}
+            if (si.get("avoid") == rt and dd.get("selected_runtime") == rt
+                    and dd.get("runtime_chosen_by_caller") is False and not dd.get("requested_runtime")
+                    and si.get("disclosed")):
+                return i
+        return None
+
     def skip(vid, commit, word, actor, why):
         if skipped is not None:
             skipped.append({"id": vid, "head": commit, "verdict": word, "reviewer": f"mentis:{actor}",
-                            "why": why})
+                            "why": why + (f" ({env}'s Brain)" if env else "")})
 
     out = []
     for seq, vid, at, actor, execution, runtime, caused_by, about, detail in con.execute(
@@ -450,7 +516,15 @@ def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None) -> l
             people |= p2
             runs |= r2
         rt = runtime or d.get("runtime")
-        if actor in people or (execution and execution in runs) or (rt and rt in runtimes):
+        shared = None
+        if rt and rt in runtimes and actor not in people and not (execution and execution in runs):
+            # the Workflow's exception (review "runs on a runtime other than the work's author when
+            # a capable one exists; when none does, that is said"): the DISPATCHER's own record of
+            # this review run shows it was asked to avoid the author's runtime and nothing else
+            # could take the review. A runtime the caller named, or one the reviewer merely says
+            # it had to use, is not that record.
+            shared = unavoidable(request[0], execution, rt)
+        if actor in people or (execution and execution in runs) or (rt and rt in runtimes and not shared):
             which = ("participant " + actor if actor in people else
                      "run " + str(execution) if execution and execution in runs else "runtime " + str(rt))
             skip(vid, commit, word, actor, f"the reviewer is the author of Work {work[0]} ({which})")
@@ -458,8 +532,11 @@ def _brain_verdicts(con: sqlite3.Connection, skipped: "list | None" = None) -> l
         out.append({"time": datetime.datetime.fromtimestamp(float(at)).astimezone().isoformat(timespec="seconds"),
                     "at": float(at), "head": commit, "lane": f"mentis:{outer[0]}",
                     "reviewer": f"mentis:{actor}", "verdict": word, "supersedes": None,
-                    "evidence": f"review-verdict {vid} (Work {work[0]}, review request {request[0]}, run "
-                                f"{execution}, runtime {rt})", "note": str(d.get("summary") or "")[:200],
+                    "evidence": f"review-verdict {vid}{where} (Work {work[0]}, review request {request[0]}, run "
+                                f"{execution}, runtime {rt}"
+                                + (f"; the author's runtime: no other could take the review, by the "
+                                   f"dispatcher's record {shared}" if shared else "") + ")",
+                    "note": str(d.get("summary") or "")[:200],
                     BRAIN_MARK: vid,
                     "_checkout": str(((_jd(request[7]).get("repository") or {}).get("path")) or "")})
     return out
@@ -671,7 +748,7 @@ def _head_accepted(head: str, lane_cur: dict, slice_cur: dict, req_all: dict) ->
 
 def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str, evidence: str,
            note: str = "", supersedes: "str | None" = None, scope: "str | None" = None,
-           needs_slices=()) -> dict:
+           needs_slices=(), base: "str | None" = None, whole: bool = False) -> dict:
     if verdict not in VERDICTS:
         raise NotCovered(f"verdict is ACCEPT or CHANGES NEEDED, not {verdict!r}")
     raw_lane, rev = str(lane or "").strip(), str(reviewer or "").strip()
@@ -703,6 +780,20 @@ def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str,
     full = _resolve(repo, head)
     if not full:
         raise NotCovered(f"{head} is not a commit in {repo} (fetch it first)")
+    base_full = None
+    if base:
+        base_full = _resolve(repo, base)
+        if not base_full or base_full == full or not _ancestor(repo, base_full, full):
+            raise NotCovered(f"--base {base} is not a commit below {full[:12]} in {repo}")
+        if whole:
+            raise NotCovered("--base and --whole-history say different things: name one")
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", full).stdout.split()[1:]
+    if verdict == "ACCEPT" and norm_scope is None and len(parents) > 1 and not base_full and not whole:
+        # an ACCEPT of a merge would otherwise cover everything merged in, reviewed or not (a slice
+        # ACCEPT never covers a head on its own)
+        raise NotCovered(f"{full[:12]} is a merge: say what the review covered, --base <the commit it "
+                         f"was reviewed against> (it then covers only base..head), or --whole-history "
+                         f"when the review covered everything below it not already accepted")
     lane_cur, slice_cur, _, _ = scoped_counting(s, read_verdicts(s))
     prior = lane_cur.get(full) if norm_scope is None else slice_cur.get((full, norm_lane, norm_scope))
     top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
@@ -710,6 +801,10 @@ def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str,
            "lane": norm_lane, "reviewer": rev, "verdict": verdict,
            "supersedes": supersedes or (f"{prior['verdict']} of {prior['time']}" if prior else None),
            "evidence": evidence, "note": note}
+    if base_full:
+        doc["base"] = base_full
+    if whole:
+        doc["whole"] = True
     if norm_scope is not None:
         doc["scope"] = norm_scope
     if req_slices:
@@ -747,6 +842,39 @@ def request_slice(s: Settings, repo, head: str, lane: str, scope: str, by: str =
         f.flush()
         os.fsync(f.fileno())
     return doc
+
+
+#: How a refusal line names a REJECTED commit (a current CHANGES NEEDED or an unanswered requested
+#: slice), as `uncovered` writes it: its 12-character id first, then the lane in parentheses.
+_REJECTION_MARKS = ("has a current CHANGES NEEDED", "which has no current ACCEPT")
+
+
+def _named(words: str, commit: str) -> bool:
+    """Whether the owner's words name `commit` by an id of at least 7 characters (a release id such
+    as 20261206-dda7c03-... names its commit too)."""
+    import re
+    low = (words or "").lower()
+    return any(len(tok) >= 7 and commit.lower().startswith(tok)
+               for tok in re.findall(r"[0-9a-f]{7,40}", low))
+
+
+def override_unmet(words: str, commit: str, why: list) -> list:
+    """Why the owner's words cannot override refusal `why` for `commit` (maintenance 2026-12-06:
+    an override of the SVG candidate also waived a commit the push hook reported as rejected,
+    which the words never mentioned). The words must name the candidate, and each REJECTED commit
+    the refusal names: a rejection is waived only where the owner named it. [] when they do."""
+    import re
+    out = []
+    if not _named(words, commit):
+        out.append(f"the owner's words do not name the commit they override ({commit[:12]}): name it, "
+                   f"or its release")
+    for line in why:
+        text = re.sub(r"^acceptance \([^)]*\): ", "", str(line).strip())
+        m = re.match(r"([0-9a-f]{12}) \(", text)
+        if m and any(k in text for k in _REJECTION_MARKS) and not _named(words, m.group(1)):
+            out.append(f"{m.group(1)} is rejected ({text[:160]}): an override waives a rejection only when "
+                       f"the owner's words name that commit")
+    return out
 
 
 def record_override(s: Settings, what: str, commit: str, words: str, blocked: str) -> dict:
@@ -791,6 +919,12 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     #    in the history, not answered by a later accepted head containing it in this history
     accepted_heads = {h for h in lane_cur if _head_accepted(h, lane_cur, slice_cur, req_all)}
     history = _history(repo, [tip])
+    spans: dict = {}
+
+    def within(a: dict, c: str) -> bool:
+        """Whether ACCEPT `a` (of a head containing or equal to `c`) covers `c`: the changes it was
+        reviewed as covering (maintenance 2026-12-06), never what merely sits below its head."""
+        return c in _span(repo, a, spans)
     # the answering lane ACCEPTs: any lane ACCEPT that counted, of a head currently fully accepted
     # (a later verdict of another assigned reviewer of that same head does not erase the answer)
     lane_answers = [a for a in counted if a["verdict"] == "ACCEPT" and a.get("scope") is None
@@ -808,7 +942,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
         # does not launder a rejection it was never reviewed against
         answered = [a for a in lane_answers if a["_n"] > v["_n"]
                     and (a.get("lane") == v.get("lane") or v["head"][:12] in str(a.get("supersedes") or ""))
-                    and _ancestor(repo, v["head"], a["head"])]
+                    and within(a, v["head"])]
         if not answered:
             out.append(f"{v['head'][:12]} ({v.get('lane')}) has a current CHANGES NEEDED from "
                        f"{v.get('reviewer')} ({v.get('time')}) and no later ACCEPT of a head containing it")
@@ -819,7 +953,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
                     and a.get("scope") == sc
                     and (a.get("lane") == lane
                          or (h[:12] in str(a.get("supersedes") or "") and a.get("reviewer") in s.assigned(lane)))
-                    and _ancestor(repo, h, a["head"])]
+                    and within(a, h)]
         if not answered:
             out.append(f"{h[:12]} ({lane}, slice {sc!r}) has a current CHANGES NEEDED from "
                        f"{v.get('reviewer')} ({v.get('time')}) and no later slice ACCEPT of a head containing it")
@@ -834,7 +968,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
                     if a.get("scope") == sc
                     and (a.get("lane") == lane
                          or (h[:12] in str(a.get("supersedes") or "") and a.get("reviewer") in s.assigned(lane)))
-                    and _ancestor(repo, h, a["head"])]
+                    and within(a, h)]
         if not answered:
             out.append(f"{h[:12]} ({lane}) requires slice {sc!r}, which has no current ACCEPT")
     # 1. every new commit lies under an accepted head, or is a clean merge
@@ -843,9 +977,10 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
         return out + [f"the history of {tip[:12]} could not be listed: {r.stderr.strip()[-200:]}"]
     new = r.stdout.split()
     covered: set = set()
+    newset = set(new)
     for h in accepted_heads:
-        if h in new and h not in covered:
-            covered.update(_git(repo, "rev-list", h, *[f"^{k}" for k in known]).stdout.split())
+        if h in newset and h not in covered:
+            covered.update(c for c in _span(repo, lane_cur[h], spans) if c in newset)
     for c in new:
         if c not in covered and not _clean_merge(repo, c):
             subject = _git(repo, "log", "-1", "--format=%s", c).stdout.strip()[:80]
@@ -856,6 +991,27 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
                        f"and is not a clean merge")
             out.extend(_skipped_words(c, skipped))
     return out
+
+
+def _span(repo, a: dict, cache: dict) -> set:
+    """The commits an ACCEPT `a` covers (maintenance 2026-12-06: acceptance is bound to the changes
+    reviewed, so unrelated, unaccepted or rejected work cannot inherit it through integration):
+      - a Mentis review (Brain) pass: its head's FIRST-PARENT line. Work its candidate merged in
+        (a second parent) is covered by that work's own acceptance, never by this review;
+      - a verdict recorded with `base`: the commits between `base` and its head (`base..head`);
+      - any other verdict (a lane head or a batch accepted as a whole, `whole`): its head's history.
+    Cached per (head, kind)."""
+    head = a["head"]
+    if a.get(BRAIN_MARK):
+        key, args = (head, "first-parent"), ["rev-list", "--first-parent", head]
+    elif a.get("base"):
+        key, args = (head, "base", a["base"]), ["rev-list", head, f"^{a['base']}"]
+    else:
+        key, args = (head, "whole"), ["rev-list", head]
+    if key not in cache:
+        r = _git(repo, *args, timeout=300)
+        cache[key] = set(r.stdout.split()) if r.returncode == 0 else set()
+    return cache[key]
 
 
 def _skipped_words(commit: str, skipped: list) -> list:
@@ -1040,7 +1196,12 @@ def install_hook(s: Settings, repo, python: str, owner_words: "str | None" = Non
             record_override(s, "install-hook reviewers", str(repo), owner_words, "; ".join(changes))
     home.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(__file__, home / "acceptance.py")
-    (home / "settings.json").write_text(json.dumps(s.doc, indent=1), "utf-8")
+    # where this copy came from, so the hook can tell when the installed gate has moved on
+    # (maintenance 2026-12-06: a clone's two-day-old copy judged a push by superseded rules)
+    src = pathlib.Path(s.source)
+    origin = {"tool": str(pathlib.Path(__file__).resolve()),
+              "config": str(src.resolve()) if src.is_file() and src.suffix == ".json" and s.source != str(home / "settings.json") else None}
+    (home / "settings.json").write_text(json.dumps({**s.doc, INSTALLED_FROM: origin}, indent=1), "utf-8")
     hook = hooks / "pre-push"
     if hook.exists() and HOOK_MARK not in hook.read_text("utf-8", "replace"):
         raise NotCovered(f"{hook} exists and is not this gate's: merge them by hand")
@@ -1055,8 +1216,48 @@ def install_hook(s: Settings, repo, python: str, owner_words: "str | None" = Non
     return hook
 
 
+#: The settings key naming the installed tool and environments file a hook was installed from.
+INSTALLED_FROM = "installed_from"
+
+
+def _digest(path) -> str:
+    import hashlib
+    return hashlib.sha256(pathlib.Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def hook_stale(home) -> "str | None":
+    """Why the hook installed in `home` no longer judges by the installed gate, or None: it names no
+    source, its copy differs from the tool it was installed from, or that tool's environments file
+    now resolves to different acceptance settings. A stale hook refuses every protected push (the
+    owner's override does not apply: re-install it)."""
+    home = pathlib.Path(home)
+    try:
+        doc = json.loads((home / "settings.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return f"{home / 'settings.json'} cannot be read"
+    origin = doc.get(INSTALLED_FROM) if isinstance(doc, dict) else None
+    if not isinstance(origin, dict) or not origin.get("tool"):
+        return (f"the hook in {home} does not say which installed gate it was copied from (installed "
+                f"before 2026-12-06): re-install it with tools/env/acceptance.py install-hook")
+    tool = pathlib.Path(origin["tool"])
+    if tool.is_file() and _digest(tool) != _digest(home / "acceptance.py"):
+        return (f"the hook in {home} is older than the installed gate {tool}: re-install it with "
+                f"{tool} install-hook --repo <this repository>")
+    cfg = pathlib.Path(origin["config"]) if origin.get("config") else None
+    if cfg is not None and cfg.is_file():
+        try:
+            now_sec = resolve_section(json.loads(cfg.read_text("utf-8")))
+        except (OSError, ValueError):
+            return f"{cfg} (the environments file this hook was installed from) cannot be read"
+        mine = {k: v for k, v in doc.items() if k != INSTALLED_FROM}
+        if now_sec != mine:
+            return (f"the acceptance settings in {cfg} changed since the hook in {home} was installed: "
+                    f"re-install it with {tool} install-hook --repo <this repository>")
+    return None
+
+
 def hook_installed(repo) -> "str | None":
-    """Why the gate's hook is not in force for `repo`, or None."""
+    """Why the gate's hook is not in force for `repo`, or None (a stale hook is not in force)."""
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     if not common:
         return f"{repo} is not a git repository"
@@ -1068,7 +1269,7 @@ def hook_installed(repo) -> "str | None":
         return f"{hook} is not the acceptance gate"
     if not (home / "acceptance.py").exists() or not (home / "settings.json").exists():
         return f"{home} is incomplete"
-    return None
+    return hook_stale(home)
 
 
 def pre_push(s: Settings, repo, lines) -> int:
@@ -1092,6 +1293,11 @@ def pre_push(s: Settings, repo, lines) -> int:
     words = os.environ.get("MENTIS_ACCEPTANCE_OVERRIDE", "").strip()
     text = "; ".join(f"{ref} <- {sha[:12]}: " + " | ".join(w) for ref, sha, w in refused)
     if words:
+        unmet = [f"{ref} <- {sha[:12]}: {u}" for ref, sha, w in refused for u in override_unmet(words, sha, w)]
+        if unmet:
+            print("ACCEPTANCE GATE: the owner's override does not cover this push, nothing was pushed: "
+                  + "; ".join(unmet) + ". Refused: " + text, file=sys.stderr)
+            return 1
         try:
             for ref, sha, w in refused:
                 record_override(s, f"push {ref}", sha, words, " | ".join(w))
@@ -1128,6 +1334,9 @@ def main(argv=None) -> int:
                    help="record a slice verdict for this scope (never supersedes the lane verdict)")
     r.add_argument("--needs-slice", "--require-slice", dest="needs_slices", action="append", default=[],
                    help="declare a required slice scope on this head alongside a lane verdict (repeatable)")
+    r.add_argument("--base", help="the commit the review was made against: the ACCEPT covers only base..head")
+    r.add_argument("--whole-history", dest="whole", action="store_true",
+                   help="the review covered everything below the head not already accepted (a merge needs this or --base)")
     rs = sub.add_parser("request-slice", help="declare a required slice review for a head")
     rs.add_argument("--head", required=True)
     rs.add_argument("--lane", required=True)
@@ -1159,10 +1368,15 @@ def main(argv=None) -> int:
             if s is None:
                 raise NotCovered(f"{a.config} has no acceptance section")
         if a.cmd == "pre-push":
+            stale = hook_stale(pathlib.Path(a.settings).parent) if a.settings else None
+            if stale:
+                print(f"ACCEPTANCE GATE: push refused, nothing was pushed: {stale}", file=sys.stderr)
+                return 1
             return pre_push(s, os.getcwd(), sys.stdin.read().splitlines())
         if a.cmd == "record":
             print(json.dumps(record(s, repo, a.head, a.lane, a.reviewer, a.verdict, a.evidence,
-                                    a.note, a.supersedes, scope=a.scope, needs_slices=a.needs_slices)))
+                                    a.note, a.supersedes, scope=a.scope, needs_slices=a.needs_slices,
+                                    base=a.base, whole=a.whole)))
             return 0
         if a.cmd == "request-slice":
             print(json.dumps(request_slice(s, repo, a.head, a.lane, a.scope, by=a.by, note=a.note)))

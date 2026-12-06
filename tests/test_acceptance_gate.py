@@ -72,8 +72,8 @@ def world(tmp_path):
         _git(repo, "merge", "--no-ff", "-q", head, "-m", msg)
         return _git(repo, "rev-parse", "HEAD").stdout.strip()
 
-    def verdict(head, v, lane="lane1", reviewer="rev2"):
-        return ac.record(s, repo, head, lane, reviewer, v, evidence="e")
+    def verdict(head, v, lane="lane1", reviewer="rev2", **kw):
+        return ac.record(s, repo, head, lane, reviewer, v, evidence="e", **kw)
 
     def push(env=None):
         return _git(repo, "push", "-q", "origin", "HEAD:test/integration", check=False, env=env)
@@ -157,8 +157,8 @@ def test_resolved_or_amended_merge_needs_its_own_verdict(world):
     m = _git(world.repo, "rev-parse", "HEAD").stdout.strip()
     r = world.push()
     assert r.returncode != 0 and m[:12] in r.stderr and "not a clean merge" in r.stderr
-    # a batch verdict on the integration head covers it
-    world.verdict(m, "ACCEPT", lane="batch-c")
+    # a batch verdict on the integration head covers it (a merge's ACCEPT says what it covered)
+    world.verdict(m, "ACCEPT", lane="batch-c", whole=True)
     assert world.push().returncode == 0
 
 
@@ -221,11 +221,11 @@ def test_unprotected_refs_are_not_gated(world):
 
 def test_owner_override_is_recorded_before_it_is_used(world):
     h = world.lane("lane1")
-    world.merge(h)
-    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": "owner: ship it, I accept the risk"})
+    m = world.merge(h)
+    r = world.push(env={"MENTIS_ACCEPTANCE_OVERRIDE": f"owner: ship {m[:7]}, I accept the risk"})
     assert r.returncode == 0, r.stderr
     rows = [json.loads(x) for x in world.s.overrides.read_text().splitlines()]
-    assert rows and rows[-1]["owner_words"].startswith("owner: ship it") and h[:12] in rows[-1]["would_have_refused"]
+    assert rows and rows[-1]["owner_words"].startswith("owner: ship ") and h[:12] in rows[-1]["would_have_refused"]
 
 
 # -- the release tool --------------------------------------------------------------------
@@ -254,8 +254,9 @@ def test_release_tool_refuses_an_unaccepted_or_superseded_commit(world, monkeypa
     world.verdict(h, "CHANGES NEEDED")                                  # superseded
     why = me.acceptance_gate(cfg, "r1", "deploy test", None)
     assert why and "CHANGES NEEDED" in why[0]
-    # the owner's override: recorded, then waived
-    assert me.acceptance_gate(cfg, "r1", "deploy test", "owner's words") == []
+    # the owner's override: recorded, then waived (the words name the release's commit, and the
+    # rejected commit they waive)
+    assert me.acceptance_gate(cfg, "r1", "deploy test", f"owner's words for {m[:7]} and {h[:7]}") == []
     assert "owner's words" in world.s.overrides.read_text()
 
 
@@ -780,14 +781,15 @@ def test_the_brain_is_the_one_the_named_environment_serves_and_is_opened_read_on
         ac.Settings({**world.doc, "mentis_reviews": {"environment": "nowhere"}}, "t")
 
 
-def test_real_environments_file_counts_the_reviews_test_records():
+def test_real_environments_file_counts_the_reviews_test_and_day_to_day_record():
+    """Maintenance 2026-12-06: Work DAY-TO-DAY coordinates is reviewed in DAY-TO-DAY's Brain; the gate
+    reads both Brains (read-only), each verdict judged against its own Brain."""
     doc = json.loads((pathlib.Path(me.__file__).parent / "environments.json").read_text("utf-8"))
-    assert doc["acceptance"]["mentis_reviews"] == {"environment": "test"}
+    assert doc["acceptance"]["mentis_reviews"] == {"environments": ["test", "day-to-day"]}
     assert "mentis" in doc["acceptance"]["reviewers"]["*"], "Mentis's reviews count only where assigned"
-    sec = ac.resolve_section(doc)
-    assert sec["mentis_reviews"]["brain"] == doc["environments"]["test"]["brain"]
-    assert me.Config(pathlib.Path(me.__file__).parent / "environments.json").acceptance_doc["mentis_reviews"]["brain"] \
-        == doc["environments"]["test"]["brain"]
+    want = [{"environment": n, "brain": doc["environments"][n]["brain"]} for n in ("test", "day-to-day")]
+    assert ac.resolve_section(doc)["mentis_reviews"]["brains"] == want
+    assert me.Config(pathlib.Path(me.__file__).parent / "environments.json").acceptance_doc["mentis_reviews"]["brains"]         == want
 
 
 def test_a_short_commit_counts_only_in_the_repository_its_review_declares(mworld, tmp_path):
