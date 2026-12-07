@@ -82,7 +82,8 @@
     "tests/quiet_magnet_source_detail_unit.ts",
     "tests/ops_columns_unit.ts",
     "tests/ops_boards_unit.ts",
-    "tests/ops_inspector_unit.ts"
+    "tests/ops_inspector_unit.ts",
+    "tests/ops_scope_unit.ts"
   ],
   "exclude": []
 }
