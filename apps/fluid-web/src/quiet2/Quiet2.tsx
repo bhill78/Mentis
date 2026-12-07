@@ -2178,14 +2178,17 @@ function Quiet2Page() {
      root as the server names it), or the conversation where there is no post,
      in a free working column through the usual placement -- the conversation
      shown, its reading position, drafts and occupied columns stay as they are */
-  const besideFromDock = surfacePanes.length && isReal ? (conversation: string, post?: string) => {
+  /* the move itself, through `now`, so a column made in the same press
+     (opsOpenConversation widening one column to two) is the one it lands in */
+  const besideNow = (conversation: string, post?: string) => {
     const ask = ++asking.current
-    if (!post) { openBeside({ kind: 'conversation', conversation }); return }
+    if (!post) { now.current.openBeside({ kind: 'conversation', conversation }); return }
     void threadRootOf(conversation, post).then(async (root) => {
       await readThread(conversation, root, { to: post })
       if (ask === asking.current) now.current.openBeside({ kind: 'thread', root })
     }).catch(() => { if (ask === asking.current) setNotice('That post could not be read.') })
-  } : null
+  }
+  const besideFromDock = surfacePanes.length && isReal ? besideNow : null
   /* WHAT A NEEDS YOU ITEM NAMES, opened the way this page already opens it
      (needs/NeedsAbout.tsx): a Brain record on its own page, as a record's
      link opens one; a held file in the page's viewer, as a record's does. */
@@ -2724,20 +2727,42 @@ function Quiet2Page() {
     else commit()
   }
 
-  /* THE OPERATIONS COLUMN (ops/Host; address.ts `ops`): rendered from its
+  /* A CARD'S OR A NEEDS YOU ITEM'S CONVERSATION, FROM OPERATIONS (owner
+     ent-93530d9fbc43 §2–3, the prototype's flow): it opens BESIDE the board,
+     so the board, its selection, filters and column scrolls stay in sight,
+     and closing the surface is the way back to monitoring. A one-column
+     workspace is widened to two first — the same Two columns the Layout
+     settings offer, saved the same way — through `besideNow`, which acts on
+     the page as it is once the column exists. Only where no surface can be
+     had (the sample Brain) does the centre change hands, as before; the host
+     stays mounted behind it either way (below). */
+  const opsOpenConversation = (conversation: string, post?: string, number?: number) => {
+    if (!isReal) { openFromDock(conversation, post, number); return }
+    /* the conversation the board is already OVER (hidden behind it): beside
+       would be refused as "already open" (openBeside's one-composer guard),
+       so the centre shows it as before — the board waits behind, Back returns */
+    if (!post && content === 'real' && conversation === realId) { openFromDock(conversation, post, number); return }
+    if (arr === 'one') { setArr('two'); window.setTimeout(() => besideNow(conversation, post), 0); return }
+    besideNow(conversation, post)
+  }
+  /* THE OPERATIONS STAGE (ops/Host; address.ts `ops`): rendered from its
      first opening and KEPT MOUNTED — hidden by style, which no stylesheet
      overrides — while anything else holds the centre, so the board's
      selection, column scrolls and an open inspector survive the way there
      and back (owner: preserve selection, filters and scroll while navigating
-     between surfaces). Defined here, after `openFromDock`, which it hands to
-     the host for a Needs You item's or an inspected card's conversation. */
+     between surfaces). NOT a reading column (owner ent-93530d9fbc43 §1): an
+     operational working surface takes its pane's full width and height — the
+     reading measure is the conversation's and is not inherited here — and
+     the board's own lanes and columns scroll inside it (quiet2.css). Defined
+     here, after `openFromDock`, which it hands to the host for a Needs You
+     item's or an inspected card's conversation. */
   const opsStage = opsEver ? (
-    <div className="q2-col q2-col-ops" style={opsMain ? undefined : { display: 'none' }}>
+    <div className="q2-col-ops" style={opsMain ? undefined : { display: 'none' }}>
       {opsMain ? saidLine : null}
       <OpsHost view={opsMain ?? 'board'}
         onView={(v) => goCentre({ ops: v })}
         onLeave={() => goCentre(null)}
-        onOpenConversation={openFromDock} />
+        onOpenConversation={opsOpenConversation} />
     </div>
   ) : null
 

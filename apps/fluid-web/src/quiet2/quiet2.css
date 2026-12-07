@@ -75,6 +75,20 @@ body.q2-resizing { cursor: col-resize; user-select: none; }
 
 /* -- the reading column --------------------------------------------------- */
 .q2-col { max-width: calc(var(--q2-measure) + 48px); margin: 0 auto; padding: 32px 24px 0; min-height: 100%; display: flex; flex-direction: column; }
+
+/* -- the Operations stage (Quiet2 `opsStage`) ------------------------------- *
+   An operational working surface, never a reading column (owner
+   ent-93530d9fbc43 §1): it takes its pane's full width and height — the
+   reading measure above is the conversation's and is not inherited — so on a
+   sufficiently wide one-column desktop workspace the seven-lane SDLC board is
+   simultaneously visible, and narrower the board's own horizontal scrolling
+   takes over (ops/ops.css). The host fills what the address-note line leaves;
+   lanes and columns scroll inside it, so the pane itself never scrolls. */
+.q2-col-ops { height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 10px 14px 0; }
+.q2-col-ops > .ops-host { flex: 1 1 0; min-height: 0; height: auto; }
+/* a one-column workspace has no lanes of its own for the rails (above:
+   .q2-work's padding is for two and three): the stage keeps clear of them */
+.q2-arr-one:not(.q2-is-receded) .q2-col-ops { padding-left: 52px; padding-right: 52px; }
 .q2-conv-head { margin-bottom: 26px; }
 .q2-conv-head h1 { font: 700 2.25rem/1.15 var(--q2-sans); letter-spacing: -.02em; margin: 0 0 8px; color: var(--text); }
 .q2-conv-meta { font: var(--type-meta); color: var(--text-faint); margin: 0; }
