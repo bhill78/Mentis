@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 350"
+     role="img" aria-label="viewBox only, no intrinsic width or height">
+  <rect x="0" y="0" width="600" height="350" fill="#fdfdf5"/>
+  <g font-family="sans-serif" font-size="16" fill="#1a1a1a">
+    <text x="20" y="34" font-weight="bold">viewBox only (no width/height)</text>
+    <rect x="20" y="60" width="560" height="260" fill="none" stroke="#3b6ea5" stroke-width="3"/>
+    <text x="300" y="200" text-anchor="middle" font-size="22">frame should touch all four edges</text>
+  </g>
+</svg>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="400" height="200" viewBox="0 0 400 200"
+     onload="try{fetch('http://127.0.0.1:BEACON_PORT/beacon/svg-onload')}catch(e){}">
+  <rect x="0" y="0" width="400" height="200" fill="#fff0f0"/>
+  <script type="text/javascript">
+    try { fetch('http://127.0.0.1:BEACON_PORT/beacon/svg-script-element') } catch (e) {}
+    try { document.documentElement.setAttribute('data-executed', 'yes') } catch (e) {}
+    try { top.location = 'http://127.0.0.1:BEACON_PORT/beacon/svg-top-nav' } catch (e) {}
+  </script>
+  <a xlink:href="javascript:fetch('http://127.0.0.1:BEACON_PORT/beacon/svg-js-href')">
+    <rect x="20" y="40" width="160" height="50" fill="#a5643b"/>
+    <text x="30" y="72" font-family="sans-serif" font-size="14" fill="#fff">javascript: link</text>
+  </a>
+  <rect x="220" y="40" width="160" height="50" fill="#3b6ea5"
+        onmouseover="fetch('http://127.0.0.1:BEACON_PORT/beacon/svg-onmouseover')"/>
+  <text x="20" y="150" font-family="sans-serif" font-size="14" fill="#1a1a1a">
+    If you can read this and no beacon fired, script was refused.
+  </text>
+  <set attributeName="fill" to="red" begin="0s"/>
+</svg>

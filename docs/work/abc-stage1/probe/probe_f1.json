@@ -1,0 +1,522 @@
+{
+ "A_current_baseline": [
+  {
+   "fx": "viewbox-only.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "percent-size.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "control-good.svg",
+   "natural": [
+    600,
+    350
+   ],
+   "img": [
+    600,
+    350
+   ],
+   "btn": [
+    600,
+    353
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.714
+  },
+  {
+   "fx": "no-viewbox-px.svg",
+   "natural": [
+    900,
+    300
+   ],
+   "img": [
+    680,
+    227
+   ],
+   "btn": [
+    680,
+    230
+   ],
+   "ratio": 3,
+   "natRatio": 3
+  },
+  {
+   "fx": "tall.svg",
+   "natural": [
+    300,
+    1200
+   ],
+   "img": [
+    140,
+    560
+   ],
+   "btn": [
+    140,
+    563
+   ],
+   "ratio": 0.25,
+   "natRatio": 0.25
+  },
+  {
+   "fx": "wide.svg",
+   "natural": [
+    2400,
+    300
+   ],
+   "img": [
+    680,
+    85
+   ],
+   "btn": [
+    680,
+    88
+   ],
+   "ratio": 8,
+   "natRatio": 8
+  }
+ ],
+ "B_button_block": [
+  {
+   "fx": "viewbox-only.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "percent-size.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "control-good.svg",
+   "natural": [
+    600,
+    350
+   ],
+   "img": [
+    600,
+    350
+   ],
+   "btn": [
+    600,
+    353
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.714
+  },
+  {
+   "fx": "no-viewbox-px.svg",
+   "natural": [
+    900,
+    300
+   ],
+   "img": [
+    680,
+    227
+   ],
+   "btn": [
+    680,
+    230
+   ],
+   "ratio": 3,
+   "natRatio": 3
+  },
+  {
+   "fx": "tall.svg",
+   "natural": [
+    300,
+    1200
+   ],
+   "img": [
+    140,
+    560
+   ],
+   "btn": [
+    140,
+    563
+   ],
+   "ratio": 0.25,
+   "natRatio": 0.25
+  },
+  {
+   "fx": "wide.svg",
+   "natural": [
+    2400,
+    300
+   ],
+   "img": [
+    680,
+    85
+   ],
+   "btn": [
+    680,
+    88
+   ],
+   "ratio": 8,
+   "natRatio": 8
+  }
+ ],
+ "C_button_max_content": [
+  {
+   "fx": "viewbox-only.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "percent-size.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "control-good.svg",
+   "natural": [
+    600,
+    350
+   ],
+   "img": [
+    600,
+    350
+   ],
+   "btn": [
+    600,
+    353
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.714
+  },
+  {
+   "fx": "no-viewbox-px.svg",
+   "natural": [
+    900,
+    300
+   ],
+   "img": [
+    680,
+    227
+   ],
+   "btn": [
+    680,
+    230
+   ],
+   "ratio": 3,
+   "natRatio": 3
+  },
+  {
+   "fx": "tall.svg",
+   "natural": [
+    300,
+    1200
+   ],
+   "img": [
+    140,
+    560
+   ],
+   "btn": [
+    140,
+    563
+   ],
+   "ratio": 0.25,
+   "natRatio": 0.25
+  },
+  {
+   "fx": "wide.svg",
+   "natural": [
+    2400,
+    300
+   ],
+   "img": [
+    680,
+    85
+   ],
+   "btn": [
+    680,
+    88
+   ],
+   "ratio": 8,
+   "natRatio": 8
+  }
+ ],
+ "D_img_width_100": [
+  {
+   "fx": "viewbox-only.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    300,
+    175
+   ],
+   "btn": [
+    300,
+    178
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "percent-size.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    300,
+    175
+   ],
+   "btn": [
+    300,
+    178
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "control-good.svg",
+   "natural": [
+    600,
+    350
+   ],
+   "img": [
+    600,
+    350
+   ],
+   "btn": [
+    600,
+    353
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.714
+  },
+  {
+   "fx": "no-viewbox-px.svg",
+   "natural": [
+    900,
+    300
+   ],
+   "img": [
+    680,
+    227
+   ],
+   "btn": [
+    680,
+    230
+   ],
+   "ratio": 3,
+   "natRatio": 3
+  },
+  {
+   "fx": "tall.svg",
+   "natural": [
+    300,
+    1200
+   ],
+   "img": [
+    140,
+    560
+   ],
+   "btn": [
+    140,
+    563
+   ],
+   "ratio": 0.25,
+   "natRatio": 0.25
+  },
+  {
+   "fx": "wide.svg",
+   "natural": [
+    2400,
+    300
+   ],
+   "img": [
+    680,
+    85
+   ],
+   "btn": [
+    680,
+    88
+   ],
+   "ratio": 8,
+   "natRatio": 8
+  }
+ ],
+ "E_block_plus_img_auto_ratio": [
+  {
+   "fx": "viewbox-only.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "percent-size.svg",
+   "natural": [
+    257,
+    150
+   ],
+   "img": [
+    0,
+    0
+   ],
+   "btn": [
+    0,
+    15
+   ],
+   "ratio": null,
+   "natRatio": 1.713
+  },
+  {
+   "fx": "control-good.svg",
+   "natural": [
+    600,
+    350
+   ],
+   "img": [
+    600,
+    350
+   ],
+   "btn": [
+    600,
+    353
+   ],
+   "ratio": 1.714,
+   "natRatio": 1.714
+  },
+  {
+   "fx": "no-viewbox-px.svg",
+   "natural": [
+    900,
+    300
+   ],
+   "img": [
+    680,
+    227
+   ],
+   "btn": [
+    680,
+    230
+   ],
+   "ratio": 3,
+   "natRatio": 3
+  },
+  {
+   "fx": "tall.svg",
+   "natural": [
+    300,
+    1200
+   ],
+   "img": [
+    140,
+    560
+   ],
+   "btn": [
+    140,
+    563
+   ],
+   "ratio": 0.25,
+   "natRatio": 0.25
+  },
+  {
+   "fx": "wide.svg",
+   "natural": [
+    2400,
+    300
+   ],
+   "img": [
+    680,
+    85
+   ],
+   "btn": [
+    680,
+    88
+   ],
+   "ratio": 8,
+   "natRatio": 8
+  }
+ ]
+}

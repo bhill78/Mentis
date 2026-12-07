@@ -1,0 +1,69 @@
+{
+  "about": "The smallest missing recognition case named by docs/work/abc-stage1/recognition-map.md, written as a positive case and a near-miss. Described, not wired: the current implementation produces NOTHING for the positive case. All ids are synthetic.",
+  "gap": {
+    "name": "the effectiveness verdict is never read back",
+    "statement": "adoption-effectiveness asks the evaluator for one `outcome` per adopted item, with result worked / failed / inconclusive and `attempted` (learning.rs:88, learning.py:1063). That verdict is written into the record as an `outcome` entry linked `outcome-of` the item. Nothing ever reads it again: no detector in either implementation mentions an `outcome` entry or an `outcome-of` link.",
+    "why_it_is_small": [
+      "the reader already exists: recall::ladder::outcomes_of (crates/mentis-ops/src/recall/ladder.rs:637) collects every outcome linked to an item and tallies its result, and the basis trailer already prints it as 'why this holds: 1 rule, 1 outcome (worked)' (same file, 1090-1140); the Python side is ladder.outcomes_of (mentis/conversation/ladder.py:323)",
+      "it stays inside the existing adopted() question (learning.rs:891), over the same items adopted_before() already keeps (learning.rs:1048)",
+      "it needs no new event path, no polling and no cross-request correlation",
+      "key_name() already dedupes by signal + reading + identity (learning.rs:1647), so a verdict already evaluated would not reopen"
+    ],
+    "excluded_from_this_part": "naming it is not implementing it. Any change to learning.rs or learning.py belongs to a part that owns those files, under its own request."
+  },
+  "positive_case": {
+    "given": {
+      "adopted_item": "ent-fixture0000000101",
+      "standing": "established before each ending below",
+      "verdicts_recorded_against_it": [
+        {"outcome": "ent-fixture0000000102", "outcome_of": "ent-fixture0000000101", "result": "failed", "attempted": true, "in_context": "ent-fixture0000000103", "from_evaluation": "opr-fixture0000000104"},
+        {"outcome": "ent-fixture0000000105", "outcome_of": "ent-fixture0000000101", "result": "failed", "attempted": true, "in_context": "ent-fixture0000000106", "from_evaluation": "opr-fixture0000000107"}
+      ],
+      "note": "two different requests, each with its own evaluation, each answered honestly: the guidance was applied and did not help"
+    },
+    "expected": {
+      "a_signal_is_raised": true,
+      "shape": {
+        "signal": "adoption-effectiveness",
+        "reading": "verdicts-against",
+        "basis": "observed",
+        "lesson": "ent-fixture0000000101",
+        "identity": ["ent-fixture0000000101", "ent-fixture0000000102", "ent-fixture0000000105"],
+        "evidence": ["ent-fixture0000000101", "ent-fixture0000000102", "ent-fixture0000000105"],
+        "because": "2 recorded outcomes of adopted material (ent-fixture0000000101) say it was applied and did not help; weigh whether its limits, its reach or the item itself is what the evidence argues"
+      },
+      "what_must_still_be_the_evaluator's": [
+        "whether the verdicts share a cause or are two unrelated cases outside the item's limits",
+        "whether the evidence argues a challenge to the item, which is a separate act and the evaluator's to make",
+        "whether anything should be recorded at all -- 'nothing here is worth preserving' stays a complete answer (learning.rs:77 ASKED)"
+      ],
+      "what_it_must_not_do": [
+        "revise, supersede, narrow or withdraw the item",
+        "raise a challenge by itself",
+        "turn a count into a score"
+      ]
+    },
+    "actual_today": {
+      "a_signal_is_raised": false,
+      "why": "no detector reads outcome entries. adopted() fires only from the ending's own claim: 'applied' where the claim is met and a delivered item is named by it, 'ineffective' where the claim is short of met and standing words overlap its summary (learning.rs:891-1008). Two recorded `failed` verdicts on the same item, in two different requests, change nothing."
+    }
+  },
+  "near_miss_case": {
+    "given": {
+      "adopted_item": "ent-fixture0000000111",
+      "verdicts_recorded_against_it": [
+        {"outcome": "ent-fixture0000000112", "outcome_of": "ent-fixture0000000111", "result": "worked", "attempted": true},
+        {"outcome": "ent-fixture0000000113", "outcome_of": "ent-fixture0000000111", "result": "inconclusive", "attempted": false}
+      ]
+    },
+    "expected": {
+      "a_signal_is_raised": false,
+      "why": "one verdict that it helped and one that says nothing is not evidence against the item. `attempted: false` in particular records that the work never applied it, which is evidence about delivery, not about the guidance.",
+      "and": "re-reading the same two verdicts at a later ending must still raise nothing: repeated unchanged evidence is not reopened (key_name, learning.rs:1647)"
+    }
+  },
+  "instance_status": {
+    "honest_statement": "this is a structural gap and no instance of it was found. The one effectiveness verdict this pass located has result `worked`; the Brain holds 119 `outcome` entries and 120 `outcome-of` links, which were not enumerated, so 'no `failed` verdict exists' is not claimed -- only that nothing would read one if it did.",
+    "how_to_falsify_the_gap": "find a reader of an `outcome` entry or an `outcome-of` link inside crates/mentis-server/src/learning.rs or mentis/operational/learning.py. On 63c228d5 there is none; the strings appear only inside the instruction text the hook hands the evaluator."
+  }
+}

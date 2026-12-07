@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="300" viewBox="0 0 500 300"
+     role="img" aria-label="Long, multiline and non-ASCII labels in an absent font">
+  <rect x="0" y="0" width="500" height="300" fill="#ffffff"/>
+  <g font-family="Nonexistent Display Grotesk, Helvetica Neue Condensed" font-size="16" fill="#1a1a1a">
+    <text x="10" y="30" font-weight="bold">Absent font family requested</text>
+    <text x="10" y="70">A single label far longer than the drawing is wide, unwrapped</text>
+    <text x="10" y="110">Non-ASCII: &#228;&#246;&#252; &#946;&#947;&#948; &#20013;&#25991; &#9654; &#8212; &#8220;quoted&#8221;</text>
+    <text x="10" y="150">line one of three
+      line two of three
+      line three of three</text>
+    <text x="10" y="210" font-size="13">tspans:</text>
+    <text x="10" y="235"><tspan x="10" dy="0">wrapped by tspan, line A</tspan><tspan x="10" dy="18">wrapped by tspan, line B</tspan></text>
+    <rect x="5" y="5" width="490" height="290" fill="none" stroke="#999" stroke-width="2"/>
+  </g>
+</svg>
