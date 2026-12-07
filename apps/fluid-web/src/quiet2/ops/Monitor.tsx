@@ -56,6 +56,13 @@ export default function Monitor(props: MonitorProps) {
   const [now, setNow] = useState(Date.now), [hidden, setHidden] = useState(() => typeof document !== 'undefined' && document.hidden)
   const [fullscreenError, setFullscreenError] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
+  const back = () => {
+    // Keep the shell keyboard target alive when the focused monitor control
+    // unmounts, so the existing workspace m shortcut can enter again.
+    ;(root.current?.closest('.q-shell') as HTMLElement | null)?.focus()
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+    onBack()
+  }
   const fullscreen = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
@@ -83,7 +90,7 @@ export default function Monitor(props: MonitorProps) {
       const action = monitorShortcut(e.key, !!(props.shortcutsBlocked || modal || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || target?.closest('input,textarea,select,[contenteditable="true"]')))
       if (!action) return
       e.preventDefault(); e.stopPropagation()
-      if (action === 'back') onBack(); else void fullscreen()
+      if (action === 'back') back(); else void fullscreen()
     }
     document.addEventListener('keydown', key, true)
     return () => document.removeEventListener('keydown', key, true)
@@ -97,7 +104,7 @@ export default function Monitor(props: MonitorProps) {
     { label: 'Job Slots Allocated', value: `${numeric(data.slotsUsed)}/${numeric(data.slotsTotal)}`, sub: `${data.linked.length} linked nodes`, color: '--live' },
     { label: 'This Host (Measured)', value: number(memory.load_pct) !== null ? `${memory.load_pct}% RAM` : '—', sub: number(memory.free_gb) !== null ? `${memory.free_gb} GB free · ${numeric(host.cpu_pct, '% CPU')}` : 'Host OS CPU/RAM unreported', color: '--ok' },
   ]
-  return <div className="q-layout-monitor" ref={root} aria-label="Operations Monitor"><div className="q-mon-top"><div className="q-mon-brand"><span className="q-mon-title">Mentis Operations Monitor</span><span className="q-pill q-pill-instance">{snapshot?.meta.instance_name ?? 'Mentis'}</span><span className="q-pill q-pill-fresh" role="status">{timing.freshness}</span></div><time className="q-mon-clock">{new Date(now).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time><div className="q-mon-controls"><span className="q-countdown">{timing.countdown}</span><button type="button" className="q-btn q-btn-attention q-btn-sm" disabled={!props.onPause} onClick={props.onPause}>{paused ? 'Resume' : 'Pause (R11)'}</button>{props.onRefresh && <button type="button" className="q-btn q-btn-sm" onClick={props.onRefresh}>Refresh</button>}<button type="button" className="q-btn q-btn-sm" title="Fullscreen (F)" onClick={() => void fullscreen()}>Fullscreen</button><button type="button" className="q-btn q-btn-sm q-btn-accent" title="Return to Quiet Workspace (Esc / M)" onClick={onBack}>← Quiet Workspace</button></div></div>
+  return <div className="q-layout-monitor" ref={root} aria-label="Operations Monitor"><div className="q-mon-top"><div className="q-mon-brand"><span className="q-mon-title">Mentis Operations Monitor</span><span className="q-pill q-pill-instance">{snapshot?.meta.instance_name ?? 'Mentis'}</span><span className="q-pill q-pill-fresh" role="status">{timing.freshness}</span></div><time className="q-mon-clock">{new Date(now).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time><div className="q-mon-controls"><span className="q-countdown">{timing.countdown}</span><button type="button" className="q-btn q-btn-attention q-btn-sm" disabled={!props.onPause} onClick={props.onPause}>{paused ? 'Resume' : 'Pause (R11)'}</button>{props.onRefresh && <button type="button" className="q-btn q-btn-sm" onClick={props.onRefresh}>Refresh</button>}<button type="button" className="q-btn q-btn-sm" title="Fullscreen (F)" onClick={() => void fullscreen()}>Fullscreen</button><button type="button" className="q-btn q-btn-sm q-btn-accent" title="Return to Quiet Workspace (Esc / M)" onClick={back}>← Quiet Workspace</button></div></div>
     {fullscreenError && <div role="status">{fullscreenError}</div>}
     <div className="q-mon-ribbon">{kpis.map((k) => <div className="q-mon-kpi" key={k.label}><div className="q-mon-kpi-val" style={{ color: `var(${k.color})` }}>{k.value}</div><div className="q-mon-kpi-lbl">{k.label}</div><div className="q-mon-kpi-sub">{k.sub}</div></div>)}</div>
     <div className="q-mon-grid"><Panel title="Active Execution & Live Agents" count={snapshot ? data.active.length + data.openRuns.length + data.runningJobs.length : undefined}>{data.openRuns.map((r, i) => <div className="q-mon-row" key={`run:${i}`}><div className="q-mon-row-title">{words(r.persona_name ?? r.run)}</div><div className="q-mon-row-meta"><span className="mono">{words(r.runtime)}</span><span>{words(r.words ?? r.state)}</span></div></div>)}{data.runningJobs.map((j, i) => <div className="q-mon-row" key={`job:${i}`}><div className="q-mon-row-title">Job {words(j.operation)}</div><div className="q-mon-row-meta">{words(record(record(snapshot?.mentis.machines_inventory).node_labels)[words(j.node)] ?? j.node)} · {numeric(j.cpus)} CPU</div></div>)}{data.active.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.active.length && !data.openRuns.length && !data.runningJobs.length && <div className="q-empty">{snapshot ? 'No active executions right now.' : 'No snapshot returned.'}</div>}</Panel>
