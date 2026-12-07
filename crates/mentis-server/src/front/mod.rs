@@ -290,8 +290,11 @@ pub struct Shared {
     pub(crate) jobs: Arc<jobs::Jobs>,
     /// This server's own machine's external activity (`MENTIS_EXTERNAL_ROOT`,
     /// `mars/external`): the root, and the last bounded read of it with when it was made.
-    pub(crate) external_local: Option<(PathBuf, Arc<std::sync::Mutex<Option<(f64, serde_json::Value)>>>)>,
+    pub(crate) external_local: Option<(PathBuf, HeldExternal)>,
 }
+
+/// The server's own machine's last external-activity read: when (seconds), and the report.
+pub(crate) type HeldExternal = Arc<std::sync::Mutex<Option<(f64, serde_json::Value)>>>;
 
 impl Shared {
     /// Whether this boot has selected the native production dispatcher.
