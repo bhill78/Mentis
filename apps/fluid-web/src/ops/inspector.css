@@ -1,0 +1,78 @@
+/* Card inspector (Part B): dense read-only detail, layered on the shared
+ * work-drawer/work-kv/work-muted classes (work.css, loaded transitively via
+ * DrawerShell/WorkflowSection) so it matches the Work drawer elsewhere. */
+
+.ops-insp-meta {
+  font-size: 0.85em;
+  opacity: 0.8;
+  margin-bottom: 0.5em;
+}
+
+.ops-insp-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5em;
+  font-size: 1.05em;
+  margin: 0.25em 0 0.5em;
+}
+
+.ops-insp-status-word {
+  font-weight: 600;
+}
+
+.ops-insp-group {
+  text-transform: uppercase;
+  font-size: 0.75em;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+
+.ops-insp-met {
+  font-size: 0.8em;
+  opacity: 0.85;
+}
+
+.ops-insp-timing {
+  margin: 0 0 0.75em;
+}
+
+.ops-insp-timing.tone-attention { color: var(--ops-tone-attention, #b8860b); }
+.ops-insp-timing.tone-live { color: var(--ops-tone-live, #1a7f37); }
+.ops-insp-timing.tone-fail { color: var(--ops-tone-fail, #c0362c); }
+.ops-insp-timing.tone-dim { opacity: 0.7; }
+
+.ops-insp-runtime-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5em 0.75em;
+  align-items: baseline;
+}
+
+.ops-insp-runtime {
+  font-family: var(--mono-font, monospace);
+  font-size: 0.85em;
+  opacity: 0.85;
+}
+
+.ops-insp-later,
+.ops-insp-missing {
+  margin: 0;
+  padding-left: 1.25em;
+  font-size: 0.9em;
+}
+
+.ops-insp-missing {
+  opacity: 0.85;
+}
+
+.ops-insp-note.fail {
+  color: var(--ops-tone-fail, #c0362c);
+}
+
+.ops-insp-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75em;
+  margin-top: 1em;
+}
