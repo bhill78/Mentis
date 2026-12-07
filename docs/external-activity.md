@@ -78,7 +78,12 @@ at each step with ancestor handles held) and must be a regular, singly linked fi
 is checked the same way before it is listed, and only names, kinds and times are taken from a
 listing (a swap between that check and the listing can change only names and times). The
 configured root's own path must contain no link. Names that are not safe ids are left out and
-counted, never rewritten.
+counted, never rewritten. On Windows these reads never get in the way of the machine's own
+writers: held directory handles share read and write (files inside may be created, renamed and
+removed; only the directory's own rename or deletion is refused), and files share read, write
+and delete (a writer may rewrite or replace one while it is read; a torn read fails the size
+caps or the strict parse and is counted, never shown). The collector's export reads use the same
+handles.
 
 Each export carries its own standing: `written_at` (seconds), `source_state` (`ready`, or
 `unavailable`/`denied` when the source directory is missing or unreadable — then with no

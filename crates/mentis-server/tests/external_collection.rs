@@ -765,3 +765,74 @@ fn one_export_that_cannot_be_written_leaves_the_others_written() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+/// F7 (Windows): reading never gets in the way of the machine's own writers. While the producer
+/// reads a sessions folder and the collector reads the export folder over and over, a
+/// Claude-style writer (temporary + rename into the folder) never fails, and the producer's own
+/// renames into the export folder never fail either.
+#[cfg(windows)]
+#[test]
+fn reads_never_block_writers_renaming_into_the_folders() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    let f = Fixture::new("sharing");
+    let sources = machine(&f);
+    let sessions = sources.claude_sessions.clone().unwrap();
+    let to = f.0.join("export");
+    std::fs::create_dir_all(&to).unwrap();
+    export::run(&sources, &to).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let (stop, reads, sources, to) = (stop.clone(), reads.clone(), sources.clone(), to.clone());
+        readers.push(std::thread::spawn(move || {
+            let mut failed_exports = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                // The producer reads the sessions folder (and the others) and renames into `to`;
+                // the collector reads `to`.
+                let written = export::run(&sources, &to).unwrap();
+                failed_exports.extend(written.failed);
+                let _ = collect_root(&to);
+                reads.fetch_add(1, Ordering::Relaxed);
+            }
+            failed_exports
+        }));
+    }
+    // A Claude-style writer: write a temporary, then rename it over the session file.
+    let target = sessions.join("777.json");
+    let body = json!({"pid":777,"sessionId":"writer-session","procStart":"1","version":"2.1.300"})
+        .to_string();
+    let (mut writes, mut failures) = (0usize, Vec::new());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while std::time::Instant::now() < until {
+        let temporary = sessions.join(format!("777.json.tmp.{writes}"));
+        std::fs::write(&temporary, &body).unwrap();
+        if let Err(e) = std::fs::rename(&temporary, &target) {
+            failures.push(e.raw_os_error());
+            let _ = std::fs::remove_file(&temporary);
+        }
+        writes += 1;
+    }
+    stop.store(true, Ordering::Relaxed);
+    let failed_exports: Vec<_> = readers
+        .into_iter()
+        .flat_map(|r| r.join().unwrap())
+        .collect();
+    assert!(
+        reads.load(Ordering::Relaxed) > 5,
+        "the reads really ran alongside"
+    );
+    assert!(writes > 50, "the writer really ran: {writes}");
+    assert!(
+        failures.is_empty(),
+        "{} of {writes} renames failed: {failures:?}",
+        failures.len()
+    );
+    assert!(
+        failed_exports.is_empty(),
+        "the producer's own renames: {failed_exports:?}"
+    );
+}

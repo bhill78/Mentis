@@ -213,17 +213,21 @@ fn open_windows(path: &Path, directory: bool) -> Result<File, Error> {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         GetFileInformationByHandle,
     };
-    // A leaf may be replaced (renamed over) by its producer while it is read; the reader keeps
-    // the bytes of the file it opened. Directories keep denying delete, pinning each name.
+    // Reading must never get in the way of the machine's own writers: a directory is shared for
+    // write (files created, renamed or removed inside it, e.g. Claude Code's temp+rename session
+    // writes, Git's HEAD.lock, the exporter's own rename), only its own rename/delete is refused,
+    // pinning each name on the path. A file is shared for write and delete, so its writer may
+    // rewrite or replace it while it is read; a torn read is caught by the size caps and the
+    // strict parse, and counted, never shown as data.
     let file = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(if directory {
-            FILE_SHARE_READ
+            FILE_SHARE_READ | FILE_SHARE_WRITE
         } else {
-            FILE_SHARE_READ | FILE_SHARE_DELETE
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
         })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
