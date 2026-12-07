@@ -32,7 +32,7 @@ import { Avatar } from '../fluid/identity/Who'
 import { brainIdentity, newOp, store, type Conversation } from '../fluid/store'
 import BrandMenu from '../surfaces/BrandMenu'
 import { BrainGlyph, SourcesGlyph, SpaceGlyph, OperationsGlyph } from '../surfaces/PlaceIcons'
-import OpsPlace from './ops/OpsPlace'
+import OpsWorkspace from './ops/OpsWorkspace'
 import type { OpsIntent } from './ops/contract'
 import Dock from './Dock'
 import Viewer, { type ViewerActions } from './viewer/Viewer'
@@ -727,6 +727,7 @@ function Quiet2Page() {
   const [firstAt] = useState<CentreAt>(() => (pick('content', ['sample', 'real', 'long'], 'real') !== 'sample' ? centreFor(opened.asked) : null))
   const [brainMain, setBrainMain] = useState<BrainMainState | null>(firstAt?.brain ?? null)
   const [operations, setOperations] = useState<OpsIntent | null>(firstAt?.operations ?? null)
+  const [opsInboxRequest, setOpsInboxRequest] = useState(0)
   /* AN ADDRESS THAT NAMES SOMETHING THIS BRAIN DOES NOT HOLD: said, above the
      conversation that is shown instead, until the reader goes somewhere. */
   const [unread, setUnread] = useState<string | null>(opened.asked.what === 'nothing' ? opened.asked.words : null)
@@ -2923,16 +2924,23 @@ function Quiet2Page() {
       )}
       {/* a selected passage: react, comment, deep dive, send to an agent */}
       <SelectionToolbar />
-      {!operations && <GlobalDock settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
+      {!operations && <GlobalDock key={opsInboxRequest} openNeeds={opsInboxRequest > 0} settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
         onOpenRecord={recordFromDock} onOpenFile={fileFromDock} />}
-      {operations && <OpsPlace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode}
+      {operations && <OpsWorkspace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode}
         onMode={(mode) => centre.replace({ operations: { mode } })}
         onExit={() => guarded(() => centre.back(null))}
-        onLeaveConversation={(commit) => guarded(commit)}
-        onOpenConversation={(c, post, beside) => { if (beside) besideFromDock?.(c, post); else openFromDock(c, post) }}
+        onLeaveConversation={(commit, stay) => guarded(commit, CENTRE, stay)}
+        onSelectConversation={(id) => centre.navigate(id, { operations: { mode: 'workspace' } })}
+        onOpenInbox={() => guarded(() => { setOpsInboxRequest((n) => n + 1); centre.back(null) })}
+        onOpenConversation={(c, post) => guarded(() => {
+          // Work Turn drill-down leaves Operations through native query/history.
+          // The application itself handles conversation-beside without hiding it.
+          if (post && c !== realId) pendingPost.current = { conversation: c, post }
+          centre.navigate(c, null, () => { if (post && c === realId) showPost(c, post) })
+        })}
         brand={<BrandMenu clickOnly name={brain.name} atBrain={false} atOperations onOperations={openOperations}
           onSpace={isReal ? () => openSpace() : undefined} onSecurity={securityShown ? () => setSecurityOpen(true) : undefined} />}
-        conversation={() => realId ? <OpsConversation key={realId} conversation={realId} working={working} onPosted={onPosted} place={CENTRE} /> : <p className="q-ops-empty">Choose a conversation from this Brain.</p>} />}
+        conversation={(_slot, selected) => { const id = selected ?? realId; return id ? <OpsConversation key={id} conversation={id} working={working} onPosted={onPosted} place={CENTRE} /> : <p className="q-ops-empty">Choose a conversation from this Brain.</p> }} />}
       {notice && <p className="q2-notice" role="status">{notice}</p>}
       <LookMaker />
       <Toasts />

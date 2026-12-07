@@ -943,7 +943,7 @@ export function DockPanelBody({ panel, onOpenConversation, onOpenBeside = null, 
 
 /* -- the dock --------------------------------------------------------------- */
 
-export default function GlobalDock({ settings, onOpenInSurface, onOpenConversation, onOpenBeside, onOpenRecord, onOpenFile }: {
+export default function GlobalDock({ settings, onOpenInSurface, onOpenConversation, onOpenBeside, onOpenRecord, onOpenFile, openNeeds = false }: {
   settings: React.ReactNode
   onOpenInSurface: ((panel: DockPanel) => void) | null
   onOpenConversation: (conversation: string, post?: string, number?: number) => void
@@ -953,8 +953,10 @@ export default function GlobalDock({ settings, onOpenInSurface, onOpenConversati
   onOpenRecord?: OpenRecord
   /** a held file a Needs you item names, in the page's viewer */
   onOpenFile?: OpenFile
+  /** A native application place handing the owner back to the Needs You inbox. */
+  openNeeds?: boolean
 }) {
-  const [open, setOpen] = useState<Open | null>(null)
+  const [open, setOpen] = useState<Open | null>(openNeeds ? 'activity' : null)
   const [tab, setTab] = useState<ActivityTab>('needs')
   const [expanded, setExpanded] = useState(false)
   const root = useRef<HTMLDivElement>(null)

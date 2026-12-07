@@ -93,13 +93,17 @@ export interface OpsLayout {
 export interface OpsConnection { id: string; name: string; base_url: string; note: string }
 export interface OpsSurfaceHostProps {
   slot: OpsSlot; surface: OpsSurfaceKey; snapshot: OpsSnapshot | null; filters: OpsFilters
-  projection?: OpsProjection; listView: boolean; totalPanes: number
+  projection?: OpsProjection; listView: boolean; totalPanes: number; side?: OpsLayout['side']
+  onListView?: (list: boolean) => void
+  onOpenSurface?: (surface: OpsSurfaceKey, beside?: boolean) => void
   onInspect: (expectation: string) => void
   onOpenConversation: (conversation: string, post?: string, beside?: boolean) => void
   onRecede: () => void; onClose: () => void
 }
 export interface OpsPlaceProps {
   brainKey: string; brand: ReactNode; snapshot?: OpsSnapshot | null
+  layout?: OpsLayout; onLayout?: (layout: OpsLayout) => void
+  surfaceOwnsHeader?: (surface: OpsSurfaceKey) => boolean
   mode: OpsMode; onMode: (mode: OpsMode) => void; onExit: () => void
   conversation: (slot: OpsSlot) => ReactNode
   onOpenConversation: OpsSurfaceHostProps['onOpenConversation']
@@ -108,9 +112,10 @@ export interface OpsPlaceProps {
   projections?: OpsProjection[]; onNewProjection?: () => void
   monitor?: ReactNode; inspector?: ReactNode; settings?: ReactNode
   instanceControls?: ReactNode; instanceSettings?: ReactNode
+  notice?: ReactNode
   onRefresh?: () => void; paused?: boolean; onPause?: () => void
   /** Guard a layout change that removes a conversation and its composer. */
-  onLeaveConversation?: (commit: () => void) => void
+  onLeaveConversation?: (commit: () => void, stay?: () => void) => void
 }
 export const opsStorageKey = (brainKey: string) => `q2:ops:${brainKey}`
 export const OPS_PANE_MIN = 260
@@ -141,4 +146,41 @@ export function opsSlots(v: OpsLayout): OpsSlot[] {
   if (v.recededSlot === 's1') return ['primary']
   if (v.side === 'right') all.push(all.shift()!)
   return all.filter((s) => s !== v.recededSlot)
+}
+
+export function opsOpenSurface(layout: OpsLayout, surface: OpsSurfaceKey, beside = false): OpsLayout {
+  const next = structuredClone(layout)
+  if (beside) { next.arr = next.arr === 'one' ? 'two' : next.arr; next.surfaces.s1 = surface }
+  else next.primary = surface
+  next.recededSlot = null
+  return next
+}
+
+/** Preserve the board's slot override and saved widths when Conversation opens beside. */
+export function opsConversationLayout(layout: OpsLayout, beside: boolean): OpsLayout {
+  const next = structuredClone(layout)
+  if (beside && next.arr === 'one') {
+    next.arr = 'two'; next.side = 'right'
+    next.surfaces.s1 = next.primary === 'conv' ? 'board:board-sdlc-default' : next.primary
+    if (next.paneListViewOverride.primary !== undefined) next.paneListViewOverride.s1 = next.paneListViewOverride.primary
+    else delete next.paneListViewOverride.s1
+  }
+  next.primary = 'conv'
+  next.recededSlot = null
+  return next
+}
+
+export function opsCloseSlot(layout: OpsLayout, slot: OpsSlot): OpsLayout {
+  const next = structuredClone(layout)
+  if (next.arr === 'three') {
+    if (slot === 'primary') { next.primary = next.surfaces.s1; next.surfaces.s1 = next.surfaces.s2; next.paneListViewOverride.primary = next.paneListViewOverride.s1; next.paneListViewOverride.s1 = next.paneListViewOverride.s2 }
+    else if (slot === 's1') { next.surfaces.s1 = next.surfaces.s2; next.paneListViewOverride.s1 = next.paneListViewOverride.s2 }
+    next.arr = 'two'
+  } else if (next.arr === 'two') {
+    if (slot === 'primary') { next.primary = next.surfaces.s1; next.paneListViewOverride.primary = next.paneListViewOverride.s1 }
+    next.arr = 'one'
+  }
+  next.recededSlot = null
+  next.paneListViewOverride = Object.fromEntries(Object.entries(next.paneListViewOverride).filter(([, v]) => v !== undefined))
+  return next
 }

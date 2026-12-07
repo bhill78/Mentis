@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { OperationsGlyph } from '../../surfaces/PlaceIcons'
 import { readOpsLayout, saveOpsLayout } from '../prefs'
-import { OPS_PANE_MIN, opsPreset, opsSlots, type OpsFilters, type OpsLayout, type OpsPlaceProps, type OpsPreset, type OpsSlot, type OpsSurfaceKey } from './contract'
+import { OPS_PANE_MIN, opsCloseSlot, opsOpenSurface, opsPreset, opsSlots, type OpsFilters, type OpsLayout, type OpsPlaceProps, type OpsPreset, type OpsSlot, type OpsSurfaceKey } from './contract'
 
 const presets: [OpsPreset, string][] = [['full_kanban', 'Full Kanban'], ['kanban_conv', 'Kanban + Conv'], ['conv_list', 'Conv + Ops List'], ['three_col', '3-Column']]
 const names: Record<string, string> = { conv: 'Conversation', 'board:board-sdlc-default': 'Software Delivery', 'surface:needs_you': 'Needs You Hygiene', 'surface:machines': 'Machines & Runtimes', 'surface:external': 'External Coordinator' }
@@ -12,7 +12,8 @@ const emptyFilters: OpsFilters = { search: '', participant: '', waitFilter: '', 
 export default function OpsPlace(props: OpsPlaceProps) {
   const { brainKey, brand, snapshot = null, mode, onMode, onExit } = props
   const [held] = useState(() => readOpsLayout(brainKey))
-  const [layout, setLayout] = useState(held.layout)
+  const [localLayout, setLayout] = useState(held.layout)
+  const layout = props.layout ?? localLayout
   const [error, setError] = useState(held.error)
   const [settings, setSettings] = useState(false)
   const [popover, setPopover] = useState<'left' | 'right' | null>(null)
@@ -27,34 +28,20 @@ export default function OpsPlace(props: OpsPlaceProps) {
   const content = (s: OpsSlot) => s === 'primary' ? layout.primary : layout.surfaces[s]
   const title = (s: OpsSurfaceKey) => props.projections?.find((b) => s === `board:${b.id}`)?.name ?? names[s] ?? 'Operations Board'
   const update = (v: OpsLayout) => {
-    const commit = () => { setLayout(v); const e = saveOpsLayout(brainKey, v); if (e) setError(e) }
+    const commit = () => {
+      if (props.layout) props.onLayout?.(v)
+      else { setLayout(v); const e = saveOpsLayout(brainKey, v); if (e) setError(e) }
+    }
     const hasConv = (l: OpsLayout) => opsSlots(l).some((s) => (s === 'primary' ? l.primary : l.surfaces[s]) === 'conv')
     if (hasConv(layout) && !hasConv(v) && props.onLeaveConversation) props.onLeaveConversation(commit)
     else commit()
   }
   const open = (surface: OpsSurfaceKey, beside = false) => {
     setPopover(null)
-    const next = structuredClone(layout)
-    if (beside) { next.arr = next.arr === 'one' ? 'two' : next.arr; next.surfaces.s1 = surface }
-    else next.primary = surface
-    next.recededSlot = null
-    update(next)
+    update(opsOpenSurface(layout, surface, beside))
   }
   const close = (slot: OpsSlot) => {
-    const next = structuredClone(layout)
-    // Promote every surviving slot, including primary (broken in the prototype).
-    if (next.arr === 'three') {
-      if (slot === 'primary') { next.primary = next.surfaces.s1; next.surfaces.s1 = next.surfaces.s2; next.paneListViewOverride.primary = next.paneListViewOverride.s1; next.paneListViewOverride.s1 = next.paneListViewOverride.s2 }
-      else if (slot === 's1') { next.surfaces.s1 = next.surfaces.s2; next.paneListViewOverride.s1 = next.paneListViewOverride.s2 }
-      next.arr = 'two'
-    } else if (next.arr === 'two') {
-      if (slot === 'primary') { next.primary = next.surfaces.s1; next.paneListViewOverride.primary = next.paneListViewOverride.s1 }
-      next.arr = 'one'
-    }
-    next.recededSlot = null
-    // Remove undefined optional entries before storage validation.
-    next.paneListViewOverride = Object.fromEntries(Object.entries(next.paneListViewOverride).filter(([, v]) => v !== undefined))
-    update(next)
+    update(opsCloseSlot(layout, slot))
   }
   const resize = (i: number, dx: number, base = widths) => {
     const total = row.current?.clientWidth ?? 0
@@ -102,6 +89,7 @@ export default function OpsPlace(props: OpsPlaceProps) {
       <div className="q-top-right">{props.instanceControls ?? <select className="q-select" aria-label="Switch Mentis instance" disabled><option>Current Brain</option></select>}<select className="q-select" aria-label="Work window" value={filters.window} disabled={!props.onFilters} onChange={(e) => props.onFilters?.({ ...filters, window: e.target.value as OpsFilters['window'] })}>{['24h', '48h', '7d', '14d', '30d', 'all'].map((w) => <option key={w}>{w}</option>)}</select><button className="q-btn" disabled={!props.onPause} onClick={props.onPause}>{props.paused ? 'Resume' : 'Pause (R11)'}</button><button className="q-btn" disabled={!props.onRefresh} onClick={props.onRefresh}>Refresh</button><button className="q-btn" aria-expanded={settings} onClick={() => setSettings(!settings)}>Settings ▾</button></div>
     </header>
     {error && <p className="q-ops-warning" role="alert">{error}</p>}
+    {props.notice}
     <div className="q-ops-bar">{props.filterStrip ?? <><span>Active —</span><span>Dep Wait —</span><span>Review —</span><span>Blocked —</span><span>Needs You —</span><span>Machines —</span><span>External —</span><input aria-label="Search Operations" placeholder="Search work…" disabled /><select className="q-select" aria-label="Owner filter" disabled><option>All owners</option></select><span>Not connected</span></>}</div>
     {settings && <aside className="q-ops-settings" role="dialog" aria-label="Operations settings"><button className="q-btn" onClick={() => setSettings(false)}>Close settings</button><h3>Quiet Layout</h3><label>Columns <select value={layout.arr} onChange={(e) => update({ ...layout, arr: e.target.value as OpsLayout['arr'], recededSlot: null })}>{['one', 'two', 'three'].map((a) => <option key={a}>{a}</option>)}</select></label><label>Primary side <select value={layout.side} onChange={(e) => update({ ...layout, side: e.target.value as OpsLayout['side'] })}><option>left</option><option>right</option></select></label><h3>Mentis Instances</h3>{props.instanceSettings ?? <p>Connection configuration is awaiting native integration.</p>}{props.settings ?? <><h3>Saved Work Projections</h3><p>Projection editing, export, import and reset are awaiting integration.</p></>}<h3>Known Data Boundaries</h3><p>{snapshot ? snapshot.meta.limitations.join(' · ') : 'Native Operations data is not connected in this shell commit.'}</p><p>External Coordinator is awaiting the existing owner decision.</p></aside>}
     {mode === 'monitor' ? (props.monitor ?? <div className="q-ops-empty">Monitor host awaiting P6.<button className="q-btn" onClick={() => onMode('workspace')}>Back to workspace</button></div>) : <div className="q-work"><div className="q-stage">
@@ -109,8 +97,8 @@ export default function OpsPlace(props: OpsPlaceProps) {
       {edge === 'left' && <button className="q-edge q-edge-left" onClick={() => update({ ...layout, recededSlot: null })}><span>{title(content(receded!))}</span><span>Restore</span></button>}
       <div className="q-panes" ref={row}>{slots.map((slot, i) => <Fragment key={slot}>{i > 0 && <div className="q-divider" role="separator" aria-orientation="vertical" tabIndex={0} aria-label={`Resize ${slots[i - 1]}`} aria-valuenow={Math.round(widths[i - 1])} aria-valuemin={0} aria-valuemax={100} onPointerDown={(e) => drag(i - 1, e)} onKeyDown={(e) => { if (['ArrowLeft', 'ArrowRight'].includes(e.key)) { e.preventDefault(); resize(i - 1, (e.key === 'ArrowLeft' ? -1 : 1) * (row.current?.clientWidth ?? 0) * .02) } }} />}
         <section className={'q-pane' + (content(slot) === 'conv' ? ' is-conv-pane' : '')} data-slot={slot} data-surface-key={content(slot)} style={{ flex: `${widths[i]} 1 0px`, minWidth: `min(${OPS_PANE_MIN}px, ${100 / slots.length}%)` }} aria-label={title(content(slot))}>
-          <header className="q-pane-head"><div className="q-pane-head-left"><span className="q-pane-kind">{content(slot) === 'conv' ? 'Conversation' : 'Operations'}</span><strong className="q-pane-title">{title(content(slot))}</strong></div><div className="q-pane-head-actions">{slots.length > 1 && <button className="q-btn" aria-label={`Recede ${slot}`} onClick={() => update({ ...layout, recededSlot: slot })}>Recede</button>}{layout.arr !== 'one' && <button className="q-btn" aria-label={`Close ${slot}`} onClick={() => close(slot)}>×</button>}</div></header>
-          <div className="q-pane-body">{content(slot) === 'conv' ? props.conversation(slot) : props.renderSurface?.({ slot, surface: content(slot), snapshot, filters, projection: props.projections?.find((b) => `board:${b.id}` === content(slot)), listView: layout.paneListViewOverride[slot] ?? false, totalPanes: slots.length, onInspect: props.onInspect ?? (() => {}), onOpenConversation: props.onOpenConversation, onRecede: () => update({ ...layout, recededSlot: slot }), onClose: () => close(slot) }) ?? <div className="q-ops-empty">{title(content(slot))}<p>Surface host ready. Native content is not connected.</p></div>}</div>
+          {!props.surfaceOwnsHeader?.(content(slot)) && <header className="q-pane-head"><div className="q-pane-head-left"><span className="q-pane-kind">{content(slot) === 'conv' ? 'Conversation' : 'Operations'}</span><strong className="q-pane-title">{title(content(slot))}</strong></div><div className="q-pane-head-actions">{slots.length > 1 && <button className="q-btn" aria-label={`Recede ${slot}`} onClick={() => update({ ...layout, recededSlot: slot })}>Recede</button>}{layout.arr !== 'one' && <button className="q-btn" aria-label={`Close ${slot}`} onClick={() => close(slot)}>×</button>}</div></header>}
+          <div className="q-pane-body">{content(slot) === 'conv' ? props.conversation(slot) : props.renderSurface?.({ slot, surface: content(slot), snapshot, filters, projection: props.projections?.find((b) => `board:${b.id}` === content(slot)), listView: layout.paneListViewOverride[slot] ?? props.projections?.find((b) => `board:${b.id}` === content(slot))?.listView ?? false, side: layout.side, onListView: (list) => update({ ...layout, paneListViewOverride: { ...layout.paneListViewOverride, [slot]: list } }), onOpenSurface: open, totalPanes: slots.length, onInspect: props.onInspect ?? (() => {}), onOpenConversation: props.onOpenConversation, onRecede: () => update({ ...layout, recededSlot: slot }), onClose: () => close(slot) }) ?? <div className="q-ops-empty">{title(content(slot))}<p>Surface host ready. Native content is not connected.</p></div>}</div>
         </section></Fragment>)}</div>
       {edge === 'right' && <button className="q-edge q-edge-right" onClick={() => update({ ...layout, recededSlot: null })}><span>{title(content(receded!))}</span><span>Restore</span></button>}
       <nav className="q-markers q-markers-right" aria-label="Saved Work Projections"><div className="q-rail-places"><button className="q-place-btn" title="Boards" aria-label="Boards" onClick={() => open('board:board-sdlc-default')}>▥</button><button className="q-place-btn" title="Needs You" aria-label="Needs You" onClick={() => open('surface:needs_you')}>!</button><button className="q-place-btn" title="Machines" aria-label="Machines" onClick={() => open('surface:machines')}>▣</button><button className="q-place-btn" title="External Coordinator pending owner decision" aria-label="External Coordinator pending owner decision" disabled>↗</button></div><span className="q-rail-kicker">Ops</span><button className="q-rail-new" aria-label="New Projection" disabled={!props.onNewProjection} onClick={props.onNewProjection}>+</button>{boards.map((b) => <button key={b.id} className="q-marker current" aria-label={b.name} onMouseEnter={() => hover('right')} onMouseLeave={away} onFocus={() => hover('right')} onClick={() => open(`board:${b.id}`)}><span className="q-bar" style={{ width: 22, height: 3 }} /></button>)}</nav>
