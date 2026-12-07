@@ -2042,7 +2042,9 @@ test('the composer bar adds no send semantics of its own: the five conventions a
      that the bar routes through the handler that has them. */
   const real = readFileSync(new URL('../src/fluid/Composer.tsx', import.meta.url), 'utf8')
   assert.match(real, /if \(e\.nativeEvent\.isComposing\) return/)
-  assert.match(real, /e\.key === 'Enter' && e\.altKey[\s\S]{0,80}record-only/)
+  assert.match(real, /sendKey\(e\) === 'record-only'[\s\S]{0,80}go\('record-only'\)/)
+  const keys = readFileSync(new URL('../src/fluid/composer/sendKey.ts', import.meta.url), 'utf8')
+  assert.match(keys, /e\.altKey && !e\.ctrlKey[\s\S]{0,80}'record-only'/)
   assert.match(real, /if \(e\.ctrlKey \|\| e\.metaKey\)/)
   assert.match(real, /e\.key === 'Enter' && e\.shiftKey/)
   /* The send gate is the draft AND what the surface attached outside it, so a

@@ -651,3 +651,4 @@ def test_restoration_cuts_the_request_and_names_whose_run_it_shows(world):
     got = C.restoration_block(cv, long_exp)
     assert "x" * C.RESTORED_REQUEST_MAX in got and "x" * (C.RESTORED_REQUEST_MAX + 1) not in got
     assert "cut to the first" in got
+    assert f"read all of it with `resolve {long_turn}`" in got

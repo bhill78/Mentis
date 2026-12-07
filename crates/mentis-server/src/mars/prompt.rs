@@ -12,7 +12,7 @@ const SPLIT: &str = "\n\n---\n\n";
 const REPLY_HEADING: &str = "# How to write your reply";
 /// How much of the previous run's reply, and of the request, a fresh session is given.
 const RESTORED_REPLY_MAX: usize = 6000;
-const RESTORED_REQUEST_MAX: usize = 12000;
+const RESTORED_REQUEST_MAX: usize = 40000;
 
 pub struct Composition {
     pub full: String,
@@ -109,7 +109,11 @@ pub fn compose_with(
     let closing = closing_block(work, done_when);
     let mut sections = vec![task.clone()];
     if authored.resumed_from.is_some() || authored.restarted.is_some() {
-        sections.push(restoration(original, authored.previous_reply.as_ref()));
+        sections.push(restoration(
+            original,
+            &authored.turn,
+            authored.previous_reply.as_ref(),
+        ));
     }
     if !notes.is_empty() {
         sections.push(notes);
@@ -281,8 +285,9 @@ fn closing_block(work: &str, done_when: Option<&str>) -> String {
     lines.join("\n")
 }
 
-/// `continuity.restoration_block`: what a fresh session continuing the same work is told.
-fn restoration(original: &str, previous: Option<&PreviousReply>) -> String {
+/// `continuity.restoration_block`: what a fresh session continuing the same work is told. A cut
+/// request or reply names the Turn to `resolve` for the rest.
+fn restoration(original: &str, request_turn: &str, previous: Option<&PreviousReply>) -> String {
     let asked = original.trim_matches(python_space);
     let said = previous.filter(|reply| !reply.text.is_empty());
     let mut lines = vec![
@@ -298,7 +303,9 @@ fn restoration(original: &str, previous: Option<&PreviousReply>) -> String {
     if !asked.is_empty() {
         let (shown, short) = cut(asked, RESTORED_REQUEST_MAX);
         let note = if short {
-            format!(" (cut to the first {RESTORED_REQUEST_MAX} characters)")
+            format!(
+                " (cut to the first {RESTORED_REQUEST_MAX} characters; read all of it with `resolve {request_turn}`)"
+            )
         } else {
             String::new()
         };
@@ -311,10 +318,12 @@ fn restoration(original: &str, previous: Option<&PreviousReply>) -> String {
     }
     if let Some(reply) = said {
         let (shown, short) = cut(&reply.text, RESTORED_REPLY_MAX);
-        let note = if short {
-            format!(", cut to the first {RESTORED_REPLY_MAX} characters")
-        } else {
-            String::new()
+        let note = match (short, reply.turn.as_deref()) {
+            (true, Some(turn)) => format!(
+                ", cut to the first {RESTORED_REPLY_MAX} characters; read all of it with `resolve {turn}`"
+            ),
+            (true, None) => format!(", cut to the first {RESTORED_REPLY_MAX} characters"),
+            (false, _) => String::new(),
         };
         let head = match reply.by.as_deref() {
             None => format!(
@@ -648,6 +657,40 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_restored_request_and_reply_name_the_turns_to_resolve() {
+        let long = format!("{}{}", "ü".repeat(RESTORED_REQUEST_MAX), "TAIL");
+        let reply = |turn: Option<&str>| PreviousReply {
+            run: "opr-prior-run".into(),
+            participant: "ent-agent".into(),
+            by: Some("@Builder-2".into()),
+            text: format!("{}REST", "x".repeat(RESTORED_REPLY_MAX)),
+            turn: turn.map(Into::into),
+        };
+        let block = restoration(&long, "ent-request", Some(&reply(Some("ent-reply"))));
+        assert!(block.contains(
+            "The request this work carries, as it now reads (cut to the first 40000 characters; read all of it with `resolve ent-request`):"
+        ), "{block}");
+        assert!(block.contains(&"ü".repeat(RESTORED_REQUEST_MAX)) && !block.contains("TAIL"));
+        assert!(block.contains(
+            "(run opr-prior-run, by @Builder-2, not you, cut to the first 6000 characters; read all of it with `resolve ent-reply`):"
+        ), "{block}");
+        assert!(!block.contains("REST"));
+        // A reply read from the run's own text has no Turn to name: the cut is still said.
+        let block = restoration(&long, "ent-request", Some(&reply(None)));
+        assert!(
+            block.contains("not you, cut to the first 6000 characters):"),
+            "{block}"
+        );
+        // Short words are not marked.
+        let block = restoration("Short request.", "ent-request", None);
+        assert!(
+            block.contains("as it now reads:\n\nShort request."),
+            "{block}"
+        );
+        assert!(!block.contains("resolve"));
+    }
+
+    #[test]
     fn continuation_has_a_delta_while_the_full_payload_restores_record_text() {
         let mut authored = authored();
         authored.resumed_from = Some("opr-resumed".into());
@@ -660,6 +703,7 @@ mod tests {
             participant: "ent-agent".into(),
             by: None,
             text: "é".repeat(6001),
+            turn: Some("ent-prior-reply".into()),
         });
         authored.authority = pyjson::dict([
             ("scope", Py::str("worker")),
@@ -670,7 +714,7 @@ mod tests {
         assert!(composed.full.contains("# The work as it began"));
         assert!(composed.full.contains("Do the exact work."));
         assert!(composed.full.contains(&format!(
-            "(run opr-prior-run, cut to the first 6000 characters):\n\n{}\n\n---",
+            "(run opr-prior-run, cut to the first 6000 characters; read all of it with `resolve ent-prior-reply`):\n\n{}\n\n---",
             "é".repeat(6000)
         )));
         let continuation = composed.continuation.as_ref().unwrap();

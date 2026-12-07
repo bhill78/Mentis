@@ -2549,6 +2549,26 @@ fn asks_back(words: &str) -> bool {
     last.ends_with('?') || ASKING.contains(&first.as_str())
 }
 
+/// How much of the owner's own words a restate quotes (`OWNER_SAID_MAX` in `posting.py`).
+const OWNER_SAID_MAX: usize = 2000;
+
+/// The owner's own words as a restate quotes them (`posting._owner_words`): trimmed, and cut at
+/// [`OWNER_SAID_MAX`] characters with the cut said, naming the reply Turn that holds the rest.
+pub(crate) fn owner_words(words: &str, reply: Option<&str>) -> String {
+    let words = words.trim();
+    let total = words.chars().count();
+    if total <= OWNER_SAID_MAX {
+        return words.to_owned();
+    }
+    let kept: String = words.chars().take(OWNER_SAID_MAX).collect();
+    match reply.filter(|reply| !reply.is_empty()) {
+        Some(reply) => format!(
+            "{kept}\u{2026} [cut at {OWNER_SAID_MAX} of {total} characters; resolve {reply} for the rest]"
+        ),
+        None => format!("{kept}\u{2026} [cut at {OWNER_SAID_MAX} of {total} characters]"),
+    }
+}
+
 /// `posting.resume_closed_form`: if the question's decision form is now closed, resume the work
 /// that asked it -- or, for a delegated asker that has already returned, the work it returns to --
 /// once, through the one claim. `(work resumed, its act)`.
@@ -2595,18 +2615,16 @@ pub(crate) fn resume_closed_form(
             .and_then(Py::as_str)
             .map(str::trim)
             .filter(|said| !said.is_empty());
-        let said = |why: &str, words: &str| {
+        let said = |why: &str, words: &str, reply: Option<&str>| {
             pyjson::dict([
                 ("question", Py::str(&question.expectation)),
                 ("why", Py::str(why)),
-                (
-                    "owner_said",
-                    Py::str(words.trim().chars().take(2000).collect::<String>()),
-                ),
+                ("owner_said", Py::str(owner_words(words, reply))),
             ])
         };
         if let Some(because) = because {
-            restate.push(said("withdrawn", because));
+            let reply = question.withdrawn.get("reply").and_then(Py::as_str);
+            restate.push(said("withdrawn", because, reply));
         } else if question.answer.get("words").is_some_and(Py::truthy)
             && let Some(reply) = question.answer.get("reply").and_then(Py::as_str)
         {
@@ -2627,7 +2645,7 @@ pub(crate) fn resume_closed_form(
                 .filter_map(|part| part.get("text").and_then(Py::as_str))
                 .collect();
             if asks_back(&words) {
-                restate.push(said("asked-back", &words));
+                restate.push(said("asked-back", &words, Some(reply)));
             }
         }
     }
@@ -2992,5 +3010,32 @@ pub(crate) fn carried_note(
             );
             String::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod owner_words_tests {
+    use super::{OWNER_SAID_MAX, owner_words};
+
+    #[test]
+    fn short_words_are_quoted_whole_and_long_ones_are_cut_with_the_cut_said() {
+        assert_eq!(owner_words("  Why?  ", Some("ent-reply")), "Why?");
+        let exact = "é".repeat(OWNER_SAID_MAX);
+        assert_eq!(owner_words(&exact, Some("ent-reply")), exact);
+        let long = format!("{}TAIL", "é".repeat(OWNER_SAID_MAX));
+        assert_eq!(
+            owner_words(&long, Some("ent-reply")),
+            format!(
+                "{}\u{2026} [cut at 2000 of 2004 characters; resolve ent-reply for the rest]",
+                "é".repeat(OWNER_SAID_MAX)
+            )
+        );
+        assert_eq!(
+            owner_words(&long, None),
+            format!(
+                "{}\u{2026} [cut at 2000 of 2004 characters]",
+                "é".repeat(OWNER_SAID_MAX)
+            )
+        );
     }
 }

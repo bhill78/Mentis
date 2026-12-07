@@ -1100,6 +1100,23 @@ def _pending(not_searched: dict | None) -> dict:
     return out
 
 
+def _post_preview(text, most=200) -> str:
+    """`history view=posts`' `said` (`history_posts::preview` in mentis-ops):
+    the first line of a post that says anything, at most `most` characters,
+    ending in an ellipsis whenever the post holds more than what is shown --
+    a longer first line, or any line after it -- so a long post never looks
+    complete."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    first, more = lines[0], len(lines) > 1
+    if len(first) <= most and not more:
+        return first
+    if len(first) < most:
+        return first + "…"
+    return first[:most - 1] + "…"
+
+
 def _when(at: float) -> str:
     """A moment as a reader can quote it back: UTC, to the second."""
     return datetime.fromtimestamp(at, timezone.utc).strftime(
@@ -2319,7 +2336,6 @@ class Surface:
         """A Conversation's posts, newest first: each its reference, number,
         author, time, what it replies to and its first line. The words in
         full are `resolve`'s; the acts are `history view=acts`."""
-        from mentis.conversation import first_line
         from mentis.conversation.versions import flow_text, presented
         from mentis.conversation import threads
         posts = sorted(self.cv.contributions(conversation),
@@ -2338,7 +2354,7 @@ class Surface:
             if now.get("deleted"):
                 row["deleted"] = True
             else:
-                row["said"] = first_line(
+                row["said"] = _post_preview(
                     flow_text((now.get("body") or {}).get("parts")), 200)
             rows.append(row)
         return {"view": "posts", "conversation": conversation, "posts": rows,

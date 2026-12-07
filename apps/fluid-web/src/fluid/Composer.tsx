@@ -84,6 +84,7 @@ import { DRAG, POST, dropped } from './workspace/keep'
 import { draggedOf } from './conversation/linkDrop'
 import { ObjectRefCard } from './render/ObjectRefPart'
 import { agentLine, turnRefPart, type ObjectRefPart } from './render/objectRef'
+import { sendKey } from './composer/sendKey'
 
 
 const newOp = () => `fluid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -723,18 +724,19 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (trigger && paletteKeys.current && paletteKeys.current(e)) { e.preventDefault(); return }
     if (e.nativeEvent.isComposing) return
-    if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); void go('record-only'); return }
+    if (sendKey(e) === 'record-only') { e.preventDefault(); void go('record-only'); return }
     if (e.ctrlKey || e.metaKey) {
       const m = markOf(e)
       if (m) { e.preventDefault(); mark(m.apply); return }
-      if (e.key === 'Enter') { e.preventDefault(); void go(); return }
+      if (sendKey(e) === 'send') { e.preventDefault(); void go(); return }
     }
     if (e.key === 'Enter' && e.shiftKey) {
       const out = continueLine(draft.text, e.currentTarget.selectionStart)
       if (out) { e.preventDefault(); setText(out.text, [out.start, out.end]) }
       return
     }
-    if (e.key === 'Enter') { e.preventDefault(); void go(); return }
+    /* A plain Enter is a newline (the textarea's own), never a send: as in
+       the Quiet composer, sending is Ctrl/⌘ Enter or the button (`sendKey`). */
     if (e.key === 'Escape') {
       if (trigger) setTrigger(null)
       else if (activeHelper) setActiveHelper(null)
@@ -1152,7 +1154,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
           {err && <span className="fw-error" role="status">{err}</span>}
           <div className={'fw-send' + (words.action === 'ask-participant' ? ' live' : '') + (words.action === 'record-only' ? ' fc-record' : '')} data-action={words.action}>
             <button className="fw-send-main" disabled={busy || nothingToSend || !me}
-              title={`${words.why} Enter sends; Alt+Enter: record only.`}
+              title={`${words.why} Ctrl/⌘ Enter sends; Alt+Enter: record only.`}
               onMouseDown={(e) => e.preventDefault()} onClick={() => void go()}>
               {busy ? 'Sending…' : words.label}
             </button>
