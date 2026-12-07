@@ -4662,7 +4662,12 @@ ACT_TOOLS = [
         "name": "read_artifact",
         "description": (
             "Get the bytes of an artifact Mentis holds, by its reference "
-            "(adm-...): one you were offered (what your request was made with "
+            "(adm-...). The Brain's designated Caretaker, in an authenticated "
+            "run carrying authorized work, can read held evidence across its "
+            "owner's Conversations, including internally restricted returns. "
+            "This read access gives no authority to act in another Conversation "
+            "or to hand out unrelated work. For other participants, this is "
+            "one you were offered (what your request was made with "
             "or referenced, what earlier runs of this work returned, what "
             "work you delegated and waited on returned, what work you declared "
             "with await_work returned in this Conversation unless it is "
@@ -4678,8 +4683,9 @@ ACT_TOOLS = [
             "collection and key to cite it by; write its adm- reference in "
             "what you post and the owner sees the image there. Any other "
             "acquired file is read with read_source. Images over 5 MB are "
-            "refused, with their "
-            "size. Anything else is refused, with "
+            "supplied to Caretaker as complete original files for local "
+            "inspection; other callers receive a refusal with the size. "
+            "Unavailable evidence is refused, with "
             "the reason. Find references with resolve on the Turns. The bytes "
             "are written into your working directory under .mentis-artifacts/ "
             "and the path is returned; an image is also shown to you, and "
@@ -5682,7 +5688,8 @@ def _magnet_confined(surface: Surface, name: str, args: dict,
 
 
 def _artifact_bytes(surface: Surface, ref: str,
-                    why: dict | None = None) -> tuple[dict, dict]:
+                    why: dict | None = None, *,
+                    download_large_image: bool = False) -> tuple[dict, dict]:
     """The answer `read_artifact` gives for a ref already found reachable, and
     what was described. Writes nothing: whether the supply is recorded is the
     caller's to decide, and every refusal here comes before it is."""
@@ -5694,7 +5701,8 @@ def _artifact_bytes(surface: Surface, ref: str,
                            "to supply")
     data = d.pop("_bytes")
     t = d["treatment"]
-    if t["view"] == "image" and len(data) > artifacts.READ_IMAGE_MAX:
+    large_image = t["view"] == "image" and len(data) > artifacts.READ_IMAGE_MAX
+    if large_image and not download_large_image:
         # A REFUSAL THAT NAMES THE SIZE, never a truncation (Sources B, B1).
         raise NotPermitted(
             f"{ref!r} is an image of {len(data)} bytes; read_artifact sends "
@@ -5702,7 +5710,7 @@ def _artifact_bytes(surface: Surface, ref: str,
             "nothing rather than part of one")
     size = d["size"] if d.get("size") is not None else len(data)
     out = {"ref": ref, "digest": d["digest"], "size": size,
-           "view": t["view"], "served_as": t["content_type"],
+           "view": "file" if large_image else t["view"], "served_as": t["content_type"],
            "ext": t["ext"], "door": d.get("door"),
            "name_metadata": d.get("name"),
            "note": "the name is metadata supplied by whoever sent it; the "
@@ -5718,6 +5726,9 @@ def _artifact_bytes(surface: Surface, ref: str,
                     "note": "an acquired observation, held exactly as "
                             "swept; cite it by its ref, which pins this "
                             "observation. The digest is the identity"})
+    if large_image:
+        out["note"] += (" This image exceeds the inline image limit; the complete "
+                        "original bytes are supplied as a file for local inspection.")
     d.setdefault("size", size)
     return out, d
 
@@ -6010,10 +6021,14 @@ def _routed_from(cv, expectation, wid) -> dict | None:
 def _reference_reach(surface: Surface, grant: dict):
     """`why(kind, ref)`: why this run may not be told `ref`, or None, by the rules
     `artifacts.reachable` holds an artifact to: the Conversation work directly
-    asked for is in, and for bounded work only its own line. Nothing is resolved."""
+    asked for is in, and for bounded work only its own line. The authenticated
+    designated Caretaker can discover held evidence across Conversations.
+    Nothing is resolved."""
     from mentis import artifacts
     from mentis.sources.extract import cite
     corpus, cv = surface.corpus, surface.cv
+    from mentis.read_access import caretaker
+    awareness = caretaker(corpus, cv, grant)["caretaker"]
     expectation = grant.get("expectation")
     reach = artifacts.reach_of(cv, expectation)
     here = (reach["conversation"] if reach["reach"] == artifacts.REACH_CONVERSATION
@@ -6022,6 +6037,8 @@ def _reference_reach(surface: Surface, grant: dict):
              for t in artifacts._asking_turns(cv, e)}
 
     def post(ref):
+        if awareness:
+            return None if corpus.read([ref]) else _WITHHELD_REACH
         if not artifacts._live(corpus, ref):
             return _WITHHELD_REACH
         if ref in asked or (here and cv.conversation_of(ref) == here):
@@ -6041,6 +6058,8 @@ def _reference_reach(surface: Surface, grant: dict):
             return None
         if kind == "other":
             return _WITHHELD_TEXT
+        if awareness and kind in ("conversation", "chat", "participant"):
+            return None if corpus.read([ref]) else _WITHHELD_REACH
         if kind in ("conversation", "chat"):
             return None if here and ref == here else _WITHHELD_REACH
         if kind == "participant":
@@ -7499,6 +7518,8 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         Reach is read off the grant and the record -- see
         `mentis.artifacts.reachable`: what the run was offered, and, for work a
         person asked for, what is held in its Conversation unless restricted.
+        The designated Caretaker's current run can read held evidence across
+        Conversations, separately from its authority to act.
         The act records that bytes were SENT to the execution's tool process
         and why they were reachable; whether the model looked at them is not
         observable here, and nothing claims it.
@@ -7511,7 +7532,14 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             raise NotPermitted(
                 f"{ref!r} is not reachable by this execution: {why_not}. "
                 f"Offered to it: {offered or 'none'}")
-        answer, d = _artifact_bytes(surface, ref, why)
+        from mentis.read_access import caretaker
+        awareness = caretaker(surface.corpus, cv, grant)["caretaker"]
+        answer, d = _artifact_bytes(surface, ref, why, download_large_image=awareness)
+        if why.get("because") == "caretaker-held-evidence":
+            marked = _deleted_marking(surface, ref)
+            if marked:
+                answer["deleted"] = marked["deleted"]
+                answer["note"] += " " + marked["note"]
         _act(artifacts.SUPPLIED, conversation=here, about=[ref],
              because="bytes sent to the execution's tool process on request; "
                      "whether they were used is not observed",
