@@ -45,7 +45,12 @@
 }
 .q-shell .q-modal-foot { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 
-.q-shell.q-ops-editor-layer { position:fixed; inset:0; z-index:70; font:400 13px/1.45 var(--font); }
+.q-shell.q-ops-editor-layer { position:fixed; inset:0; z-index:70; background:transparent; pointer-events:none; font:400 13px/1.45 var(--font); }
+.q-shell.q-ops-editor-layer .q-modal-backdrop { pointer-events:auto; }
+.q-shell .q-form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.q-shell .q-form-grid label, .q-shell .q-form-grid input, .q-shell .q-form-grid select { min-width:0; }
+.q-shell .q-form-grid input, .q-shell .q-form-grid select { width:100%; box-sizing:border-box; }
+@media (max-width:640px) { .q-shell .q-form-grid { grid-template-columns:minmax(0,1fr); } }
 .q-shell .q-modal-note { margin:0; font-size:12px; color:var(--text-dim); }
 .q-shell .q-modal-body fieldset { display:flex; flex-direction:column; gap:12px; border:0; margin:0; padding:0; min-width:0; }
 .q-shell .q-chk { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; }
