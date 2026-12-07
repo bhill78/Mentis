@@ -42,10 +42,22 @@ Nothing with uncommitted or untracked work, a stash, or a unique commit is ever 
 
 RECLAIM acts only on items that are reclaimable or leftover WHEN IT RUNS (each is classified
 again first), and only with non-forcing operations: `git worktree remove` (never --force),
-`git branch -d` (never -D), deleting a clone that has no worktrees of its own, deleting a
-leftover folder or a release folder (read-only attribute cleared). Without --yes it says what it
-would do. Every action, done or refused, is appended to the log (default
-C:\\Work\\Mentis-env\\reclaim-log.jsonl).
+deleting a branch at the exact tip it just verified (never -D), deleting a clone that has no
+worktrees of its own, deleting a leftover folder or a release folder (read-only attribute
+cleared). Without --yes it says what it would do. Every action, done or refused, is appended to
+the log (default C:\\Work\\Mentis-env\\reclaim-log.jsonl; elsewhere
+~/.local/state/mentis/reclaim-log.jsonl).
+
+BRANCHES GO BY THEIR VERIFIED TIP (2026-12-07: 39 of 66 failures in one sweep). `git branch -d`
+judges "merged" against the HEAD of the checkout it runs in -- C:\\Work\\Mentis, often stale --
+so it refused branches this tool had just found contained in origin/main or origin/test/integration.
+A branch is now deleted with `git update-ref -d refs/heads/<b> <tip>`: only that tip, which was
+classified a moment before; if the branch moved meanwhile git refuses, and a branch checked out
+in any worktree is never deleted. That is still not -D: nothing unverified goes.
+
+NEEDS ELEVATION (2026-12-07). Folders made inside the Codex sandbox carry ACLs the user cannot
+list or delete. A folder this tool cannot read is "unknown" (never reclaimable-and-failing), and
+both it and any removal the system refuses are listed under the sweep's `needs_elevation`.
 
 OWNERSHIP. `install-hook --repo R` installs a `post-checkout` hook (an existing hook is kept and
 still runs) that, when git creates a worktree, appends {path, branch, head, created_at, creator}
@@ -70,17 +82,20 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "env"))
+sys.path.insert(0, str(HERE))                    # prune_generated, also under `python -I`
 import mentis_env as me  # noqa: E402
+import prune_generated as pg  # noqa: E402
 
 DEFAULT_REPOS = [r"C:\Work\Mentis", r"C:\Work\MARS"]
 DEFAULT_ROOTS = [r"C:\Work\Mentis-wt", r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\MARS-wt"]
 DEFAULT_INTEGRATED = ["origin/main", "origin/test/integration"]
-DEFAULT_LOG = r"C:\Work\Mentis-env\reclaim-log.jsonl"
+DEFAULT_LOG = pg.DEFAULT_LOG
 #: THE RETENTION LIMIT (owner, 2026-11-28): a temporary development resource inactive for longer
 #: than this is removed -- worktrees, clones, local branches, releases, Brain copies, previews,
 #: build output, screenshots, reports, logs -- whatever it holds. Uncommitted or unpushed work in
@@ -117,16 +132,15 @@ def _refs(ctx):
     """Dependency references, computed once per context (empty when the scan is unavailable)."""
     if getattr(ctx, "_refs", None) is None:
         try:
-            import prune_generated as _pg
-            ctx._refs = _pg.referenced_paths()
+            ctx._refs = pg.referenced_paths()
         except Exception:                                  # noqa: BLE001
             ctx._refs = set()
     return ctx._refs
 
 
 def _depended_on(path, refs):
-    import prune_generated as _pg
-    return _pg.depended_on(path, refs)
+    return pg.depended_on(path, refs)
+
 
 def norm(p) -> str:
     return os.path.normcase(os.path.abspath(str(p))).rstrip("\\/")
@@ -170,13 +184,18 @@ def parse_time(text) -> float | None:
         return None
 
 
-def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT):
-    """(newest mtime, complete?) over at most `limit` entries, skipping .git and build output."""
+def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT, denied=None):
+    """(newest mtime, complete?) over at most `limit` entries, skipping .git and build output.
+    A time more than a day in the future is ignored (2026-12-07: one file of C:\\Work\\MARS dated
+    2027-01-15 kept it "touched within the grace period" for good). Folders that cannot be listed
+    for lack of rights are appended to `denied`."""
+    cap = time.time() + pg.FUTURE_SLACK_S
     newest, seen, stack = 0.0, 0, [str(top)]
     try:
         newest = os.stat(top).st_mtime
     except OSError:
         return None, False
+    newest = newest if newest <= cap else 0.0
     while stack:
         d = stack.pop()
         try:
@@ -184,17 +203,21 @@ def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT):
                 for e in it:
                     seen += 1
                     if seen > limit:
-                        return newest, False
+                        return newest or None, False
                     try:
                         st = e.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                    newest = max(newest, st.st_mtime)
+                    if st.st_mtime <= cap:
+                        newest = max(newest, st.st_mtime)
                     if e.is_dir(follow_symlinks=False) and not is_link(e.path) and e.name not in NO_WALK:
                         stack.append(e.path)
+        except PermissionError:
+            if denied is not None:
+                denied.append(d)
         except OSError:
             continue
-    return newest, True
+    return newest or None, True
 
 
 def tree_size(top: pathlib.Path, limit=SIZE_LIMIT):
@@ -219,9 +242,14 @@ def tree_size(top: pathlib.Path, limit=SIZE_LIMIT):
     return total, True
 
 
+def _isjunction(path) -> bool:
+    f = getattr(os.path, "isjunction", None)            # Python 3.12+
+    return bool(f and f(path))
+
+
 def is_link(path) -> bool:
     try:
-        return os.path.islink(path) or os.path.isjunction(path)
+        return os.path.islink(path) or _isjunction(path)
     except OSError:
         return False
 
@@ -244,11 +272,14 @@ def rm_tree(top: pathlib.Path) -> None:
         unlink(link)
         if os.path.lexists(link):
             raise OSError(f"the link {link} could not be removed; nothing else was deleted")
-    shutil.rmtree(top, onexc=onexc)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(top, onexc=onexc)
+    else:
+        shutil.rmtree(top, onerror=onexc)
 
 
 def unlink(path) -> None:
-    if os.path.isjunction(path) or (os.path.islink(path) and os.path.isdir(path)):
+    if _isjunction(path) or (os.name == "nt" and os.path.islink(path) and os.path.isdir(path)):
         os.rmdir(path)
     else:
         os.unlink(path)
@@ -286,34 +317,23 @@ def link_target(path) -> str | None:
     return os.path.abspath(os.path.join(os.path.dirname(path), target))
 
 
-def processes() -> list[dict]:
-    """[{pid, name, exe, cmd}] of running processes, from one Windows query; [] elsewhere."""
-    if os.name != "nt":
-        return []
-    script = ("Get-CimInstance Win32_Process | ForEach-Object { @{ pid = $_.ProcessId; name = $_.Name;"
-              " exe = $_.ExecutablePath; cmd = $_.CommandLine } } | ConvertTo-Json -Compress")
-    try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=90)
-        if r.returncode != 0 or not (r.stdout or "").strip():
-            return None
-        got = json.loads(r.stdout)
-        return got if isinstance(got, list) else [got]
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
+def processes() -> list[dict] | None:
+    """[{pid, name, exe, cmd, cwd}] of running processes (prune_generated.proc_table: one Windows
+    query, /proc elsewhere); None when the scan failed."""
+    return pg.proc_table()
 
 
 def users_of(path, procs) -> list[str]:
+    """Processes whose executable or working folder is inside `path` or whose command line names it."""
     if procs is None:
         return []
-    """Processes whose executable is inside `path` or whose command line names it."""
     p = norm(path)
     pat = re.compile(re.escape(p).replace(r"\\", r"[\\/]") + r"(?:[\\/\"' ]|$)", re.I)
     out = []
     for pr in procs:
-        exe = pr.get("exe") or ""
-        if (exe and under(exe, p)) or pat.search(os.path.normcase(pr.get("cmd") or "")):
+        exe, cwd = pr.get("exe") or "", pr.get("cwd") or ""
+        if (exe and under(exe, p)) or (cwd and under(cwd, p)) \
+                or pat.search(os.path.normcase(pr.get("cmd") or "")):
             out.append(f"{pr.get('name')} (pid {pr.get('pid')})")
     return sorted(set(out))
 
@@ -522,11 +542,21 @@ def classify_plain_dir(ctx, path) -> dict:
         names = sorted(os.listdir(path))
     except OSError as exc:
         it = item("dir", str(path), "unknown")
+        if isinstance(exc, PermissionError):
+            it["facts"]["needs_elevation"] = [str(path)]
         it["reasons"].append(f"cannot be listed: {exc}")
         return it
-    newest, complete = newest_mtime(path)
+    denied = []
+    newest, complete = newest_mtime(path, denied=denied)
     it = item("dir", str(path), entries=names[:12], last_file_mtime=ts(newest),
               last_file_mtime_complete=complete)
+    if denied:
+        # A CODEX SANDBOX'S FOLDERS (2026-12-07): removal would fail on every sweep; say so instead.
+        it["class"] = "unknown"
+        it["facts"]["needs_elevation"] = denied[:20]
+        it["reasons"].append(f"{len(denied)} folder(s) inside cannot be read without elevated rights "
+                             f"(e.g. {denied[0]}); listed under the sweep's needs_elevation")
+        return it
     if all(n in THROWAWAY for n in names):
         it["kind"] = "leftover"
         if newest and ctx.now - newest < ctx.grace_s:
@@ -630,7 +660,7 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
     live = getattr(ctx, "live", [])
     if live is None:
         in_use.append("open agent runs could not be read, so whether one works here is not known")
-    elif any(norm(w) == norm(path) or norm(w).startswith(norm(path).rstrip("\\") + "\\") for w in live):
+    elif any(under(w, path) for w in live):
         in_use.append("an open agent run works in it")
     if real_untracked:
         keep.append(f"{len(real_untracked)} untracked file(s)/folder(s) (may be evidence): "
@@ -678,7 +708,8 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         if kind == "clone":
             it["action"] = f"delete clone folder {path}"
         else:
-            it["action"] = f"git worktree remove --force {path}" + (f"; git branch -D {branch}" if branch else "")
+            it["action"] = (f"git worktree remove --force {path}"
+                            + (f"; delete branch {branch} at its tip" if branch else ""))
         return it
     if in_use:
         it["class"] = "in-use"
@@ -692,7 +723,8 @@ def classify_checkout(ctx: Context, path: pathlib.Path, reg) -> dict:
         if kind == "clone":
             it["action"] = f"delete clone folder {path}"
         else:
-            it["action"] = f"git worktree remove {path}" + (f"; git branch -d {branch}" if branch else "")
+            it["action"] = (f"git worktree remove {path}"
+                            + (f"; delete branch {branch} at its verified tip" if branch else ""))
     return it
 
 
@@ -732,7 +764,7 @@ def classify_branches(ctx: Context, repo: Repo, only=None) -> list[dict]:
         if only is not None and name != only:
             continue
         it = item("branch", f"{repo.name}:{name}", repo=repo.name, branch=name, head=tip[:9],
-                  ahead=ahead.get(name, {}))
+                  tip=tip, ahead=ahead.get(name, {}))
         a = ahead.get(name, {})
         contained = [r for r in repo.integrated if a.get(r) == 0]
         it["facts"]["contained_in"] = contained[0] if contained else "none"
@@ -756,14 +788,14 @@ def classify_branches(ctx: Context, repo: Repo, only=None) -> list[dict]:
             it["facts"]["expired"] = True
             it["reasons"].append(f"its tip is older than the {ctx.max_idle_s / 86400:.0f}-day retention limit"
                                  + ("" if contained else "; its unpushed commits go with it"))
-            it["action"] = f"git branch -D {name}  (in {repo.path})"
+            it["action"] = f"git update-ref -d refs/heads/{name} {tip}  (in {repo.path})"
         elif ctx.now - _tip_time(repo, tip) < ctx.grace_s:
             it["class"] = "keep"
             it["reasons"].append("its tip is newer than the grace period")
         else:
             it["class"] = "reclaimable"
             it["reasons"].append(f"contained in {contained[0]}")
-            it["action"] = f"git branch -d {name}  (in {repo.path})"
+            it["action"] = f"git update-ref -d refs/heads/{name} {tip}  (in {repo.path})"
         items.append(it)
     return items
 
@@ -977,10 +1009,7 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
             rm_tree(pathlib.Path(ident))
             return True, "leftover folder deleted"
         if kind == "branch":
-            repo = next(r for r in ctx.repos if r.name == it["facts"]["repo"])
-            rc, out, err = git(repo.path, "branch", "-D" if it["facts"].get("expired") else "-d",
-                               it["facts"]["branch"])
-            return rc == 0, (out or err)
+            return remove_branch(ctx, it)
         path = pathlib.Path(ident)
         for t in it["facts"].get("untracked_throwaway") or []:
             p = path / t
@@ -1004,6 +1033,8 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
             git(common, "worktree", "prune", gitdir=True)
             rc = 0 if not path.exists() else rc
         if rc:
+            if re.search(r"Permission denied|Access is denied", err or out or ""):
+                _needs_elevation(ctx, str(path))
             return False, err or out
         msg = "worktree removed"
         branch = it["facts"].get("branch")
@@ -1025,7 +1056,35 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
                         msg += f"; branch {branch} kept ({b[0]['class']}: {'; '.join(b[0]['reasons'])})"
         return True, msg
     except OSError as exc:
+        if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5:
+            _needs_elevation(ctx, ident)
         return False, f"{type(exc).__name__}: {exc}"
+
+
+def _needs_elevation(ctx, ident) -> None:
+    lst = getattr(ctx, "needs_elevation", None)
+    if lst is None:
+        lst = ctx.needs_elevation = []
+    if ident not in lst:
+        lst.append(ident)
+
+
+def remove_branch(ctx: Context, it: dict) -> tuple[bool, str]:
+    """Delete exactly the tip that was classified: `git update-ref -d` refuses if the branch moved.
+    Never a branch checked out in any worktree (read again now, not from the classification)."""
+    repo = next(r for r in ctx.repos if r.name == it["facts"]["repo"])
+    name, tip = it["facts"]["branch"], it["facts"].get("tip")
+    if not tip or not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", tip):
+        return False, "no verified tip to delete at"
+    repo.worktrees = repo._worktrees()
+    held = [w["path"] for w in repo.worktrees if w.get("branch") == name]
+    if held:
+        return False, f"checked out at {held[0]}; not deleted"
+    rc, out, err = git(repo.path, "update-ref", "-d", f"refs/heads/{name}", tip)
+    if rc:
+        return False, err or out or f"update-ref exit {rc}"
+    git(repo.path, "config", "--remove-section", f"branch.{name}")   # its upstream settings, if any
+    return True, f"deleted branch {name} (was {tip[:9]})"
 
 
 def cmd_reclaim(ctx: Context, targets, yes, log, out=sys.stdout) -> int:
@@ -1082,15 +1141,14 @@ def cmd_sweep(ctx: Context, yes, log, out=sys.stdout) -> dict:
     logged. Branches go after the checkouts that held them. Returns what was done and the free
     space gained, measured on the disks themselves. This is what the release tool runs after
     every successful switch, so reclaiming never depends on anyone remembering it."""
-    sys.path.insert(0, str(HERE))
-    import prune_generated as _pg
+    _pg = pg
     if yes:
         held = _pg.switching()
         if held:
             out.write(f"sweep: a switch is in progress ({held}); nothing done\n")
             return {"candidates": 0, "done": 0, "not_done": 0, "free_before": 0, "free_after": 0,
                     "recovered": 0, "skipped": held}
-        lock = pathlib.Path(DEFAULT_LOG).with_name("sweep.lock")
+        lock = pathlib.Path(log).with_name("sweep.lock")
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, str(os.getpid()).encode())
@@ -1138,11 +1196,18 @@ def _sweep(ctx, yes, log, out, _pg) -> dict:
         failed += rc != 0
     # REPRODUCIBLE OUTPUT TOO (owner, 2026-11-28): Brain copies, Cargo targets, node_modules,
     # venvs and test temp in idle scratch folders, which no checkout classification sees.
+    # BUILD OUTPUT idle a day goes even from an active unit, and leaked test temp from the user's
+    # temp folder (2026-12-07): see prune_generated.
     pruned = {}
     roots = getattr(ctx, "prune_roots", None)      # set by the command line only, never by tests
-    if roots:
+    temp_roots = getattr(ctx, "temp_roots", None) or []
+    if roots or temp_roots:
         try:
-            rows = _pg.plan(roots, 3.0, _pg.processes(), live=ctx.live, refs=_pg.dependency_refs(roots))
+            procs = _pg.processes()
+            rows = _pg.plan(roots or [], 3.0, procs, live=ctx.live,
+                            refs=_pg.dependency_refs(roots or []),
+                            build_idle_hours=getattr(ctx, "build_idle_hours", _pg.BUILD_IDLE_HOURS))
+            rows += _pg.plan_temp(temp_roots, procs, live=ctx.live)
             pruned = _pg.prune(rows, yes, log, out)
         except Exception as exc:                          # noqa: BLE001
             out.write(f"prune did not run: {exc}\n")
@@ -1160,12 +1225,18 @@ def _sweep(ctx, yes, log, out, _pg) -> dict:
             except OSError:
                 pass
     after = free_bytes(where)
+    elevation = [*(getattr(ctx, "needs_elevation", None) or []), *pruned.get("elevated", [])]
+    elevation += [x["id"] for x in doc["checkouts"] if x["facts"].get("needs_elevation")
+                  and x["id"] not in elevation]
     summary = {"candidates": len(picked), "done": done if yes else 0, "not_done": failed,
-               "pruned_bytes": pruned.get("freed", 0), "needs_elevation": pruned.get("elevated", []),
+               "pruned_bytes": pruned.get("freed", 0), "needs_elevation": elevation,
                "free_before": before, "free_after": after,
                "recovered": (after - before) if yes else 0}
     out.write(f"sweep: {len(picked)} reclaimable; {summary['done']} removed, {failed} not; "
-              f"disk free {human(before)} -> {human(after)} ({human(max(0, after - before))} recovered)\n")
+              f"disk free {human(before)} -> {human(after)} ({human(max(0, after - before))} recovered)"
+              + (f"; {len(elevation)} need elevated rights" if elevation else "") + "\n")
+    for e in elevation[:50]:
+        out.write(f"  needs elevation: {e}\n")
     if yes:
         log_action(log, {"sweep": summary})
     return summary
@@ -1271,6 +1342,11 @@ def main(argv=None, out=sys.stdout) -> int:
     sw.add_argument("--no-prune", action="store_true",
                     help="skip pruning reproducible output (tools/prune_generated.py)")
     sw.add_argument("--log", default=DEFAULT_LOG)
+    sw.add_argument("--prune-root", action="append",
+                    help="repeatable; scratch roots for prune_generated (default: R11's)")
+    sw.add_argument("--temp-root", action="append",
+                    help="repeatable; temp folders holding leaked test temp (default: the user's)")
+    sw.add_argument("--build-idle-hours", type=float, default=pg.BUILD_IDLE_HOURS)
     h = sub.add_parser("install-hook")
     h.add_argument("--repo", required=True)
     a = ap.parse_args(argv)
@@ -1291,9 +1367,9 @@ def main(argv=None, out=sys.stdout) -> int:
             return 0
         if a.cmd == "sweep":
             if not getattr(a, "no_prune", False):
-                sys.path.insert(0, str(HERE))
-                import prune_generated as _pg
-                ctx.prune_roots = _pg.DEFAULT_ROOTS
+                ctx.prune_roots = a.prune_root or pg.DEFAULT_ROOTS
+                ctx.temp_roots = a.temp_root or [tempfile.gettempdir()]
+                ctx.build_idle_hours = a.build_idle_hours
             got = cmd_sweep(ctx, a.yes, a.log, out)
             return 0 if not got["not_done"] else 1
         return cmd_reclaim(ctx, a.targets, a.yes, a.log, out)

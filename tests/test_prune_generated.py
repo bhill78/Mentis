@@ -145,3 +145,149 @@ def test_a_folder_a_permanent_resource_names_is_kept(tmp_path):
     assert row["action"] == "keep" and "depended on" in row["why"]
     (row,) = pg.plan([root], 3.0, [], refs=set())
     assert row["action"] == "prune"
+
+
+def _cargo_target(checkout: pathlib.Path) -> pathlib.Path:
+    t = checkout / "target"
+    (t / "debug" / "deps").mkdir(parents=True)
+    (t / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55")
+    (t / "debug" / "deps" / "lib.rlib").write_text("x" * 5000)
+    return t
+
+
+def _age(p: pathlib.Path, hours):
+    t = time.time() - hours * 3600
+    for dirpath, dirs, files in os.walk(p, topdown=False):
+        for f in files + dirs:
+            os.utime(os.path.join(dirpath, f), (t, t))
+    os.utime(p, (t, t))
+
+
+def test_idle_build_output_goes_from_an_active_unit(tmp_path):
+    """2026-12-07: a 73 GB Mentis-workspace\\test\\node-jobs-fl2\\target idle since 12-05 was kept
+    because another checkout in the same unit was busy."""
+    root = tmp_path / "ws"
+    idle = _cargo_target(root / "test" / "node-jobs-fl2")
+    _age(idle, 30)
+    tmp = root / "test" / "node-jobs-fl2" / ".pytest_tmp"
+    (tmp / "x").mkdir(parents=True)
+    _age(tmp, 30)
+    busy = _cargo_target(root / "test" / "other")            # written just now
+    (root / "test" / "other" / "src.rs").write_text("fn main() {}")
+    not_cargo = root / "test" / "other" / "docs" / "target"   # just a folder called target
+    not_cargo.mkdir(parents=True)
+    (not_cargo / "notes.md").write_text("evidence")
+    _age(not_cargo, 100)
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "prune" and row.get("build")
+    assert sorted(row["dirs"]) == sorted([str(idle), str(tmp)]) and row["bytes"] >= 5000
+    pg.prune([row], True, str(tmp_path / "log.jsonl"))
+    assert not idle.exists() and not tmp.exists() and busy.exists() and not_cargo.exists()
+    assert (root / "test" / "other" / "src.rs").exists() and (root / "test" / "node-jobs-fl2").exists()
+
+
+def test_build_output_a_process_works_in_or_that_is_recent_is_kept(tmp_path):
+    root = tmp_path / "ws"
+    t = _cargo_target(root / "test" / "co")
+    (root / "test" / "co" / "src.rs").write_text("x")
+    _age(t, 30)
+    cwd_inside = pg.processes([{"pid": 1, "cmd": "cargo test", "exe": "/usr/bin/cargo",
+                                "cwd": str(root / "test" / "co")}])
+    (row,) = pg.plan([root], 3.0, cwd_inside)
+    assert row["action"] == "keep" and "running process" in row["why"]
+    (row,) = pg.plan([root], 3.0, [], live=[str(root / "test" / "co")])
+    assert row["action"] == "keep"
+    (t / "debug" / "deps" / "fresh.rlib").write_text("new")     # written within the day
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "keep"
+    (row,) = pg.plan([root], 3.0, [], build_idle_hours=0.0)
+    assert row["action"] == "prune"
+    (root / "test" / "co" / pg.PERMANENT_MARK).write_text("fixture")
+    (row,) = pg.plan([root], 3.0, [], build_idle_hours=0.0)
+    assert row["action"] == "keep"
+
+
+def test_a_build_root_only_ever_loses_idle_build_output(tmp_path):
+    """Source trees (/home/dev/src): never removed whole, however old."""
+    src = tmp_path / "src"
+    t = _cargo_target(src / "proj")
+    (src / "proj" / "main.rs").write_text("x")
+    (src / "proj" / "node_modules" / "p").mkdir(parents=True)
+    _age(src / "proj", 24 * 30)
+    (row,) = pg.plan([], 3.0, [], build_roots=[src])
+    assert row["action"] == "prune" and row["dirs"] == [str(t)]
+    pg.prune([row], True, str(tmp_path / "log.jsonl"))
+    assert (src / "proj" / "main.rs").exists() and (src / "proj" / "node_modules").exists()
+
+
+def test_a_future_timestamp_does_not_pin_a_unit(tmp_path):
+    """2026-12-07: one file of C:/Work/MARS dated 2027-01-15 kept it 'recent' for good."""
+    root = tmp_path / "tmp"
+    u = _unit(root, "old", {"REPORT.md": "x", "bad-clock.txt": "x"})
+    _old(u, days=10)
+    future = time.time() + 400 * 86400
+    os.utime(u / "bad-clock.txt", (future, future))
+    assert pg.newest_mtime(u) < time.time()
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "prune"
+
+
+def test_only_prefixed_idle_folders_of_a_temp_root_are_units(tmp_path):
+    """2026-12-07: ~10,000 leaked test temp folders in R11's %TEMP%."""
+    temp = tmp_path / "Temp"
+    leaked = [temp / n for n in ("mentis-nodes-abc", "magnet-route-fixture-1", "pytest-of-dev")]
+    for d in leaked:
+        (d / "sub").mkdir(parents=True)
+        (d / "sub" / "f").write_text("x")
+        _age(d, 72)
+    other = temp / "someones-installer"
+    other.mkdir()
+    _age(other, 24 * 90)
+    fresh = temp / "mentis-fresh"
+    fresh.mkdir()
+    used = temp / "mentis-used"
+    used.mkdir()
+    _age(used, 72)
+    (temp / "mentis-a-file.txt").write_text("x")
+    procs = [pg.norm_cmd(f"python -m pytest --basetemp {used}")]
+    rows = {pathlib.Path(r["unit"]).name: r for r in pg.plan_temp([temp], procs)}
+    assert set(rows) == {d.name for d in leaked} | {"mentis-fresh", "mentis-used"}
+    assert all(rows[d.name]["action"] == "prune" for d in leaked)
+    assert rows["mentis-fresh"]["action"] == "keep" and rows["mentis-used"]["action"] == "keep"
+    assert all(r["action"] == "keep" for r in pg.plan_temp([temp], None))
+    only = {pathlib.Path(r["unit"]).name for r in pg.plan_temp([temp], [], prefixes=("magnet-",))}
+    assert only == {"magnet-route-fixture-1"}
+    pg.prune(pg.plan_temp([temp], procs), True, str(tmp_path / "log.jsonl"))
+    assert not any(d.exists() for d in leaked)
+    assert other.exists() and fresh.exists() and used.exists() and (temp / "mentis-a-file.txt").exists()
+
+
+def test_linux_processes_are_read_from_proc(tmp_path):
+    """The Linux devbox: command line, executable and working folder from /proc (a seam here)."""
+    proc = tmp_path / "proc"
+    for pid, cmd in (("41", b"cargo\0build\0--release\0"), ("42", b"python\0-m\0pytest\0")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(cmd)
+    (proc / "self").mkdir()
+    links = {str(proc / "41" / "cwd"): "/build/nodes/dd/workspace/run-1",
+             str(proc / "41" / "exe"): "/usr/bin/cargo"}
+
+    def readlink(p):
+        if p not in links:
+            raise PermissionError(13, "denied", p)        # another user's process
+        return links[p]
+    table = sorted(pg.proc_table(str(proc), readlink), key=lambda p: p["pid"])
+    assert [p["pid"] for p in table] == [41, 42]
+    assert table[0]["cmd"] == "cargo build --release" and table[0]["cwd"] == "/build/nodes/dd/workspace/run-1"
+    assert table[1]["cwd"] is None and table[1]["name"] == "python"
+    procs = pg.processes(table)
+    assert pg.named_by_process("/build/nodes/dd/workspace/run-1", procs)
+    assert not pg.named_by_process("/build/nodes/dd/workspace/run-2", procs)
+    assert pg.proc_table(str(tmp_path / "no-proc")) is None
+
+
+def test_paths_compare_by_this_platforms_separator(tmp_path):
+    unit = tmp_path / "u"
+    assert pg.depended_on(unit, {pg.norm(unit / "a" / "b")})
+    assert not pg.depended_on(unit, {pg.norm(tmp_path / "u2" / "a")})
+    assert pg.live_inside(unit, [str(unit / "x")]) and not pg.live_inside(unit, [str(tmp_path / "u2")])
