@@ -73,10 +73,16 @@ export default function BoardEditor(props: BoardEditorProps) {
 
 /** Original settings controls, browser-local and Brain scoped. Parent applies the
  * returned layout/connections as well as boards; none are silently discarded. */
-export function ProjectionSettings({ brainKey, onApplied }: { brainKey: string; onApplied: (value: OpsConfiguration) => void }) {
+export function ProjectionSettings({ brainKey, onApplied, onApply }: { brainKey: string; onApplied: (value: OpsConfiguration) => void; onApply?: (value: OpsConfiguration) => Promise<string | null> | string | null }) {
   const [message, setMessage] = useState<string | null>(null), [resetting, setResetting] = useState(false)
   const file = useRef<HTMLInputElement>(null)
-  const apply = (value: OpsConfiguration) => { const error = saveConfiguration(brainKey, value); if (error) setMessage(error); else { onApplied(value); setMessage('Operations configuration saved.'); setResetting(false) } }
+  const apply = async (value: OpsConfiguration) => {
+    try {
+      const error = onApply ? await onApply(value) : saveConfiguration(brainKey, value)
+      if (error) setMessage(error)
+      else { if (!onApply) onApplied(value); setMessage('Operations configuration saved.'); setResetting(false) }
+    } catch (e) { setMessage(String((e as Error).message)) }
+  }
   const exportConfig = () => {
     const held = readConfiguration(brainKey)
     if (held.state === 'corrupt') { setMessage(held.error); return }
