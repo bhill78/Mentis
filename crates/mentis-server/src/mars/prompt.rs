@@ -530,6 +530,23 @@ pub fn request_pointer(turn: &str, request: &str) -> Option<String> {
     ))
 }
 
+/// THE MODEL A RUN IS SENT TO, for judging its window (`continuity.model_sent_to`): from the
+/// run's start as recorded, its `effective_model`, else its `selected_model`, else the
+/// `requested_model` it was asked with -- so an alias or `default` asked for is judged as the
+/// model it resolved to, identically in both twins.
+pub fn model_sent_to(detail: Option<&Py>) -> Option<String> {
+    let detail = detail?;
+    ["effective_model", "selected_model", "requested_model"]
+        .iter()
+        .find_map(|name| {
+            detail
+                .get(name)
+                .and_then(Py::as_str)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned)
+        })
+}
+
 /// What fits in a model's context window, as Mentis judges it before sending: the prompt's
 /// UTF-8 bytes over three (a deliberately high count of tokens) against three quarters of the
 /// window, the rest left for the runtime's own instructions and tools and for the reply.

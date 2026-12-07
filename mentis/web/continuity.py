@@ -226,6 +226,19 @@ def task_record(work: str, turn: str | None, source: str) -> dict:
             "sha256": hashlib.sha256(placed.encode("utf-8")).hexdigest()}
 
 
+def model_sent_to(detail: dict | None) -> str | None:
+    """THE MODEL A RUN IS SENT TO, for judging its window (the Rust twin is
+    `mars::prompt::model_sent_to`): from the run's start as recorded, its
+    `effective_model`, else its `selected_model`, else the `requested_model`
+    it was asked with -- so an alias or `default` asked for is judged as the
+    model it resolved to, identically in both twins."""
+    for name in ("effective_model", "selected_model", "requested_model"):
+        got = (detail or {}).get(name)
+        if isinstance(got, str) and got:
+            return got
+    return None
+
+
 def estimated_tokens(prompt: str) -> int:
     """What Mentis counts a prompt as before sending it: its UTF-8 bytes over
     three, rounded up -- deliberately high (`mars::prompt::estimated_tokens`)."""

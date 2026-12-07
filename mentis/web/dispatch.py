@@ -3981,11 +3981,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # THE PROMPT AGAINST THE MODEL'S WINDOW (`continuity.fit_prompt`):
         # never cut here, and never sent past the window unmarked.
         try:
-            # THE MODEL SENT TO, in the Rust twin's order: the start's
-            # effective model, then the selected one, then the one asked for.
-            fit_model = (getattr(instance, "requested_model", None)
-                         or (selection.inputs or {}).get("effective_model")
-                         or selection.model or model)
+            # THE MODEL SENT TO, read from the start as recorded, as the Rust
+            # twin reads it (`continuity.model_sent_to`): effective, then
+            # selected, then the one asked for.
+            fit_model = _continuity.model_sent_to(
+                (cv._act(started) or {}).get("detail") if started else None)
             served = _served_context(svc, instance.runtime, fit_model)
             window, source = ((served, "served") if served
                               else (_context_window(svc, instance.runtime, fit_model), "model"))

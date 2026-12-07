@@ -12,7 +12,7 @@ use std::process::Command;
 use mentis_record::pyjson::Py;
 use mentis_server::agent_post::received_of;
 use mentis_server::mars::production::{context_window, served_context};
-use mentis_server::mars::prompt::{fit_prompt, request_pointer, task_record};
+use mentis_server::mars::prompt::{fit_prompt, model_sent_to, request_pointer, task_record};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
@@ -37,10 +37,12 @@ class Svc:
         return self.c, None
 for c in cases:
     svc = Svc(c["backend"], c["capacity"])
-    served = D._served_context(svc, c["runtime"], c["model"])
-    window = (served, "served") if served else (D._context_window(svc, c["runtime"], c["model"]), "model")
-    prompt, judged = C.fit_prompt(c["prompt"], window[0], c["model"], c["turn"], C_SPLIT, window[1])
+    model = C.model_sent_to(c["detail"])
+    served = D._served_context(svc, c["runtime"], model)
+    window = (served, "served") if served else (D._context_window(svc, c["runtime"], model), "model")
+    prompt, judged = C.fit_prompt(c["prompt"], window[0], model, c["turn"], C_SPLIT, window[1])
     out.append({
+        "model": model,
         "task": C.task_record(c["work"], c["turn"], c["source"]),
         "pointer": C.request_pointer(c["turn"], c["work"]),
         "prompt": prompt, "judged": judged,
@@ -66,16 +68,28 @@ fn the_rust_and_python_twins_say_the_same_about_what_a_run_carries() {
     let cases = json!([
         // Served at 4K though the model's maximum is 32K: judged at 4K, marked.
         {"work": words, "turn": "ent-0123456789ab", "source": "request", "runtime": "local",
-         "model": "qwen2.5:7b", "prompt": long, "backend": backend, "capacity": capacity,
-         "parts": [words, "#Ops", "\u{fffd} tail"]},
+         "detail": {"requested_model": "qwen2.5:7b"}, "prompt": long, "backend": backend,
+         "capacity": capacity, "parts": [words, "#Ops", "\u{fffd} tail"]},
         // The model's own window, large enough: judged, unchanged.
         {"work": words, "turn": "ent-0123456789ab", "source": "resumption", "runtime": "local",
-         "model": "big", "prompt": long, "backend": backend, "capacity": capacity,
-         "parts": [words]},
+         "detail": {"requested_model": "big", "selected_model": "big"}, "prompt": long,
+         "backend": backend, "capacity": capacity, "parts": [words]},
         // No window known, no turn: nothing judged, no pointer.
         {"work": "\n\nplain\n", "turn": "", "source": "request", "runtime": "codex",
-         "model": null, "prompt": "# Your task\n\nplain", "backend": {}, "capacity": {},
+         "detail": {}, "prompt": "# Your task\n\nplain", "backend": {}, "capacity": {},
          "parts": []},
+        // AN ALIAS ASKED FOR, resolved to another model: `default` has no window of its own and
+        // `big`'s is large, so only judging the model it resolved to (qwen2.5:7b, served at 4K)
+        // marks the prompt -- both twins must take the effective model first.
+        {"work": words, "turn": "ent-0123456789ab", "source": "request", "runtime": "local",
+         "detail": {"requested_model": "default", "selected_model": "big",
+                    "effective_model": "qwen2.5:7b"},
+         "prompt": long, "backend": backend, "capacity": capacity, "parts": [words]},
+        // No effective model recorded: the selected one, never the alias asked for.
+        {"work": words, "turn": "ent-0123456789ab", "source": "request", "runtime": "local",
+         "detail": {"requested_model": "default", "selected_model": "qwen2.5:7b",
+                    "effective_model": null},
+         "prompt": long, "backend": backend, "capacity": capacity, "parts": [words]},
     ]);
     let python = PYTHON.replace("C_SPLIT", &format!("{SPLIT:?}"));
     let mut child = Command::new(exe)
@@ -107,7 +121,16 @@ fn the_rust_and_python_twins_say_the_same_about_what_a_run_carries() {
     let python: Vec<Value> = serde_json::from_slice(&done.stdout).unwrap();
     for (i, case) in cases.as_array().unwrap().iter().enumerate() {
         let text = |k: &str| case[k].as_str().unwrap_or("");
-        let model = case["model"].as_str();
+        let detail = Py::Dict(
+            case["detail"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), Py::opt_str(v.as_str())))
+                .collect(),
+        );
+        let chosen = model_sent_to(Some(&detail));
+        let model = chosen.as_deref();
         let window = served_context(&case["capacity"], text("runtime"), model)
             .map(|served| (served, "served"))
             .or_else(|| context_window(&case["backend"], model).map(|most| (most, "model")));
@@ -120,6 +143,7 @@ fn the_rust_and_python_twins_say_the_same_about_what_a_run_carries() {
             .filter_map(Value::as_str)
             .collect();
         let rust = json!({
+            "model": model,
             "task": py_json(&task_record(text("work"), text("turn"), text("source"))),
             "pointer": request_pointer(text("turn"), text("work")),
             "prompt": prompt,
@@ -140,4 +164,9 @@ fn the_rust_and_python_twins_say_the_same_about_what_a_run_carries() {
     assert_eq!(python[1]["judged"]["fits"], true);
     assert_eq!(python[2]["judged"], Value::Null);
     assert_eq!(python[2]["pointer"], Value::Null);
+    for alias in [3, 4] {
+        assert_eq!(python[alias]["model"], "qwen2.5:7b", "case {alias}: the model resolved to");
+        assert_eq!(python[alias]["judged"]["window_source"], "served");
+        assert_eq!(python[alias]["judged"]["fits"], false, "case {alias}: marked");
+    }
 }

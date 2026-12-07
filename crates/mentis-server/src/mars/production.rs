@@ -1197,18 +1197,8 @@ pub fn compose_decided(
         .and_then(|facts| facts.get(super::tooling::NODE_DENY_FACT))
         .and_then(Value::as_bool)
         == Some(true);
-    let model = ["effective_model", "selected_model"]
-        .iter()
-        .find_map(|name| {
-            start
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.get(name))
-                .and_then(Py::as_str)
-                .filter(|model| !model.is_empty())
-                .map(str::to_owned)
-        })
-        .or_else(|| tooling.requested_model.clone());
+    // THE MODEL SENT TO, read from the start as recorded (`prompt::model_sent_to`).
+    let model = super::prompt::model_sent_to(start.detail.as_ref());
     let window = (
         model.clone(),
         served_context(&offer.capacity, &selected.placement.runtime, model.as_deref())
