@@ -12,6 +12,7 @@ import { defaultProjections, isProjection, newProjection } from '../src/quiet2/o
 import { boardDisclosure, emptyBoardWords, hiddenWords, historyWords, openOmittedWords, opsFreshness, readFailureWords, shownByMembership } from '../src/quiet2/ops/notes'
 import { OpsPoller, OpsReadError, type PollerState } from '../src/quiet2/ops/poller'
 import { loadOpsSnapshot } from '../src/quiet2/ops/source'
+import Monitor, { monitorTiming } from '../src/quiet2/ops/Monitor'
 import { markerWidth, railConversations } from '../src/quiet2/ops/rail'
 
 let checks = 0
@@ -45,7 +46,7 @@ eq(cards(html).filter((id) => id.startsWith('opr-lh')), [])
 has(html, 'Not shown here: 2 load-harness')
 // The strip carries the original's "Hide (N)" control, checked by default, with the count.
 const strip = (f: OpsFilters) => renderToStaticMarkup(createElement(Filters, { snapshot: s1, filters: f, onFilters: () => {} }))
-has(strip(filters()), 'Hide (2)')
+has(strip(filters()), 'Hide load-harness (2)')
 has(strip(filters()), 'aria-label="Hide load-harness Work (2)" checked=""')
 eq(strip(filters({ hideLoadHarness: false })).includes('checked=""'), false)
 // And the signal counts follow it.
@@ -240,5 +241,27 @@ const fresh = Array.from({ length: 50 }, () => newProjection().id)
 eq(new Set(fresh).size, fresh.length, 'new projection ids are unique')
 eq(isProjection({ ...newProjection(), name: 'Scoped', conversations: ['ent-a', 'ent-a'] }), false, 'duplicate conversation ids rejected')
 eq(isProjection({ ...newProjection(), name: 'Scoped', conversations: ['ent-a', 'ent-b'] }), true)
+
+// ---- Review finding 1: when open Work is beyond the bound, no count claims completeness ----
+{
+  const running = item('opr-run', { wait_category: 'active_execution', column: 'in_development', stage: 'building' })
+  const part = snap([running, item('opr-blk', { wait_category: 'infra_blocker', column: 'blocked' })], { pagination: { open_total: 3317, open_returned: 500, open_omitted: 2817, history_total: 10, history_returned: 10 } })
+  const stripHtml = renderToStaticMarkup(createElement(Filters, { snapshot: part, filters: filters(), onFilters: () => {} }))
+  has(stripHtml, '<b>≥1</b> Active'); has(stripHtml, '<b>≥1</b> Blocked'); has(stripHtml, 'Partial: this snapshot holds 500 of 3317 open Work items')
+  const boardHtml = renderToStaticMarkup(createElement(Board, props(part, filters(), board())))
+  has(boardHtml, 'class="q-count" title="Partial: this snapshot holds 500 of 3317'); has(boardHtml, '>≥2</span>')
+  has(boardHtml, '2817 open Work item(s) beyond the snapshot bound are not shown (500 of 3317).')
+  const monitorHtml = renderToStaticMarkup(createElement(Monitor, { snapshot: part, onInspect: () => {}, onBack: () => {} }))
+  has(monitorHtml, '≥1'); has(monitorHtml, 'partial: 500 of 3317 open shown')
+  ok(monitorHtml.includes('Work opr-run'), 'the running item is on the Monitor')
+  const quiet = snap([item('opr-idle')], { pagination: { open_total: 900, open_returned: 500, open_omitted: 400 } })
+  has(renderToStaticMarkup(createElement(Monitor, { snapshot: quiet, onInspect: () => {}, onBack: () => {} })), 'None among the 500 of 900 open Work items in this snapshot.')
+  // A complete snapshot says plain numbers and plain "none".
+  const whole = renderToStaticMarkup(createElement(Monitor, { snapshot: snap([item('opr-idle')], { pagination: { open_total: 1, open_returned: 1, open_omitted: 0 } }), onInspect: () => {}, onBack: () => {} }))
+  has(whole, 'No active executions right now.'); eq(whole.includes('≥'), false)
+}
+// ---- Review finding 5: the Monitor's freshness reads Live like the top bar ----
+eq(monitorTiming(new Date(1_000_000).toISOString(), 1_012_000, false, false, null).freshness, 'Live · 12s')
+eq(monitorTiming(new Date(1_000_000).toISOString(), 1_120_000, false, false, null).freshness, 'Stale · 2m 0s old')
 
 console.log(`ops_correctness_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)

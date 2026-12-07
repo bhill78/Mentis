@@ -2,7 +2,7 @@
 //! credential/session projection, or write. The registered FluidGet door owns authentication.
 //! Work is read from the existing kept model, not re-discovered by scanning history.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use mentis_ops::ReadClass;
@@ -165,26 +165,88 @@ pub const OPEN_GROUPS: [&str; 4] = ["needs_you", "in_flight", "returned", "unkno
 /// silently (`pagination.open_omitted` and a warning).
 pub const OPEN_MOST: usize = 500;
 
+/// How much an open item signals, lowest first, for choosing which open items a bounded snapshot
+/// keeps: Needs You; moving/active; owed (waiting on someone or something); returned; blocked;
+/// then not-started, unassigned and parked. Fields are the native item's own.
+pub fn open_signal(v: &Value) -> u8 {
+    let group = text(&v["group"]);
+    let stage = text(&v["stage"]);
+    let state = text(&v["state"]);
+    let running = v["executions"]["running"].as_u64().unwrap_or(0);
+    let failed = v["executions"]["failed"].as_u64().unwrap_or(0);
+    if group == "needs_you" {
+        0
+    } else if running > 0 || stage == "building" || matches!(state, "running" | "continuing") {
+        1
+    } else if v["decisions_open"].as_u64().is_some_and(|n| n > 0)
+        || matches!(
+            state,
+            "waiting-on-you"
+                | "waiting-on-child"
+                | "waiting-on-work"
+                | "waiting-detached"
+                | "claim-pending"
+        )
+        || matches!(
+            stage,
+            "awaiting_review" | "awaiting_owner" | "ready_to_deploy"
+        )
+    {
+        2
+    } else if group == "returned" {
+        3
+    } else if group == "unknown"
+        || failed > 0
+        || matches!(stage, "blocked" | "unknown")
+        || matches!(
+            state,
+            "failed"
+                | "stopped-no-continuation"
+                | "handoff-failed"
+                | "consent-stopped"
+                | "not-resumed"
+                | "resumable-not-resumed"
+                | "started-no-end"
+        )
+    {
+        4
+    } else {
+        5
+    }
+}
+
 /// D1: the board read pages HISTORY only. The first page carries every open item in the window
-/// (up to [`OPEN_MOST`], the rest declared) plus `limit` completed items from `offset`;
-/// later pages carry history only. The native order (needs you first) is kept.
+/// (up to [`OPEN_MOST`], the rest declared) plus `limit` completed items from `offset`; later
+/// pages carry history only. When the open bound applies, the open items kept are the most
+/// signalling ones ([`open_signal`], native order within a rank), never simply the first in
+/// native order. Items are emitted in native order (GROUPS: needs_you, in_flight, completed,
+/// returned, unknown), so history is not necessarily after every open item.
 pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Value) {
     let is_open = |v: &Value| OPEN_GROUPS.contains(&text(&v["group"]));
-    let open_total = all.iter().filter(|v| is_open(v)).count();
+    let open: Vec<usize> = (0..all.len()).filter(|i| is_open(&all[*i])).collect();
+    let open_total = open.len();
     let history_total = all.len() - open_total;
     let open_kept = if offset == 0 {
         open_total.min(OPEN_MOST)
     } else {
         0
     };
-    let (mut open_seen, mut history_seen) = (0, 0);
+    let mut ranked = open.clone();
+    ranked.sort_by_key(|i| open_signal(&all[*i])); // stable: native order within a rank
+    let kept: BTreeSet<usize> = ranked.into_iter().take(open_kept).collect();
+    let mut omitted_by_signal = [0usize; 6];
+    for i in &open {
+        if offset == 0 && !kept.contains(i) {
+            omitted_by_signal[open_signal(&all[*i]) as usize] += 1;
+        }
+    }
+    let mut history_seen = 0;
     let mut out = Vec::new();
-    for v in all {
+    for (i, v) in all.iter().enumerate() {
         if is_open(v) {
-            if open_seen < open_kept {
+            if kept.contains(&i) {
                 out.push(v.clone());
             }
-            open_seen += 1;
         } else {
             if history_seen >= offset && history_seen < offset + limit {
                 out.push(v.clone());
@@ -196,6 +258,9 @@ pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Val
     let next = offset + history_returned;
     let page = json!({"open_total":open_total,"open_returned":open_kept,
         "open_omitted":if offset == 0 { open_total - open_kept } else { 0 },
+        "open_omitted_by_signal":{"needs_you":omitted_by_signal[0],"moving":omitted_by_signal[1],
+            "owed":omitted_by_signal[2],"returned":omitted_by_signal[3],"blocked":omitted_by_signal[4],
+            "not_started":omitted_by_signal[5]},
         "history_total":history_total,"history_returned":history_returned,
         "has_more":next < history_total,
         "next_offset":if next < history_total && next <= OFFSET_MOST { Some(next) } else { None }});
@@ -334,6 +399,53 @@ fn native(context: &Context, name: &str, path: &str, query: &str) -> Result<Valu
     }
 }
 
+/// What one snapshot has already read of workflows: most items share a few conversations and the
+/// same governing references, so each conversation's governing references and each reference
+/// set's names are read once per snapshot (the record does not move under one read scope).
+#[derive(Default)]
+pub struct WorkflowMemo {
+    governing: HashMap<Option<String>, Vec<String>>,
+    names: HashMap<Vec<String>, Vec<String>>,
+}
+
+/// Workflow names held across snapshots, per Brain and Work item, while the item's own record
+/// is unchanged (its last activity, state, stage and conversation) and for at most
+/// [`WORKFLOW_HELD`]: a Workflow placed on the item writes under it and changes the stamp; a change
+/// to what governs its conversation is seen within that bound. Every refresh otherwise re-read
+/// every item's workflow, which dominated the snapshot's cost.
+const WORKFLOW_HELD: std::time::Duration = std::time::Duration::from_secs(120);
+const WORKFLOW_HELD_MOST: usize = 20_000;
+type HeldWorkflows = HashMap<(String, String), (String, Instant, Vec<String>)>;
+fn workflow_cache() -> &'static std::sync::Mutex<HeldWorkflows> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<HeldWorkflows>> = std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+fn workflow_stamp(item: &Value) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        item["last_activity_at"], item["state"], item["stage"], item["origin"]["conversation"]
+    )
+}
+fn held_workflows(brain: &str, id: &str, stamp: &str) -> Option<Vec<String>> {
+    let held = workflow_cache().lock().unwrap_or_else(|e| e.into_inner());
+    held.get(&(brain.to_owned(), id.to_owned()))
+        .filter(|(s, at, _)| s == stamp && at.elapsed() < WORKFLOW_HELD)
+        .map(|(_, _, names)| names.clone())
+}
+fn hold_workflows(brain: &str, id: &str, stamp: String, names: &[String]) {
+    let mut held = workflow_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if held.len() >= WORKFLOW_HELD_MOST {
+        held.retain(|_, (_, at, _)| at.elapsed() < WORKFLOW_HELD);
+        if held.len() >= WORKFLOW_HELD_MOST {
+            held.clear();
+        }
+    }
+    held.insert(
+        (brain.to_owned(), id.to_owned()),
+        (stamp, Instant::now(), names.to_vec()),
+    );
+}
+
 /// The named Workflows governing one Work item, read from the record only (no drawer).
 /// Every item in a snapshot gets this, inside or outside the enrichment budget, so a board
 /// never mistakes "not read" for "no named workflow".
@@ -341,6 +453,7 @@ fn workflow_names(
     context: &Context,
     scope: &mut dyn mentis_record::ReadScope,
     id: &str,
+    memo: &mut WorkflowMemo,
 ) -> Result<Vec<String>, Reply> {
     let mut rec = crate::artifacts::Rec::reading(scope, &context.brain);
     let act = rec
@@ -350,25 +463,45 @@ fn workflow_names(
     let mut refs =
         crate::change_workflow::governed_named(&mut rec, &act).map_err(|_| Reply::Busy)?;
     if refs.is_empty() {
-        refs =
-            mentis_ops::compose::governing_now(&mut rec.scope(), act.conversation.as_deref(), None)
+        let key = act.conversation.clone();
+        refs = match memo.governing.get(&key) {
+            Some(held) => held.clone(),
+            None => {
+                let read = mentis_ops::compose::governing_now(
+                    &mut rec.scope(),
+                    act.conversation.as_deref(),
+                    None,
+                )
                 .map_err(|_| Reply::Busy)?;
+                memo.governing.insert(key, read.clone());
+                read
+            }
+        };
     }
-    let refs = crate::change_workflow::workflows_of(&mut rec, &refs).map_err(|_| Reply::Busy)?;
+    if let Some(held) = memo.names.get(&refs) {
+        return Ok(held.clone());
+    }
+    let workflows =
+        crate::change_workflow::workflows_of(&mut rec, &refs).map_err(|_| Reply::Busy)?;
     let mut names = Vec::new();
-    for id in refs.iter().take(32) {
-        if let Some(entry) = rec.entry(id).map_err(|_| Reply::Busy)? {
+    for wid in workflows.iter().take(32) {
+        if let Some(entry) = rec.entry(wid).map_err(|_| Reply::Busy)? {
             if let Some(name) = entry.body.get("name").and_then(Py::as_str) {
                 names.push(name.to_owned());
             }
         }
     }
+    memo.names.insert(refs, names.clone());
     Ok(names)
 }
 
 /// Record-only enrichment. Never invoke the drawer projector here: it re-derives Git
 /// stages and can open a recorded repository path. The board already has the kept stage.
-fn record_summary(context: &Context, item: &Value) -> Result<Value, Reply> {
+fn record_summary(
+    context: &Context,
+    item: &Value,
+    memo: &mut WorkflowMemo,
+) -> Result<Value, Reply> {
     let id = text(&item["expectation"]);
     let mut scope = context
         .record
@@ -380,7 +513,7 @@ fn record_summary(context: &Context, item: &Value) -> Result<Value, Reply> {
         .map(value)
         .transpose()?
         .unwrap_or(Value::Null);
-    let workflows = workflow_names(context, scope.as_mut(), id)?;
+    let workflows = workflow_names(context, scope.as_mut(), id, memo)?;
     let member_ids: BTreeSet<&str> = array(&lineage["members"])
         .iter()
         .filter_map(|m| m["request"].as_str())
@@ -717,6 +850,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         }
     }
     let mut wf_scope = context.record.read_scope(ReadClass::Foreground).ok();
+    let mut memo = WorkflowMemo::default();
     let mut work_map = serde_json::Map::new();
     let mut items = Vec::new();
     let mut workflows = BTreeSet::new();
@@ -739,7 +873,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             .contains(&text(&item["stage"]));
         if enrich && priority && enriched < DETAIL_MOST && !derive::is_load_harness_item(&item) {
             enriched += 1;
-            if let Ok(mut summary) = record_summary(context, &item) {
+            if let Ok(mut summary) = record_summary(context, &item, &mut memo) {
                 for dt in summary["detached"].as_array_mut().into_iter().flatten() {
                     dt["live_job"] = job_index[text(&dt["operation"])].clone();
                 }
@@ -800,18 +934,30 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         let names = match detail.as_ref().map(|d| d["workflow_names"].clone()) {
             Some(names) if names.is_array() => names,
             _ => {
-                let mut read = wf_scope
-                    .as_mut()
-                    .map(|scope| workflow_names(context, scope.as_mut(), &id));
+                let stamp = workflow_stamp(&item);
+                let held = held_workflows(context.record.corpus_id(), &id, &stamp);
+                let from_record = held.is_none();
+                let mut read = held.map(Ok);
+                if read.is_none() {
+                    read = wf_scope
+                        .as_mut()
+                        .map(|scope| workflow_names(context, scope.as_mut(), &id, &mut memo));
+                }
                 if !matches!(read, Some(Ok(_))) {
                     // A read scope is bounded; a long snapshot reopens one and asks again once.
                     wf_scope = context.record.read_scope(ReadClass::Foreground).ok();
                     read = wf_scope
                         .as_mut()
-                        .map(|scope| workflow_names(context, scope.as_mut(), &id));
+                        .map(|scope| workflow_names(context, scope.as_mut(), &id, &mut memo));
                 }
                 match read {
-                    Some(Ok(names)) => json!(names),
+                    Some(Ok(names)) => {
+                        // Only a read from the record starts (or restarts) the hold.
+                        if from_record {
+                            hold_workflows(context.record.corpus_id(), &id, stamp, &names);
+                        }
+                        json!(names)
+                    }
                     _ => {
                         workflows_unread += 1;
                         Value::Null
@@ -932,9 +1078,27 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             .join("; ")
     );
     if page["open_omitted"].as_u64().is_some_and(|n| n > 0) {
+        let by = &page["open_omitted_by_signal"];
+        let said: Vec<String> = [
+            "needs_you",
+            "moving",
+            "owed",
+            "returned",
+            "blocked",
+            "not_started",
+        ]
+        .iter()
+        .filter_map(|k| {
+            by[k]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| format!("{n} {}", k.replace('_', " ")))
+        })
+        .collect();
         warnings.push(format!(
-            "{} open Work item(s) beyond the {OPEN_MOST}-item snapshot bound are not shown; narrow the window or use the native Work list",
-            page["open_omitted"]
+            "{} open Work item(s) beyond the {OPEN_MOST}-item snapshot bound are not shown ({}); the most signalling are kept, so counts are partial; narrow the window or use the native Work list",
+            page["open_omitted"],
+            said.join(", ")
         ));
     }
     // D3: the live runs and jobs the Machines view counts, slimmed to what a wallboard shows.
@@ -1074,6 +1238,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         "server":{"release":release,"commit":live.server.as_ref().map(|s| &s["code"]["commit"]),"draining":live.server.as_ref().map(|s| &s["draining"])},
         "pagination":{"offset":offset,"limit":limit,"returned":items.len(),"total":total,
             "open_total":page["open_total"],"open_returned":page["open_returned"],"open_omitted":page["open_omitted"],
+            "open_omitted_by_signal":page["open_omitted_by_signal"],
             "history_total":page["history_total"],"history_returned":page["history_returned"],
             "pages":"history","next_offset":page["next_offset"],"enriched":enriched,
             "has_more":page["has_more"],"offset_bound":OFFSET_MOST},

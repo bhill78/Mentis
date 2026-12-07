@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { OpsSnapshot, OpsWorkItem } from './contract'
 import { duration, hygieneRows } from './NeedsYou'
 import { Meter, number, numeric, record, records, words } from './Machines'
+import { openPartial } from './notes'
 import './monitor.css'
 
 export function monitorData(snapshot: OpsSnapshot | null) {
@@ -26,7 +27,8 @@ export function monitorTiming(fetched: string | undefined, now: number, paused: 
   const at = fetched ? Date.parse(fetched) : NaN
   const age = Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / 1000)) : null
   return {
-    freshness: age === null ? 'No snapshot' : `${paused ? 'Paused' : 'Snapshot'} · ${duration(age)}${paused ? ' old' : ''}`,
+    // As the top bar and app.js updateFreshnessUI: Live · Ns, Stale after 90 s, Paused · old.
+    freshness: age === null ? 'No snapshot' : paused ? `Paused · ${duration(age)} old` : age > 90 ? `Stale · ${duration(age)} old` : `Live · ${duration(age)}`,
     countdown: paused ? 'Paused' : hidden ? 'Tab hidden' : nextRefreshAt == null ? 'Refresh unreported' : `Refresh ${Math.max(0, Math.ceil((nextRefreshAt - now) / 1000))}s`,
   }
 }
@@ -43,7 +45,7 @@ export interface MonitorProps {
   /** External collector's own projection; never substitute native Work. */
   externalActivity?: ReactNode
 }
-function Panel({ title, count, children, external = false }: { title: string; count?: number; children: ReactNode; external?: boolean }) {
+function Panel({ title, count, children, external = false }: { title: string; count?: number | string; children: ReactNode; external?: boolean }) {
   return <section className={`q-mon-panel${external ? ' is-ext' : ''}`}><div className="q-mon-panel-head"><h3>{title}</h3>{count != null && <span className="q-count">{count}</span>}{external && <span className="q-pill q-pill-ext">External</span>}</div><div className="q-mon-panel-body">{children}</div></section>
 }
 function WorkRow({ item: w, onInspect, blocker = false }: { item: OpsWorkItem; onInspect: MonitorProps['onInspect']; blocker?: boolean }) {
@@ -95,25 +97,29 @@ export default function Monitor(props: MonitorProps) {
     document.addEventListener('keydown', key, true)
     return () => document.removeEventListener('keydown', key, true)
   }, [onBack, props.shortcutsBlocked])
+  // Open Work beyond the snapshot bound: Work counts are lower bounds and empty panels say so.
+  const partial = openPartial(snapshot), ge = partial ? '≥' : ''
+  const partialSub = partial ? ` · partial: ${partial.shown} of ${partial.total} open shown` : ''
+  const none = (said: string) => partial ? `None among the ${partial.shown} of ${partial.total} open Work items in this snapshot.` : said
   const timing = monitorTiming(snapshot?.meta.fetched_at, now, paused || guard?.paused === true, hidden, props.nextRefreshAt)
   const kpis = [
-    { label: 'Active Execution', value: snapshot ? `${data.active.length + data.openRuns.length + data.runningJobs.length}${data.runsReported && data.jobsReported ? '' : '+'}` : '—', sub: `${data.runsReported ? data.openRuns.length : 'unreported'} runs · ${data.jobsReported ? data.runningJobs.length : 'unreported'} jobs`, color: '--live' },
+    { label: 'Active Execution', value: snapshot ? `${ge}${data.active.length + data.openRuns.length + data.runningJobs.length}${data.runsReported && data.jobsReported ? '' : '+'}` : '—', sub: `${data.runsReported ? data.openRuns.length : 'unreported'} runs · ${data.jobsReported ? data.runningJobs.length : 'unreported'} jobs${partialSub}`, color: '--live' },
     { label: 'Actionable Decisions', value: ny ? data.decisions.length : '—', sub: ny ? `${ny.total} open (${ny.bucket_counts.test_related ?? 'unreported'} test-marked)` : 'Unreported', color: '--attention' },
-    { label: 'Review & Verify', value: snapshot ? data.review.length : '—', sub: 'Awaiting review or verification', color: '--accent' },
-    { label: 'Blockers', value: snapshot ? data.blockers.length : '—', sub: `${data.depWait.length} dependency waiting`, color: '--fail' },
+    { label: 'Review & Verify', value: snapshot ? `${ge}${data.review.length}` : '—', sub: `Awaiting review or verification${partialSub}`, color: '--accent' },
+    { label: 'Blockers', value: snapshot ? `${ge}${data.blockers.length}` : '—', sub: `${ge}${data.depWait.length} dependency waiting${partialSub}`, color: '--fail' },
     { label: 'Job Slots Allocated', value: `${numeric(data.slotsUsed)}/${numeric(data.slotsTotal)}`, sub: `${data.linked.length} linked nodes`, color: '--live' },
     { label: 'This Host (Measured)', value: number(memory.load_pct) !== null ? `${memory.load_pct}% RAM` : '—', sub: number(memory.free_gb) !== null ? `${memory.free_gb} GB free · ${numeric(host.cpu_pct, '% CPU')}` : 'Host OS CPU/RAM unreported', color: '--ok' },
   ]
   return <div className="q-layout-monitor" ref={root} aria-label="Operations Monitor"><div className="q-mon-top"><div className="q-mon-brand"><span className="q-mon-title">Mentis Operations Monitor</span><span className="q-pill q-pill-instance">{snapshot?.meta.instance_name ?? 'Mentis'}</span><span className="q-pill q-pill-fresh" role="status">{timing.freshness}</span></div><time className="q-mon-clock">{new Date(now).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time><div className="q-mon-controls"><span className="q-countdown">{timing.countdown}</span><button type="button" className="q-btn q-btn-attention q-btn-sm" disabled={!props.onPause} onClick={props.onPause}>{paused ? 'Resume' : 'Pause (R11)'}</button>{props.onRefresh && <button type="button" className="q-btn q-btn-sm" onClick={props.onRefresh}>Refresh</button>}<button type="button" className="q-btn q-btn-sm" title="Fullscreen (F)" onClick={() => void fullscreen()}>Fullscreen</button><button type="button" className="q-btn q-btn-sm q-btn-accent" title="Return to Quiet Workspace (Esc / M)" onClick={back}>← Quiet Workspace</button></div></div>
     {fullscreenError && <div role="status">{fullscreenError}</div>}
     <div className="q-mon-ribbon">{kpis.map((k) => <div className="q-mon-kpi" key={k.label}><div className="q-mon-kpi-val" style={{ color: `var(${k.color})` }}>{k.value}</div><div className="q-mon-kpi-lbl">{k.label}</div><div className="q-mon-kpi-sub">{k.sub}</div></div>)}</div>
-    <div className="q-mon-grid"><Panel title="Active Execution & Live Agents" count={snapshot ? data.active.length + data.openRuns.length + data.runningJobs.length : undefined}>{data.openRuns.map((r, i) => <div className="q-mon-row" key={`run:${i}`}><div className="q-mon-row-title">{words(r.persona_name ?? r.run)}</div><div className="q-mon-row-meta"><span className="mono">{words(r.runtime)}</span><span>{words(r.words ?? r.state)}</span></div></div>)}{data.runningJobs.map((j, i) => <div className="q-mon-row" key={`job:${i}`}><div className="q-mon-row-title">Job {words(j.operation)}</div><div className="q-mon-row-meta">{words(record(record(snapshot?.mentis.machines_inventory).node_labels)[words(j.node)] ?? j.node)} · {numeric(j.cpus)} CPU</div></div>)}{data.active.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.active.length && !data.openRuns.length && !data.runningJobs.length && <div className="q-empty">{snapshot ? 'No active executions right now.' : 'No snapshot returned.'}</div>}</Panel>
+    <div className="q-mon-grid"><Panel title="Active Execution & Live Agents" count={snapshot ? `${ge}${data.active.length + data.openRuns.length + data.runningJobs.length}` : undefined}>{data.openRuns.map((r, i) => <div className="q-mon-row" key={`run:${i}`}><div className="q-mon-row-title">{words(r.persona_name ?? r.run)}</div><div className="q-mon-row-meta"><span className="mono">{words(r.runtime)}</span><span>{words(r.words ?? r.state)}</span></div></div>)}{data.runningJobs.map((j, i) => <div className="q-mon-row" key={`job:${i}`}><div className="q-mon-row-title">Job {words(j.operation)}</div><div className="q-mon-row-meta">{words(record(record(snapshot?.mentis.machines_inventory).node_labels)[words(j.node)] ?? j.node)} · {numeric(j.cpus)} CPU</div></div>)}{data.active.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.active.length && !data.openRuns.length && !data.runningJobs.length && <div className="q-empty">{snapshot ? none('No active executions right now.') : 'No snapshot returned.'}</div>}</Panel>
       <Panel title="Actionable Owner Decisions" count={ny ? data.decisions.length : undefined}>{data.decisions.slice(0, 6).map((r, i) => {
         const row = <><div className="q-mon-row-title">{r.question.slice(0, 96)}</div><div className="q-mon-row-meta"><span>{r.conversation_name}</span><span className="mono">{duration(r.age_s)}</span></div></>
         return r.work_expectation || (r.conversation && props.onOpenConversation) ? <button type="button" className="q-mon-row" key={i} onClick={() => r.work_expectation ? onInspect(r.work_expectation) : props.onOpenConversation?.(r.conversation!, r.post ?? r.turn, true)}>{row}</button> : <div className="q-mon-row" key={i}>{row}</div>
       })}{!data.decisions.length && <div className="q-empty">{ny ? 'No actionable non-test decisions.' : 'Needs You unreported.'}</div>}</Panel>
-      <Panel title="Review & Verification Queue" count={snapshot ? data.review.length : undefined}>{data.review.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.review.length && <div className="q-empty">{snapshot ? 'Review queue clear.' : 'No snapshot returned.'}</div>}</Panel>
-      <Panel title="Blockers & Stalls" count={snapshot ? data.blockers.length : undefined}>{data.blockers.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} blocker />)}{!data.blockers.length && <div className="q-empty">{snapshot ? 'No blocked items.' : 'No snapshot returned.'}</div>}</Panel>
+      <Panel title="Review & Verification Queue" count={snapshot ? `${ge}${data.review.length}` : undefined}>{data.review.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.review.length && <div className="q-empty">{snapshot ? none('Review queue clear.') : 'No snapshot returned.'}</div>}</Panel>
+      <Panel title="Blockers & Stalls" count={snapshot ? `${ge}${data.blockers.length}` : undefined}>{data.blockers.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} blocker />)}{!data.blockers.length && <div className="q-empty">{snapshot ? none('No blocked items.') : 'No snapshot returned.'}</div>}</Panel>
       <Panel title="Linked Machines & Runtimes" count={snapshot?.mentis.machines_inventory ? data.machines.length : undefined}>{data.machines.map((m, i) => {
         const alloc = record(m.allocated), meas = record(m.measured)
         return <div className="q-mon-row" key={i}><div className="q-mon-row-title q-ops-row-title"><span>{words(m.name)}</span><span className="mono muted">{words(record(m.connectivity).status)}</span></div><div className="q-mon-row-meta"><span>{alloc.kind === 'job_slots' ? `Alloc: ${numeric(alloc.slots_used)}/${numeric(alloc.slots_total)} slots · ${numeric(alloc.cpus_used)}/${numeric(alloc.cpus_total)}c` : `${numeric(alloc.slots_used)} open runs · ${records(m.local_models).length} Ollama models`}</span><span>{number(meas.ram_pct) !== null ? `Measured: ${meas.ram_pct}% RAM · ${numeric(meas.cpu_pct, '% CPU')}` : 'OS CPU/RAM unreported'}</span></div><Meter value={alloc.kind === 'job_slots' ? alloc.slots_pct : null} /></div>

@@ -95,3 +95,13 @@ export function opsFreshness(snapshot: OpsSnapshot | null, now: number, paused: 
 export function readFailureWords(error: string, hasSnapshot: boolean, ageS: number | null): string {
   return hasSnapshot ? `${error} Showing the last snapshot, read ${ageS === null ? 'earlier' : `${ageS}s ago`}; it may be stale.` : `${error} No snapshot has been read yet.`
 }
+
+/** Open Work beyond the snapshot bound: every open-Work count is then a lower bound. */
+export function openPartial(snapshot: OpsSnapshot | null): { shown: number; total: number } | null {
+  const p = pagination(snapshot)
+  return p && typeof p.open_omitted === 'number' && p.open_omitted > 0 ? { shown: p.open_returned ?? 0, total: p.open_total ?? 0 } : null
+}
+/** A count that may not be complete says so: "≥12" rather than "12". */
+export const atLeast = (n: number, partial: boolean): string => partial ? `≥${n}` : String(n)
+export const partialTitle = (p: { shown: number; total: number } | null): string | undefined =>
+  p ? `Partial: this snapshot holds ${p.shown} of ${p.total} open Work items (the most signalling); counts are lower bounds` : undefined

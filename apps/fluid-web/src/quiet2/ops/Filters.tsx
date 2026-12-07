@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { OpsFilters, OpsSnapshot, OpsSurfaceKey } from './contract'
 import { object } from './filter'
+import { atLeast, openPartial, partialTitle } from './notes'
 import './filters.css'
 
 export interface FiltersProps {
@@ -25,6 +26,7 @@ export default function Filters({ snapshot, filters, onFilters, countdown, pause
     return () => clearTimeout(timer)
   }, [search])
   const items = snapshot?.mentis.items ?? []
+  const partial = openPartial(snapshot)
   const base = items.filter((i) => !(filters.hideLoadHarness && i.is_load_harness))
   const owners = [...new Set(items.flatMap((i) => i.agents ?? []))].sort((a, b) => a.localeCompare(b))
   // The original's "Hide (N)": every load-harness item in the snapshot, hidden or not.
@@ -43,7 +45,7 @@ export default function Filters({ snapshot, filters, onFilters, countdown, pause
   ]
   return <>
     <div className="q-ops-counts" aria-label="Operations signals">
-      {waits.map(([id, label, cls]) => <button type="button" key={id} className={`q-stat-btn ${cls}${filters.waitFilter === id ? ' on' : ''}`} aria-pressed={filters.waitFilter === id} onClick={() => onFilters({ ...filters, waitFilter: filters.waitFilter === id ? '' : id })}><b>{snapshot ? base.filter((i) => i.wait_category === id).length : '—'}</b> {label}</button>)}
+      {waits.map(([id, label, cls]) => <button type="button" key={id} className={`q-stat-btn ${cls}${filters.waitFilter === id ? ' on' : ''}`} aria-pressed={filters.waitFilter === id} title={partialTitle(partial)} onClick={() => onFilters({ ...filters, waitFilter: filters.waitFilter === id ? '' : id })}><b>{snapshot ? atLeast(base.filter((i) => i.wait_category === id).length, !!partial) : '—'}</b> {label}</button>)}
       {jumps.map(([id, label, value, cls]) => <button type="button" key={id} className={`q-stat-btn ${cls}${activeSurfaces.includes(id) ? ' on' : ''}`} aria-pressed={activeSurfaces.includes(id)} disabled={!onOpenSurface} onClick={() => onOpenSurface?.(id)} title={id === 'surface:external' && externalLanes == null ? 'External activity is not connected' : undefined}><b>{value}</b> {label}</button>)}
     </div>
     <div className="q-ops-filters">
@@ -53,7 +55,7 @@ export default function Filters({ snapshot, filters, onFilters, countdown, pause
         {filters.participant && !owners.includes(filters.participant) && <option value={filters.participant}>@{filters.participant.replace(/^@/, '')} (outside window)</option>}
         {owners.map((o) => <option value={o} key={o}>@{o.replace(/^@/, '')}</option>)}
       </select>
-      <label className="q-chk q-ops-harness" title="Load-harness Work (R11 load tests) on every board, the signal counts and the Monitor">Load-harness <input type="checkbox" aria-label={`Hide load-harness Work (${harness})`} checked={filters.hideLoadHarness} onChange={(e) => onFilters({ ...filters, hideLoadHarness: e.target.checked })} /> Hide ({snapshot ? harness : '—'})</label>
+      <label className="q-chk q-ops-harness" title="Load-harness Work (R11 load tests) on every board, the signal counts and the Monitor"><input type="checkbox" aria-label={`Hide load-harness Work (${harness})`} checked={filters.hideLoadHarness} onChange={(e) => onFilters({ ...filters, hideLoadHarness: e.target.checked })} /><span>Hide load-harness ({snapshot ? harness : '—'})</span></label>
       <span className="q-countdown">{paused ? 'Paused' : countdown ?? 'Refresh not scheduled'}</span>
     </div>
   </>

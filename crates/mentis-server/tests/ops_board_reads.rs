@@ -322,24 +322,21 @@ fn every_open_item_is_on_the_first_page_and_only_history_is_paged() {
     assert_eq!(first_ids.len(), 10);
     let unique: std::collections::BTreeSet<_> = first_ids.iter().collect();
     assert_eq!(unique.len(), first_ids.len(), "no item twice");
-    // Native order: open groups first (needs you before anything else), history after.
-    let groups: Vec<&str> = first["mentis"]["items"]
+    // Native order (GROUPS: needs_you, in_flight, completed, returned, unknown): the group index
+    // never goes backwards. History is not necessarily after every open group.
+    let rank = |g: &str| {
+        ["needs_you", "in_flight", "completed", "returned", "unknown"]
+            .iter()
+            .position(|x| *x == g)
+            .unwrap()
+    };
+    let groups: Vec<usize> = first["mentis"]["items"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["group"].as_str().unwrap())
+        .map(|i| rank(i["group"].as_str().unwrap()))
         .collect();
-    let first_history = groups.iter().position(|g| *g == "completed").unwrap();
-    assert!(
-        groups[..first_history]
-            .iter()
-            .all(|g| ["needs_you", "in_flight", "returned", "unknown"].contains(g)),
-        "{groups:?}"
-    );
-    assert!(
-        groups[first_history..].iter().all(|g| *g == "completed"),
-        "{groups:?}"
-    );
+    assert!(groups.windows(2).all(|w| w[0] <= w[1]), "{groups:?}");
     // Later pages carry history only, never an open item again, and never repeat history.
     let (_, second) = get(&ctx, "window=all&limit=4&offset=4&enrich=0");
     let page2 = &second["meta"]["pagination"];
@@ -417,19 +414,38 @@ fn the_window_never_drops_work_that_needs_the_owner_through_the_ops_route() {
 #[test]
 fn page_work_bounds_open_items_explicitly_and_never_silently() {
     use mentis_server::handlers::ops_board::{OPEN_MOST, page_work};
-    let mut all: Vec<Value> = (0..OPEN_MOST + 3)
-        .map(|i| json!({"expectation":format!("open-{i}"),"group":if i % 2 == 0 {"needs_you"} else {"in_flight"}}))
+    // Native order: needs_you, in_flight, completed, returned, unknown.
+    let mut all: Vec<Value> = (0..3)
+        .map(|i| json!({"expectation":format!("ny-{i}"),"group":"needs_you"}))
         .collect();
+    all.extend((0..OPEN_MOST).map(|i| json!({"expectation":format!("idle-{i}"),"group":"in_flight","stage":"not_started","state":"owed"})));
     all.extend((0..5).map(|i| json!({"expectation":format!("done-{i}"),"group":"completed"})));
-    all.push(json!({"expectation":"unknown-0","group":"unknown"}));
-    // Returned work carries review and blocker signals: never paged away.
-    all.push(json!({"expectation":"returned-0","group":"returned"}));
+    all.push(json!({"expectation":"returned-0","group":"returned","stage":"ended"}));
+    all.push(json!({"expectation":"unknown-0","group":"unknown","stage":"unknown"}));
     let (items, page) = page_work(&all, 0, 2);
     assert_eq!(page["open_total"], OPEN_MOST + 5);
     assert_eq!(page["open_returned"], OPEN_MOST);
     assert_eq!(page["open_omitted"], 5, "the remainder is declared");
+    assert_eq!(
+        page["open_omitted_by_signal"],
+        json!({"needs_you":0,"moving":0,"owed":0,"returned":0,"blocked":0,"not_started":5}),
+        "only the least signalling are left out, and the count says which"
+    );
     assert_eq!(page["history_total"], 5);
     assert_eq!(items.len(), OPEN_MOST + 2);
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|i| i["expectation"].as_str().unwrap())
+        .collect();
+    for kept in ["ny-0", "ny-1", "ny-2", "returned-0", "unknown-0"] {
+        assert!(ids.contains(&kept), "{kept} dropped");
+    }
+    // Emitted in native order: needs you, in flight, the completed page, returned, unknown.
+    assert_eq!(&ids[..3], &["ny-0", "ny-1", "ny-2"]);
+    assert_eq!(
+        &ids[ids.len() - 4..],
+        &["done-0", "done-1", "returned-0", "unknown-0"]
+    );
     let (later, page) = page_work(&all, 4, 2);
     assert_eq!(page["open_returned"], 0);
     assert_eq!(page["open_omitted"], 0);
@@ -439,6 +455,38 @@ fn page_work_bounds_open_items_explicitly_and_never_silently() {
         later,
         vec![json!({"expectation":"done-4","group":"completed"})]
     );
+}
+
+#[test]
+fn the_open_bound_keeps_the_one_running_item_among_many_not_started() {
+    use mentis_server::handlers::ops_board::{OPEN_MOST, page_work};
+    // Newest first, as native: hundreds of not-started items, then the only running one, then a
+    // blocked one and one owed a review, all in in_flight.
+    let mut all: Vec<Value> = (0..OPEN_MOST + 40)
+        .map(|i| json!({"expectation":format!("idle-{i}"),"group":"in_flight","stage":"not_started","state":"unassigned"}))
+        .collect();
+    all.push(json!({"expectation":"running","group":"in_flight","stage":"building","state":"running","executions":{"running":1}}));
+    all.push(json!({"expectation":"blocked","group":"in_flight","stage":"blocked","state":"failed","executions":{"failed":1}}));
+    all.push(json!({"expectation":"review","group":"in_flight","stage":"awaiting_review","state":"claim-pending"}));
+    let (items, page) = page_work(&all, 0, 60);
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|i| i["expectation"].as_str().unwrap())
+        .collect();
+    for kept in ["running", "blocked", "review"] {
+        assert!(ids.contains(&kept), "{kept} dropped by the bound");
+    }
+    assert_eq!(page["open_omitted"], 43);
+    assert_eq!(page["open_omitted_by_signal"]["not_started"], 43);
+    assert_eq!(page["open_omitted_by_signal"]["moving"], 0);
+    // What the board counts from these items: the running one is Active.
+    let item = items
+        .iter()
+        .find(|i| i["expectation"] == "running")
+        .unwrap();
+    let (category, _, _) =
+        mentis_ops::ops_view::classify_wait_state(item, None, &json!({}), &json!({}));
+    assert_eq!(category, "active_execution");
 }
 
 #[test]
@@ -567,7 +615,9 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
     drop(writer);
     task.join();
     let live = LiveSources {
-        server: Some(json!({"code":{"commit":"abc"},"release":{"release":"20261207-fixture","commit":"abc"},"draining":null,"credentials":"SECRET"})),
+        server: Some(
+            json!({"code":{"commit":"abc"},"release":{"release":"20261207-fixture","commit":"abc"},"draining":null,"credentials":"SECRET"}),
+        ),
         jobs: Some(
             json!({"running":[{"operation":"opr-ops-armed","node":"node-a","cpus":2,"memory_mb":512,"env":{"token":"SECRET"},"workspace":"C:/SECRET"}],"queued":[],"held_for_owner":[]}),
         ),
@@ -597,8 +647,14 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
         snap["mentis"]["machines_inventory"]["machines"][0]["release"]["version"],
         "20261207-fixture"
     );
-    assert_eq!(snap["mentis"]["machines_inventory"]["node_labels"]["node-a"], "Build machine");
-    assert_eq!(snap["mentis"]["jobs"]["running"][0]["node_label"], "Build machine");
+    assert_eq!(
+        snap["mentis"]["machines_inventory"]["node_labels"]["node-a"],
+        "Build machine"
+    );
+    assert_eq!(
+        snap["mentis"]["jobs"]["running"][0]["node_label"],
+        "Build machine"
+    );
     let said = snap.to_string();
     assert!(!said.contains("SECRET"), "{said}");
     let m = &snap["mentis"]["machines_inventory"]["machines"][1];

@@ -126,7 +126,7 @@ with sync_playwright() as pw:
     ids = lambda: page.eval_on_selector_all('.q-card[data-inspect]', 'els => els.map(e => e.dataset.inspect)')
     check(not any(i.startswith('opr-lh') for i in ids()), 'load-harness Work hidden by default', ids())
     label = page.locator('.q-ops-harness').inner_text()
-    check('Hide (2)' in label, 'Hide (N) shows the load-harness count', label)
+    check('Hide load-harness (2)' in label, 'Hide (N) shows the load-harness count', label)
     check('2 load-harness' in page.locator('[data-board-notes]').inner_text(), 'the board says how many it hides')
     page.locator('.q-ops-harness input').uncheck()
     page.wait_for_timeout(300)
