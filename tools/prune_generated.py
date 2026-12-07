@@ -508,9 +508,18 @@ def rm_tree(top: pathlib.Path) -> list[str]:
     refused = []
 
     def onerror(func, path, exc):
+        # Retried once with the owner's rights given back. Not by calling `func` again: on POSIX
+        # rmtree reports a folder it could not open with `os.open`, which takes flags (devbox,
+        # Python 3.13, fleet recovery 2026-12-07: the sweep died with a TypeError there).
         try:
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
+            if func is os.open:                    # a POSIX folder it could not open
+                os.chmod(path, stat.S_IRWXU)
+                shutil.rmtree(path)
+            else:                                  # unlink/rmdir, a junction's own rmdir too
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+        except FileNotFoundError:
+            pass                                   # already gone: nothing was refused
         except OSError as e:
             refused.append(f"{path}: {refusal(e)}")
 
