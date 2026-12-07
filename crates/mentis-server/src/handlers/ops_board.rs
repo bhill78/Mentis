@@ -244,67 +244,98 @@ fn native(context: &Context, name: &str, path: &str, query: &str) -> Result<Valu
     }
 }
 
-/// The prototype's detail summary, adapted to native JSON and query-addressed navigation.
-/// Review classification uses real lineage membership, never a title containing "review".
-fn detail_summary(detail: &Value) -> Value {
-    let mut executions = Vec::new();
-    let mut runtimes = BTreeSet::new();
-    for agent in array(&detail["agents_detail"]) {
-        for ex in array(&agent["executions"]) {
-            if let Some(runtime) = ex["runtime"].as_str() {
-                runtimes.insert(runtime.to_owned());
-            }
-            let mut row = ex.clone();
-            row["agent"] = agent
-                .get("alias")
-                .or_else(|| agent.get("participant"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            executions.push(row);
+/// Record-only enrichment. Never invoke the drawer projector here: it re-derives Git
+/// stages and can open a recorded repository path. The board already has the kept stage.
+fn record_summary(context: &Context, item: &Value) -> Result<Value, Reply> {
+    let id = text(&item["expectation"]);
+    let mut scope = context
+        .record
+        .read_scope(ReadClass::Foreground)
+        .map_err(|_| Reply::Busy)?;
+    let lineage = mentis_ops::lineage::lineage(scope.as_mut(), id).map_err(|_| Reply::Busy)?;
+    let lineage = lineage
+        .as_ref()
+        .map(value)
+        .transpose()?
+        .unwrap_or(Value::Null);
+    let workflows = {
+        let mut rec = crate::artifacts::Rec::reading(scope.as_mut(), &context.brain);
+        let act = rec
+            .act(Some(id))
+            .map_err(|_| Reply::Busy)?
+            .ok_or(Reply::Busy)?;
+        let mut refs =
+            crate::change_workflow::governed_named(&mut rec, &act).map_err(|_| Reply::Busy)?;
+        if refs.is_empty() {
+            refs = mentis_ops::compose::governing_now(
+                &mut rec.scope(),
+                act.conversation.as_deref(),
+                None,
+            )
+            .map_err(|_| Reply::Busy)?;
         }
-    }
-    let lineage = &detail["lineage"];
+        let refs =
+            crate::change_workflow::workflows_of(&mut rec, &refs).map_err(|_| Reply::Busy)?;
+        let mut names = Vec::new();
+        for id in refs.iter().take(32) {
+            if let Some(entry) = rec.entry(id).map_err(|_| Reply::Busy)? {
+                if let Some(name) = entry.body.get("name").and_then(Py::as_str) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        names
+    };
+    let member_ids: BTreeSet<&str> = array(&lineage["members"])
+        .iter()
+        .filter_map(|m| m["request"].as_str())
+        .collect();
     let review_ids: BTreeSet<&str> = array(&lineage["members"])
         .iter()
         .filter(|m| m["role"] == "review")
         .filter_map(|m| m["request"].as_str())
         .collect();
-    let review = executions
+    let (active, _) = context.snapshots.runs().observed();
+    let review = active.iter().any(|e| {
+        e.for_expectation
+            .as_deref()
+            .is_some_and(|id| review_ids.contains(id))
+    });
+    let executions: Vec<Value> = active
         .iter()
-        .any(|e| e["state"] == "running" && review_ids.contains(text(&e["expectation"])));
-    let workflows: Vec<&str> = array(&detail["workflow"]["current"])
-        .iter()
-        .filter_map(|w| w["name"].as_str())
+        .filter(|e| {
+            e.for_expectation
+                .as_deref()
+                .is_some_and(|id| member_ids.contains(id))
+        })
+        .take(32)
+        .map(|e| {
+            json!({"execution":e.reference,"agent":e.participant,"runtime":e.runtime,
+            "expectation":e.for_expectation,"state":"running"})
+        })
         .collect();
-    let mut out = json!({"runtimes":runtimes,"executions_list":executions,
+    let runtimes: BTreeSet<&str> = executions
+        .iter()
+        .filter_map(|e| e["runtime"].as_str())
+        .collect();
+    let detached: Vec<Value> = array(&item["detached"])
+        .iter()
+        .take(32)
+        .map(|dt| {
+            let mut dt = dt.clone();
+            dt["report_because"] = dt["report"]["because"].clone();
+            dt
+        })
+        .collect();
+    Ok(
+        json!({"runtimes":runtimes,"executions_list":executions,"executions_scope":"held active executions only; full history at native work detail",
         "has_active_review_member":review,"workflow_names":workflows,
         "models":lineage["tokens_by_model"],"timing":lineage["time"],"tokens":lineage["tokens"],
         "members":lineage["members"],"follows":lineage["follows"],"runs_summary":lineage["runs"],
         "requests_summary":lineage["requests"],"corrective_cycles":lineage["corrective_cycles"],
-        "verdicts":lineage["verdicts"]});
-    for key in [
-        "heading",
-        "completes_when",
-        "completes_when_why",
-        "executions_words",
-        "outcome",
-        "started_at",
-        "decisions",
-        "agents_detail",
-    ] {
-        out[key] = detail[key].clone();
-    }
-    out["detached"] = Value::Array(
-        array(&detail["detached"])
-            .iter()
-            .map(|d| {
-                let mut d = d.clone();
-                d["report_because"] = d["report"]["because"].clone();
-                d
-            })
-            .collect(),
-    );
-    out
+        "verdicts":lineage["verdicts"],"lineage_truncated":lineage["truncated"],"detached":detached,
+        "decisions":null,"outcome":item["claim"]["summary"]}),
+    )
 }
 
 fn answer(context: &Context, ask: &Ask) -> Reply {
@@ -420,8 +451,9 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     let mut warnings = Vec::new();
     let mut cut = false;
     let mut limitations: Vec<String> = vec![
-        "Per-machine CPU/RAM/VRAM and local model telemetry are unreported; no filesystem or host probe is performed.".into(),
+        "Host OS CPU/RAM and per-node measured CPU/RAM/VRAM are unreported. Local model measurements appear only when supplied by native held capacity; no filesystem or host probe is performed.".into(),
         "Security session/device/node credentials are omitted; /api/owner/security is never called or copied.".into(),
+        "Snapshot detail is record-only lineage/workflow plus held active executions. Full execution history and decision text are read through native work detail on inspection.".into(),
         "External Coordinator collection is a separate outstanding port part; native Work does not stand for external activity.".into(),
         "Work pages are capped at 200, enrichment at 12 items, auxiliary lists at 500, nested arrays at 32, depth at 8, and response at 4 MiB. Counts describe this page unless labelled total.".into(),
     ];
@@ -486,31 +518,11 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         let mut detail = None;
         if enrich && enriched < DETAIL_MOST && !derive::is_load_harness_item(&item) {
             enriched += 1;
-            // Read the existing projector directly: unlike detail_json this does not bind files,
-            // re-read the corpus manifest, or open a result artifact. Each scope has its normal deadline.
-            let projected = context
-                .current_work
-                .current(&*context.record, WAIT, |model| {
-                    (model.trunks.get(&id).cloned(), model.relations.clone())
-                });
-            if let (Ok((Some(trunk), relations)), Some(projector)) =
-                (projected, context.current_work.projector())
-            {
-                if let Ok(mut scope) = context.record.read_scope(ReadClass::Foreground) {
-                    if let Ok(mut py) = projector.detail(scope.as_mut(), &trunk, now, &relations) {
-                        if let Ok(Some(lineage)) = mentis_ops::lineage::lineage(scope.as_mut(), &id)
-                        {
-                            py.set("lineage", lineage);
-                        }
-                        if let Ok(v) = value(&py) {
-                            let mut summary = detail_summary(&v);
-                            for dt in summary["detached"].as_array_mut().into_iter().flatten() {
-                                dt["live_job"] = job_index[text(&dt["operation"])].clone();
-                            }
-                            detail = Some(summary);
-                        }
-                    }
+            if let Ok(mut summary) = record_summary(context, &item) {
+                for dt in summary["detached"].as_array_mut().into_iter().flatten() {
+                    dt["live_job"] = job_index[text(&dt["operation"])].clone();
                 }
+                detail = Some(summary);
             }
             if detail.is_none() {
                 details_unavailable += 1;
@@ -609,7 +621,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         warnings.push(format!("Detail enrichment unavailable for {details_unavailable} item(s); slim native facts remain visible"));
     }
     if items.len() > enriched {
-        limitations.push("Workflow names and active review membership are unreported for items outside the enrichment budget; open native work detail for evidence.".into());
+        limitations.push("Workflow names and active review membership are unreported outside the enrichment budget; snapshot execution rows are held active observations only. Open native work detail for full history and decision text.".into());
     }
     let needs = match native(context, "needs-you-items", "/fluid/api/needs-you/items", "") {
         Ok(mut v) => {

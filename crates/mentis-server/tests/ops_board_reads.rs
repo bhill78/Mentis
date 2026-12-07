@@ -92,6 +92,65 @@ fn get(ctx: &Context, q: &str) -> (u16, Value) {
     parsed((handlers::find("ops-board").unwrap().answer)(ctx, &ask(q)))
 }
 
+// The native drawer derives Git stages. Enrichment must never invoke it, even
+// when a future projector implementation adds more file-backed detail.
+struct NoDrawer(Arc<dyn mentis_ops::current_work::items::Projector>);
+impl mentis_ops::current_work::items::Projector for NoDrawer {
+    fn project(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        trunks: &[Arc<mentis_ops::acts::Act>],
+        now: f64,
+        relations: &Arc<mentis_ops::current_work::relations::Relations>,
+    ) -> Result<Vec<mentis_ops::current_work::items::Projected>, mentis_ops::OpError> {
+        self.0.project(scope, trunks, now, relations)
+    }
+    fn thread_above(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        turn: &str,
+    ) -> Result<Vec<String>, mentis_ops::OpError> {
+        self.0.thread_above(scope, turn)
+    }
+    fn root_of(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        id: &str,
+    ) -> Result<String, mentis_ops::OpError> {
+        self.0.root_of(scope, id)
+    }
+    fn detail(
+        &self,
+        _scope: &mut dyn mentis_record::ReadScope,
+        _trunk: &Arc<mentis_ops::acts::Act>,
+        _now: f64,
+        _relations: &Arc<mentis_ops::current_work::relations::Relations>,
+    ) -> Result<Py, String> {
+        panic!("Operations must not enter the filesystem-capable native drawer projector")
+    }
+}
+
+#[test]
+fn record_enrichment_never_enters_the_filesystem_capable_drawer() {
+    let root = fixture("no-drawer", 1);
+    let ctx = context(&root);
+    let projector = ctx.current_work.projector().unwrap();
+    ctx.current_work
+        .set_projector(Arc::new(NoDrawer(projector)));
+    let (status, snapshot) = get(&ctx, "window=all&enrich=1");
+    assert_eq!(status, 200, "{snapshot}");
+    let item = &snapshot["mentis"]["items"][0];
+    assert_eq!(item["detail_status"], "available");
+    assert!(item["detail"]["workflow_names"].is_array());
+    assert!(item["detail"]["timing"].is_object());
+    assert!(
+        item["detail"]["executions_scope"]
+            .as_str()
+            .unwrap()
+            .contains("held active")
+    );
+}
+
 #[test]
 fn native_work_paginates_and_detail_budget_does_not_drop_work() {
     let root = fixture("work", 20);
