@@ -1362,6 +1362,32 @@ async fn request(
         } else {
             None
         };
+        // Assemble only observations already held by this front, after the registered door.
+        // In particular, the catalogue and capacity accessors do not refresh or probe.
+        let ops_live = if handler == "ops-board" {
+            let draining = shared.native_drain.read().0.draining.as_ref()
+                .map(super::dispatch::public_drain)
+                .and_then(|d| mentis_record::pyjson::loads(&d.to_string()))
+                .unwrap_or(mentis_record::pyjson::Py::None);
+            let server = serde_json::from_str(&shared.identity.probe(draining).dumps()).ok();
+            let capacity = shared.capacity.held_report();
+            let execution = shared.execution.held_backends().and_then(|backends| {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64());
+                let view = crate::mars::runtime_catalogue::execution(
+                    &backends, capacity.as_deref(), &shared.workspace.to_string_lossy(), now);
+                serde_json::from_str(&view.dumps()).ok()
+            });
+            let nodes = shared.mars.known().into_iter().map(|(id, known)| {
+                let facts = shared.mars.remote(&id).and_then(|link| link.facts()).or(known.facts);
+                serde_json::json!({"node": id, "linked": known.linked, "facts": facts})
+            }).collect();
+            Some(handlers::ops_board::LiveSources {
+                server, jobs: Some(super::jobs::view(shared)), execution,
+                capacity: capacity.map(|c| serde_json::json!({"capacity": c.as_ref()})),
+                nodes: Some(nodes),
+            })
+        } else { None };
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.
         let lane = Lane::of(&head, &path);
         let patience = shared.flights.lanes().read_patience(lane);
@@ -1393,7 +1419,10 @@ async fn request(
             let task = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || match &runtimes_known {
                     Some(known) => handlers::who_knowing(&context, &ask, known.clone()),
-                    None => answer(&context, &ask),
+                    None => match ops_live {
+                        Some(live) => handlers::ops_board::answer_with_live(&context, &ask, live),
+                        None => answer(&context, &ask),
+                    },
                 })
             });
             let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {

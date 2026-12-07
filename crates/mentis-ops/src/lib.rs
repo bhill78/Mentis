@@ -43,6 +43,7 @@ pub mod magnet;
 pub mod moved;
 pub mod names;
 pub mod needs_you;
+pub mod ops_view;
 pub mod overlay;
 pub mod owner_decisions;
 pub mod pulse;

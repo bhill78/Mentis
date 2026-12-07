@@ -36,6 +36,10 @@ pub(super) struct Catalogue {
 }
 
 impl Catalogue {
+    /// The last catalogue only; never refresh or ask MARS for a board read.
+    pub(super) fn held_backends(&self) -> Option<Arc<Vec<Value>>> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|h| h.backends.clone())
+    }
     /// `svc._backends()`.
     async fn backends(self: &Arc<Self>, mars: &Arc<Mars>) -> Arc<Vec<Value>> {
         let current = mars.local_generation();
