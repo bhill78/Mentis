@@ -2926,7 +2926,10 @@ function Quiet2Page() {
       <SelectionToolbar />
       {!operations && <GlobalDock key={opsInboxRequest} openNeeds={opsInboxRequest > 0} settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
         onOpenRecord={recordFromDock} onOpenFile={fileFromDock} />}
-      {operations && <OpsWorkspace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode}
+      {/* Mounted once the Brain's identity is read (or known unreadable): keyed by it, an
+          earlier mount under 'page' was thrown away at once, aborting its first board read
+          and reading browser-local projections under the wrong key (D9). */}
+      {operations && (brain.key || brain.unread) && <OpsWorkspace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode}
         onMode={(mode) => centre.replace({ operations: { mode } })}
         onExit={() => guarded(() => centre.back(null))}
         onLeaveConversation={(commit, stay) => guarded(commit, CENTRE, stay)}

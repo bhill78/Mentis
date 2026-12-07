@@ -386,6 +386,28 @@ fn hygiene_matches_decision_parent_by_conversation_and_detail() {
 }
 
 #[test]
+fn hygiene_row_outside_the_conversation_list_keeps_its_own_name_and_test_marker() {
+    // D6: the conversation list is capped; a row whose conversation is outside it is named by
+    // the row's own conversation_name, and that name still marks it as test-related.
+    let g = hygiene(
+        json!([{"key":"d1","kind":"decision","conversation":"ent-far","conversation_name":"DISPOSABLE TEST combined-review process",
+            "questions":[{"conversation":"ent-far","question":"Keep it?"}]},
+            {"key":"d2","conversation":"ent-far2","conversation_name":"Release planning","questions":[{"conversation":"ent-far2","question":"Ship?"}]}]),
+        json!({"work":{"expectation":"work","title":"Parent","stage":"building","origin":{"conversation":"ent-far"},
+            "open_decisions":[{"expectation":"d1"}]}}),
+        json!({}),
+        json!({}),
+        100.0,
+    );
+    let test = &g["buckets"]["test_related"][0];
+    assert_eq!(test["key"], "d1");
+    assert_eq!(test["conversation_name"], "DISPOSABLE TEST combined-review process");
+    assert_eq!(test["work_expectation"], "work", "linked through the Work's open decisions");
+    let actionable = &g["buckets"]["actionable"][0];
+    assert_eq!(actionable["conversation_name"], "Release planning");
+}
+
+#[test]
 fn hygiene_age_boundary_future_unknown_and_signal_wording() {
     let g = hygiene(
         json!([{"key":"edge","at":1},{"key":"old","at":-1},{"key":"future","at":9999999},

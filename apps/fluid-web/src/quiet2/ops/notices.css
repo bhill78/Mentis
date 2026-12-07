@@ -1,0 +1,9 @@
+/* Operations notices: read failures, automatic pause, the server's own warnings (D10, D11). */
+.q-shell .q-ops-notes { padding: 5px 14px; margin: 0; font-size: 11.5px; color: var(--text-dim); background: var(--wash); border-bottom: 1px solid var(--line); }
+.q-shell .q-ops-paused { display: flex; align-items: center; gap: 10px; }
+.q-shell .q-ops-fresh { color: var(--ok); background: var(--ok-soft, var(--wash)); }
+.q-shell .q-ops-fresh[data-tone="stale"] { color: var(--attention); background: var(--attention-soft); }
+.q-shell .q-ops-fresh[data-tone="offline"] { color: var(--fail); background: var(--fail-soft, var(--wash)); }
+.q-shell .q-ops-fresh[data-tone="connecting"] { color: var(--text-dim); background: var(--wash); }
+.q-shell .q-ops-release { font: 400 10.5px/1 var(--mono); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.q-shell .q-mc-meta { margin-left: auto; padding: 0 6px; font: 400 10.5px/1 var(--mono); color: var(--text-faint); white-space: nowrap; }

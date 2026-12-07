@@ -95,6 +95,17 @@ impl Reading {
         }
     }
 
+    /// The last `GET /api/capacity` answer held, parsed, if read within `CAPACITY_STALE_S`. Never
+    /// probes: a reader that needs a fresh one asks [`Reading::answer`].
+    pub(super) fn held_view(&self) -> Option<Value> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, body) = held.reading.as_ref()?;
+        if at.elapsed() >= STALE {
+            return None;
+        }
+        serde_json::from_slice(body).ok()
+    }
+
     /// The capacity report held, if one was read within `CAPACITY_STALE_S`.
     pub(super) fn held_report(&self) -> Option<Arc<Value>> {
         self.0

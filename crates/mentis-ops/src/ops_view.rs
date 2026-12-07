@@ -692,9 +692,16 @@ pub fn build_needs_you_hygiene(
         };
         let conv = &conv_map[text(cid)];
         let fconv = &fconv_map[text(cid)];
+        // A row names its own conversation; that name stands where the capped list has none.
         let name = nonempty(
             &conv["name"],
-            nonempty(&fconv["name"], nonempty(cid, "(unknown conversation)")),
+            nonempty(
+                &fconv["name"],
+                nonempty(
+                    &item["conversation_name"],
+                    nonempty(cid, "(unknown conversation)"),
+                ),
+            ),
         );
         let conv_state = &fconv["state"];
         let pres = &q0["presentation_status"]["state"];
@@ -720,6 +727,7 @@ pub fn build_needs_you_hygiene(
                         && w["origin"]["conversation"] == *cid
                         && array(&w["detail"]["decisions"])
                             .iter()
+                            .chain(array(&w["open_decisions"]))
                             .any(|d| d["expectation"] == *key)
                 })
             });

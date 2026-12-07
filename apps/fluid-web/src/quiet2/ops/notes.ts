@@ -1,0 +1,97 @@
+/** Honest disclosure for Operations surfaces: what a board leaves out and why, how much of the
+ * window's history the snapshot carries, and how fresh the snapshot is. Presentation only:
+ * membership itself stays in filter.ts / columns.ts, which these functions mirror reason by
+ * reason so every hidden item is counted exactly once, under the first reason that hides it. */
+import type { OpsConversation, OpsFilters, OpsProjection, OpsSnapshot, OpsWorkItem } from './contract'
+import { itemMatchesBoard } from './columns'
+import { itemWorkflows, matchesGlobalFilters, searchHaystack, workflowKnown } from './filter'
+
+export type HiddenReason = 'load_harness' | 'search' | 'owner' | 'wait' | 'test_marked' | 'conversation' | 'participant' | 'workflow_unknown' | 'workflow' | 'columns'
+export const HIDDEN_WORDS: Record<HiddenReason, string> = {
+  load_harness: 'load-harness', search: 'by search', owner: 'by owner filter', wait: 'by signal filter',
+  test_marked: 'test-marked', conversation: 'outside its conversations', participant: 'outside its participants',
+  workflow_unknown: 'workflow unreported', workflow: 'other workflows', columns: 'outside its columns',
+}
+
+/** The first reason an item is not on this board, or null when it is shown. */
+export function hiddenReason(item: OpsWorkItem, filters: OpsFilters, board: OpsProjection | undefined, conversations: OpsConversation[] = []): HiddenReason | null {
+  if (item.is_load_harness && (filters.hideLoadHarness || board?.hideLoadHarness)) return 'load_harness'
+  const q = filters.search.trim().toLowerCase()
+  if (q && !searchHaystack(item, conversations).includes(q)) return 'search'
+  if (filters.participant && !(item.agents ?? []).includes(filters.participant)) return 'owner'
+  if (filters.waitFilter && item.wait_category !== filters.waitFilter) return 'wait'
+  if (!board) return null
+  if (board.hideTestMarked && item.is_test_marked) return 'test_marked'
+  if (board.conversations.length && !board.conversations.includes(item.origin?.conversation ?? '')) return 'conversation'
+  if (board.participants.length && !(item.agents ?? []).some((a) => board.participants.includes(a))) return 'participant'
+  if (board.workflow && !workflowKnown(item)) return 'workflow_unknown'
+  if (board.workflow) {
+    const workflows = itemWorkflows(item)
+    if (board.workflow === '__none__' ? workflows.length > 0 : !workflows.includes(board.workflow)) return 'workflow'
+  }
+  return itemMatchesBoard(board, item) ? null : 'columns'
+}
+
+export interface BoardDisclosure { shown: number; total: number; hidden: Partial<Record<HiddenReason, number>> }
+export function boardDisclosure(items: OpsWorkItem[], filters: OpsFilters, board?: OpsProjection, conversations: OpsConversation[] = []): BoardDisclosure {
+  const hidden: Partial<Record<HiddenReason, number>> = {}
+  let shown = 0
+  for (const item of items) {
+    const why = hiddenReason(item, filters, board, conversations)
+    if (why) hidden[why] = (hidden[why] ?? 0) + 1
+    else shown++
+  }
+  return { shown, total: items.length, hidden }
+}
+/** Consistency check used by tests: the disclosure agrees with real membership. */
+export function shownByMembership(items: OpsWorkItem[], filters: OpsFilters, board: OpsProjection, conversations: OpsConversation[] = []): number {
+  return items.filter((i) => matchesGlobalFilters(i, filters, conversations) && itemMatchesBoard(board, i)).length
+}
+
+export function hiddenWords(d: BoardDisclosure): string {
+  return (Object.keys(HIDDEN_WORDS) as HiddenReason[]).filter((why) => (d.hidden[why] ?? 0) > 0).map((why) => `${d.hidden[why]} ${HIDDEN_WORDS[why]}`).join(' · ')
+}
+
+/** Why a board is empty, in the owner's terms. */
+export function emptyBoardWords(d: BoardDisclosure, snapshot: OpsSnapshot | null): string {
+  if (!snapshot) return 'No snapshot has been read yet.'
+  if (!d.total) return `No Work in the ${snapshot.meta.window} window. Widen the window to see older Work.`
+  const words = hiddenWords(d)
+  return `None of the ${d.total} Work item(s) in this snapshot match this projection: ${words}.`
+}
+
+interface Pagination { open_total?: number; open_returned?: number; open_omitted?: number; history_total?: number; history_returned?: number; offset?: number }
+export function pagination(snapshot: OpsSnapshot | null): Pagination | null {
+  const p = snapshot?.meta.pagination
+  return p && typeof p === 'object' ? p as Pagination : null
+}
+/** "N of M" for the paged history; null when the snapshot holds all of it. */
+export function historyWords(snapshot: OpsSnapshot | null): string | null {
+  const p = pagination(snapshot)
+  if (!p || typeof p.history_total !== 'number' || typeof p.history_returned !== 'number') return null
+  if (p.history_returned >= p.history_total) return null
+  return `Completed/returned: newest ${p.history_returned} of ${p.history_total} in this window`
+}
+/** Open Work the snapshot could not carry (beyond its bound). Never silent. */
+export function openOmittedWords(snapshot: OpsSnapshot | null): string | null {
+  const p = pagination(snapshot)
+  return p && typeof p.open_omitted === 'number' && p.open_omitted > 0 ? `${p.open_omitted} open Work item(s) beyond the snapshot bound are not shown (${p.open_returned} of ${p.open_total}).` : null
+}
+
+/** Port of app.js updateFreshnessUI: Live · Ns, Stale after 90 s, Paused · old, Offline. */
+export function opsFreshness(snapshot: OpsSnapshot | null, now: number, paused: boolean, error: string | null): { label: string; tone: 'live' | 'stale' | 'offline' | 'connecting' } {
+  const at = snapshot ? Date.parse(snapshot.meta.fetched_at) : NaN
+  const age = Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 1000)) : null
+  const old = (s: number) => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
+  if (!snapshot) return error ? { label: 'Offline', tone: 'offline' } : { label: 'Connecting', tone: 'connecting' }
+  if (snapshot.meta.instance_reachable === false) return { label: 'Offline', tone: 'offline' }
+  if (error) return { label: age === null ? 'Read failed' : `Read failed · showing ${old(age)} old`, tone: 'stale' }
+  if (paused) return { label: age === null ? 'Paused' : `Paused · ${old(age)} old`, tone: 'stale' }
+  if (age !== null && age > 90) return { label: `Stale · ${old(age)} old`, tone: 'stale' }
+  return { label: age === null ? 'Snapshot' : `Live · ${age}s`, tone: 'live' }
+}
+
+/** A failed read never presents the kept snapshot as current (N3/N4). */
+export function readFailureWords(error: string, hasSnapshot: boolean, ageS: number | null): string {
+  return hasSnapshot ? `${error} Showing the last snapshot, read ${ageS === null ? 'earlier' : `${ageS}s ago`}; it may be stale.` : `${error} No snapshot has been read yet.`
+}

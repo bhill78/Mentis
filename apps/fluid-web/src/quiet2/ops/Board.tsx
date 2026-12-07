@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { OpsProjection, OpsSurfaceHostProps, OpsWorkItem } from './contract'
 import { columnsForBoard, itemMatchesBoard, schemeLabel, type LeftOut } from './columns'
 import { matchesGlobalFilters } from './filter'
+import { boardDisclosure, emptyBoardWords, hiddenWords, historyWords, openOmittedWords } from './notes'
 import Columns from './Columns.tsx'
 import CompactList from './CompactList'
 import Swimlanes from './Swimlanes'
@@ -60,6 +61,10 @@ export default function Board(props: BoardProps) {
   const cols = columnsForBoard(board)
   const scope = snapshot?.mentis.scope as { left_out_by?: LeftOut } | undefined
   const actions = { onInspect: props.onInspect, onOpenConversation: props.onOpenConversation, selectedWorkId: props.selectedWorkId }
+  // Nothing leaves this board silently: hidden items are counted by reason, paged history is
+  // stated as N of M, and an empty board says why.
+  const disclosure = boardDisclosure(snapshot?.mentis.items ?? [], props.filters, board, snapshot?.mentis.conversations)
+  const hidden = hiddenWords(disclosure), history = historyWords(snapshot), omitted = openOmittedWords(snapshot)
   return <div className="q-ops-board" data-board-id={board.id} ref={root} onScrollCapture={remember}>
     <div className="q-pane-head">
       <div className="q-pane-head-left"><span className="q-pane-kind" title="Saved Work Projection — no Project entity, no duplicated Work">Projection</span><span className="q-pane-title">{board.name}</span><span className="q-count">{items.length}</span>
@@ -67,6 +72,12 @@ export default function Board(props: BoardProps) {
       </div>
       <div className="q-pane-head-actions"><button type="button" className="q-btn q-btn-sm" data-toggle-view={slot} onClick={() => { remember(); if (onListView) onListView(!useList); else setLocalList(!useList) }}>{useList ? 'Kanban' : 'Compact List'}</button><button type="button" className="q-btn q-btn-sm" disabled={!onEdit} data-edit-board={board.id} onClick={() => onEdit?.(board.id)}>Edit</button>{totalPanes === 1 && <button type="button" className="q-btn q-btn-sm" disabled={!onClone} data-clone-board={board.id} onClick={() => onClone?.(board.id)}>Clone</button>}{totalPanes > 1 && slot === 's1' && <button type="button" className="q-btn q-btn-sm" title="Recede Operations to edge tab so Conversation expands to full width (preserves board state)" onClick={props.onRecede}>{props.side === 'right' ? '⇤ Recede' : 'Recede ⇥'}</button>}{totalPanes > 1 && <button type="button" className="q-icon-btn" title="Close pane" onClick={props.onClose}>✕</button>}</div>
     </div>
-    {!snapshot ? <div className="q-empty">Native Operations data is not connected.</div> : useList ? <CompactList columns={cols} items={items} board={board} {...actions} /> : board.swimlane !== 'none' ? <Swimlanes columns={cols} items={items} board={board} {...actions} /> : <div className="q-kanban-wrap"><Columns columns={cols} items={items} board={board} leftOut={scope?.left_out_by} {...actions} /></div>}
+    {snapshot && (hidden || history || omitted || !items.length) && <div className="q-board-notes" role="note" data-board-notes={board.id}>
+      {!items.length && <span className="q-board-empty">{emptyBoardWords(disclosure, snapshot)}</span>}
+      {items.length > 0 && hidden && <span>Not shown here: {hidden}</span>}
+      {history && <span data-history-page>{history}</span>}
+      {omitted && <span className="q-ops-fail">{omitted}</span>}
+    </div>}
+    {!snapshot ? <div className="q-empty">Native Operations data is not connected.</div> : useList ? <CompactList columns={cols} items={items} board={board} {...actions} /> : board.swimlane !== 'none' ? <Swimlanes columns={cols} items={items} board={board} {...actions} /> : <div className="q-kanban-wrap"><Columns columns={cols} items={items} board={board} leftOut={scope?.left_out_by} history={history} {...actions} /></div>}
   </div>
 }

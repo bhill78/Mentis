@@ -177,18 +177,18 @@ fn record_enrichment_never_enters_the_filesystem_capable_drawer() {
 fn native_work_paginates_and_detail_budget_does_not_drop_work() {
     let root = fixture("work", 20);
     let ctx = context(&root);
+    // Every fixture item is open: a small history page never drops one (D1).
     let (status, first) = get(&ctx, "window=all&limit=7&enrich=0");
     assert_eq!(status, 200, "{first}");
-    assert_eq!(first["meta"]["pagination"]["total"], 20);
-    assert_eq!(first["mentis"]["items"].as_array().unwrap().len(), 7);
-    assert_eq!(first["meta"]["pagination"]["next_offset"], 7);
-    let (_, second) = get(&ctx, "window=all&limit=7&offset=7&enrich=0");
-    let a = first["mentis"]["items"].as_array().unwrap();
-    let b = second["mentis"]["items"].as_array().unwrap();
-    assert!(
-        a.iter()
-            .all(|a| b.iter().all(|b| a["expectation"] != b["expectation"]))
-    );
+    let page = &first["meta"]["pagination"];
+    assert_eq!(page["total"], 20);
+    assert_eq!(page["open_total"], 20);
+    assert_eq!(page["open_returned"], 20);
+    assert_eq!(page["open_omitted"], 0);
+    assert_eq!(page["history_total"], 0);
+    assert_eq!(first["mentis"]["items"].as_array().unwrap().len(), 20);
+    assert!(page["next_offset"].is_null());
+    assert_eq!(page["has_more"], false);
     let (_, all) = get(&ctx, "window=all&limit=200");
     assert_eq!(all["mentis"]["items"].as_array().unwrap().len(), 20);
     assert_eq!(all["meta"]["pagination"]["enriched"], 12);
@@ -208,7 +208,294 @@ fn native_work_paginates_and_detail_budget_does_not_drop_work() {
             item["matched_jobs"].is_null(),
             "unknown is not observed empty"
         );
+        // D2: outside the enrichment budget too, the workflow read is made: an array (possibly
+        // empty, "no named workflow"), never null ("not read").
+        assert!(item["workflows"].is_array(), "{item}");
     }
+}
+
+fn write_acts(root: &Path, acts: Vec<ActRecord>) {
+    let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+    for act in acts {
+        writer.append_act(act).unwrap();
+    }
+    drop(writer);
+    task.join();
+}
+fn owner_and_conversation(ctx: &Context) -> (String, String) {
+    let mut scope = ctx.record.read_scope(ReadClass::Foreground).unwrap();
+    let owner = mentis_ops::window::classify::owner_of(scope.as_mut())
+        .unwrap()
+        .unwrap();
+    let (_, all) = get(ctx, "window=all&enrich=0");
+    let conversation = all["mentis"]["conversations"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (owner, conversation)
+}
+fn request(
+    id: &str,
+    at: f64,
+    owner: &str,
+    conversation: &str,
+    about: Option<&str>,
+    question: &str,
+) -> ActRecord {
+    ActRecord {
+        id: id.into(),
+        at,
+        actor: owner.into(),
+        act: "expectation-recorded".into(),
+        conversation: Some(conversation.into()),
+        about: about.map(|a| Py::List(vec![Py::str(a)])),
+        detail: Some(
+            pyjson::loads(
+                &json!({"expects":"request","question":question,"request":question}).to_string(),
+            )
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    }
+}
+fn now_s() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+fn ids(snapshot: &Value) -> Vec<String> {
+    snapshot["mentis"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["expectation"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn every_open_item_is_on_the_first_page_and_only_history_is_paged() {
+    let root = fixture("history-pages", 6);
+    let ctx = context(&root);
+    let (owner, conversation) = owner_and_conversation(&ctx);
+    let now = now_s();
+    let mut acts = Vec::new();
+    for i in 0..10 {
+        let id = format!("opr-done{i:09}");
+        acts.push(request(
+            &id,
+            now + 1.0 + i as f64 / 100.0,
+            &owner,
+            &conversation,
+            Some(&owner),
+            &format!("Finished {i}"),
+        ));
+        acts.push(ActRecord {
+            id: format!("opr-met{i:010}"),
+            at: now + 2.0 + i as f64 / 100.0,
+            actor: owner.clone(),
+            act: "expectation-met".into(),
+            conversation: Some(conversation.clone()),
+            caused_by: Some(id),
+            ..ActRecord::default()
+        });
+    }
+    write_acts(&root, acts);
+    let ctx = context(&root);
+    let (status, first) = get(&ctx, "window=all&limit=4&enrich=0");
+    assert_eq!(status, 200, "{first}");
+    let page = &first["meta"]["pagination"];
+    assert_eq!(page["open_total"], 6, "{page}");
+    assert_eq!(page["open_returned"], 6);
+    assert_eq!(page["history_total"], 10, "{page}");
+    assert_eq!(page["history_returned"], 4);
+    assert_eq!(page["has_more"], true);
+    assert_eq!(page["next_offset"], 4);
+    assert_eq!(page["total"], 16);
+    let first_ids = ids(&first);
+    assert_eq!(first_ids.len(), 10);
+    let unique: std::collections::BTreeSet<_> = first_ids.iter().collect();
+    assert_eq!(unique.len(), first_ids.len(), "no item twice");
+    // Native order: open groups first (needs you before anything else), history after.
+    let groups: Vec<&str> = first["mentis"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["group"].as_str().unwrap())
+        .collect();
+    let first_history = groups
+        .iter()
+        .position(|g| ["completed", "returned"].contains(g))
+        .unwrap();
+    assert!(
+        groups[..first_history]
+            .iter()
+            .all(|g| ["needs_you", "in_flight", "unknown"].contains(g)),
+        "{groups:?}"
+    );
+    assert!(
+        groups[first_history..]
+            .iter()
+            .all(|g| ["completed", "returned"].contains(g)),
+        "{groups:?}"
+    );
+    // Later pages carry history only, never an open item again, and never repeat history.
+    let (_, second) = get(&ctx, "window=all&limit=4&offset=4&enrich=0");
+    let page2 = &second["meta"]["pagination"];
+    assert_eq!(page2["open_returned"], 0);
+    assert_eq!(page2["history_returned"], 4);
+    assert_eq!(page2["next_offset"], 8);
+    let (_, third) = get(&ctx, "window=all&limit=4&offset=8&enrich=0");
+    assert_eq!(third["meta"]["pagination"]["history_returned"], 2);
+    assert_eq!(third["meta"]["pagination"]["has_more"], false);
+    assert!(third["meta"]["pagination"]["next_offset"].is_null());
+    let mut history: Vec<String> = first_ids
+        .iter()
+        .filter(|i| i.starts_with("opr-done"))
+        .cloned()
+        .collect();
+    history.extend(ids(&second));
+    history.extend(ids(&third));
+    let unique: std::collections::BTreeSet<_> = history.iter().collect();
+    assert_eq!(
+        unique.len(),
+        10,
+        "every completed item exactly once over the pages: {history:?}"
+    );
+}
+
+#[test]
+fn the_window_never_drops_work_that_needs_the_owner_through_the_ops_route() {
+    let root = fixture("window-needs-you", 0);
+    let ctx = context(&root);
+    let (owner, conversation) = owner_and_conversation(&ctx);
+    let old = now_s() - 10.0 * 86400.0;
+    write_acts(
+        &root,
+        vec![
+            request(
+                "opr-oldowed000001",
+                old,
+                &owner,
+                &conversation,
+                Some(&owner),
+                "An old ask that is owed to the owner",
+            ),
+            request(
+                "opr-oldidle000001",
+                old + 1.0,
+                &owner,
+                &conversation,
+                Some("ent-somebodyelse"),
+                "An old ask owed to somebody else",
+            ),
+        ],
+    );
+    let ctx = context(&root);
+    for window in ["24h", "48h", "7d"] {
+        let (status, snap) = get(&ctx, &format!("window={window}&enrich=0"));
+        assert_eq!(status, 200, "{snap}");
+        let ids = ids(&snap);
+        assert!(
+            ids.contains(&"opr-oldowed000001".to_owned()),
+            "{window}: needs-you work dropped: {ids:?}"
+        );
+        assert!(
+            !ids.contains(&"opr-oldidle000001".to_owned()),
+            "{window}: idle work kept: {ids:?}"
+        );
+        assert!(
+            snap["mentis"]["scope"]["left_out"].as_u64().unwrap() >= 1,
+            "{window}: left-out work is counted"
+        );
+    }
+    let (_, all) = get(&ctx, "window=all&enrich=0");
+    assert!(ids(&all).contains(&"opr-oldidle000001".to_owned()));
+}
+
+#[test]
+fn page_work_bounds_open_items_explicitly_and_never_silently() {
+    use mentis_server::handlers::ops_board::{OPEN_MOST, page_work};
+    let mut all: Vec<Value> = (0..OPEN_MOST + 3)
+        .map(|i| json!({"expectation":format!("open-{i}"),"group":if i % 2 == 0 {"needs_you"} else {"in_flight"}}))
+        .collect();
+    all.extend((0..5).map(|i| json!({"expectation":format!("done-{i}"),"group":"completed"})));
+    all.push(json!({"expectation":"unknown-0","group":"unknown"}));
+    let (items, page) = page_work(&all, 0, 2);
+    assert_eq!(page["open_total"], OPEN_MOST + 4);
+    assert_eq!(page["open_returned"], OPEN_MOST);
+    assert_eq!(page["open_omitted"], 4, "the remainder is declared");
+    assert_eq!(page["history_total"], 5);
+    assert_eq!(items.len(), OPEN_MOST + 2);
+    let (later, page) = page_work(&all, 4, 2);
+    assert_eq!(page["open_returned"], 0);
+    assert_eq!(page["open_omitted"], 0);
+    assert_eq!(page["history_returned"], 1);
+    assert_eq!(page["has_more"], false);
+    assert_eq!(
+        later,
+        vec![json!({"expectation":"done-4","group":"completed"})]
+    );
+}
+
+#[test]
+fn an_open_decision_words_its_work_and_links_needs_you_to_it() {
+    let root = fixture("decision-under-work", 0);
+    let ctx = context(&root);
+    let (owner, conversation) = owner_and_conversation(&ctx);
+    let now = now_s();
+    write_acts(
+        &root,
+        vec![
+            request("opr-workwithask01", now, &owner, &conversation, Some("ent-somebodyelse"), "Work that asks the owner"),
+            ActRecord {
+                id: "opr-askowner00001".into(),
+                at: now + 1.0,
+                actor: owner.clone(),
+                act: "expectation-recorded".into(),
+                conversation: Some(conversation.clone()),
+                caused_by: Some("opr-workwithask01".into()),
+                turn: Some("ent-fixtureturn01".into()),
+                about: Some(Py::List(vec![Py::str(&owner)])),
+                detail: Some(pyjson::loads(&json!({"expects":"decision","question":"Ship the fixture now?","because":"fixture","options":["Yes","No"]}).to_string()).unwrap()),
+                ..ActRecord::default()
+            },
+        ],
+    );
+    let ctx = context(&root);
+    let (status, snap) = get(&ctx, "window=48h&enrich=0");
+    assert_eq!(status, 200, "{snap}");
+    let item = snap["mentis"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["expectation"] == "opr-workwithask01")
+        .unwrap_or_else(|| panic!("{snap}"));
+    assert_eq!(
+        item["open_decisions"][0]["expectation"], "opr-askowner00001",
+        "{item}"
+    );
+    assert_eq!(
+        item["open_decisions"][0]["question"],
+        "Ship the fixture now?"
+    );
+    assert!(
+        item["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["text"] == "Ship the fixture now?"),
+        "{item}"
+    );
+    let hygiene = &snap["mentis"]["needs_you_hygiene"];
+    let row = hygiene["buckets"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|b| b.as_array().unwrap())
+        .find(|r| r["key"] == "opr-askowner00001")
+        .unwrap_or_else(|| panic!("{hygiene}"));
+    assert_eq!(row["work_expectation"], "opr-workwithask01", "{row}");
 }
 
 #[test]

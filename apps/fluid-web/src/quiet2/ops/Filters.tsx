@@ -27,6 +27,8 @@ export default function Filters({ snapshot, filters, onFilters, countdown, pause
   const items = snapshot?.mentis.items ?? []
   const base = items.filter((i) => !(filters.hideLoadHarness && i.is_load_harness))
   const owners = [...new Set(items.flatMap((i) => i.agents ?? []))].sort((a, b) => a.localeCompare(b))
+  // The original's "Hide (N)": every load-harness item in the snapshot, hidden or not.
+  const harness = items.filter((i) => i.is_load_harness).length
   const ny = snapshot?.mentis.needs_you_hygiene
   const machines = snapshot?.mentis.machines_inventory?.machines
   const linked = machines?.filter((m) => ['linked', 'connected'].includes(String(object(m.connectivity).status))).length
@@ -51,6 +53,7 @@ export default function Filters({ snapshot, filters, onFilters, countdown, pause
         {filters.participant && !owners.includes(filters.participant) && <option value={filters.participant}>@{filters.participant.replace(/^@/, '')} (outside window)</option>}
         {owners.map((o) => <option value={o} key={o}>@{o.replace(/^@/, '')}</option>)}
       </select>
+      <label className="q-chk q-ops-harness" title="Load-harness Work (R11 load tests) on every board, the signal counts and the Monitor">Load-harness <input type="checkbox" aria-label={`Hide load-harness Work (${harness})`} checked={filters.hideLoadHarness} onChange={(e) => onFilters({ ...filters, hideLoadHarness: e.target.checked })} /> Hide ({snapshot ? harness : '—'})</label>
       <span className="q-countdown">{paused ? 'Paused' : countdown ?? 'Refresh not scheduled'}</span>
     </div>
   </>

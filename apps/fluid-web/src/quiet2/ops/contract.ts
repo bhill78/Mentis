@@ -60,7 +60,7 @@ export interface OpsWorkItem {
   matched_jobs?: Record<string, unknown>[] | null; blockers?: unknown; detail?: Record<string, unknown> | null
   links?: Record<string, string>; is_load_harness?: boolean; test_markers?: string[]; is_test_marked?: boolean
 }
-export interface OpsConversation { id: string; name: string; work_count?: number; post_count?: number; last_activity_ts?: number | null }
+export interface OpsConversation { id: string; name: string; work_count?: number; active_work_count?: number; blocked_work_count?: number; post_count?: number; last_activity_ts?: number | null; is_load_harness?: boolean; is_test_marked?: boolean }
 export interface OpsSnapshot {
   meta: {
     fetched_at: string; instance_id: string; instance_name: string; brain_id: string; brain_name: string
@@ -113,6 +113,10 @@ export interface OpsPlaceProps {
   monitor?: ReactNode; inspector?: ReactNode; settings?: ReactNode
   instanceControls?: ReactNode; instanceSettings?: ReactNode
   notice?: ReactNode
+  /** Top-bar freshness (Live · Ns / Stale / Paused / Offline), from notes.ts opsFreshness. */
+  freshness?: { label: string; tone: string }
+  /** Work count per projection id, for the right rail's markers. */
+  boardCounts?: Record<string, number>
   onRefresh?: () => void; paused?: boolean; onPause?: () => void
   /** Guard a layout change that removes a conversation and its composer. */
   onLeaveConversation?: (commit: () => void, stay?: () => void) => void

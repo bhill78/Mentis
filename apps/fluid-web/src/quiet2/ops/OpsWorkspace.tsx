@@ -13,6 +13,9 @@ import { cloneProjection, defaultProjections, readConfiguration, saveConfigurati
 import { filterWorkItems, type Detail } from './filter'
 import { enrichOpsItems, useOpsSource } from './source'
 import { useOpsConnections } from './OpsConnections'
+import { itemMatchesBoard } from './columns'
+import { opsFreshness, readFailureWords } from './notes'
+import './notices.css'
 
 type WorkspaceProps = Pick<OpsPlaceProps, 'brainKey' | 'brand' | 'mode' | 'onMode' | 'onExit' | 'onOpenConversation' | 'onLeaveConversation'> & { onOpenInbox: () => void; onSelectConversation?: (id: string) => void; conversation: (slot: OpsSlot, conversation?: string) => import('react').ReactNode }
 export default function OpsWorkspace(props: WorkspaceProps) {
@@ -27,6 +30,10 @@ export default function OpsWorkspace(props: WorkspaceProps) {
   const source = useOpsSource(filters.window)
   const snapshot = useMemo(() => source.snapshot ? { ...source.snapshot, mentis: { ...source.snapshot.mentis, items: enrichOpsItems(source.snapshot.mentis.items, details) } } : null, [source.snapshot, details])
   const items = filterWorkItems(snapshot?.mentis.items ?? [], filters, undefined, snapshot?.mentis.conversations)
+  const boardCounts = snapshot ? Object.fromEntries(configuration.boards.map((b) => [b.id, items.filter((i) => itemMatchesBoard(b, i)).length])) : undefined
+  const freshness = opsFreshness(snapshot, source.now, source.paused, source.error)
+  const age = source.readAt === null ? null : Math.max(0, Math.round((source.now - source.readAt) / 1000))
+  const warnings = snapshot?.meta.warnings ?? []
   const layout = configuration.layout
   const persist = (next: OpsConfiguration) => {
     const error = saveConfiguration(props.brainKey, next)
@@ -73,7 +80,14 @@ export default function OpsWorkspace(props: WorkspaceProps) {
   return <>
     <OpsPlace {...props} layout={layout} onLayout={setLayout} snapshot={snapshot} filters={filters} onFilters={setFilters}
       onOpenConversation={openConversation} conversation={(slot) => props.conversation(slot, props.onSelectConversation ? undefined : conversation)}
-      notice={(error || source.error || source.guardReason) && <p className="q-ops-warning" role="alert">{error || source.error || `Auto-refresh paused: ${source.guardReason}`}</p>}
+      freshness={freshness} boardCounts={boardCounts}
+      notice={<>
+        {error && <p className="q-ops-warning" role="alert">{error}</p>}
+        {/* A failed read keeps the last snapshot and says how old it is, never shown as current. */}
+        {source.error && <p className="q-ops-warning" role="alert" data-ops-read-failed>{readFailureWords(source.error, !!snapshot, age)}</p>}
+        {source.guardReason && <p className="q-ops-warning q-ops-paused" role="status" data-ops-auto-paused>Auto-refresh paused: {source.guardReason} <button type="button" className="q-btn q-btn-sm" onClick={source.onPause}>Resume</button></p>}
+        {warnings.length > 0 && <p className="q-ops-notes" role="note" data-ops-warnings>Read API notes: {warnings.join(' | ')}</p>}
+      </>}
       projections={configuration.boards} onNewProjection={() => setEditor({})}
       instanceControls={connections.controls} instanceSettings={connections.settings}
       surfaceOwnsHeader={(s) => s.startsWith('board:') || s === 'surface:machines' || s === 'surface:needs_you'}
