@@ -272,8 +272,14 @@ def rm_tree(top: pathlib.Path) -> None:
     """Delete a folder, clearing read-only attributes; links and junctions are removed, never
     followed."""
     def onexc(func, path, _exc):
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
+        # Retried once with the owner's rights back, never by calling `func` again: on POSIX
+        # rmtree reports a folder it could not open with `os.open`, which takes flags (2026-12-07).
+        if func is os.open:                        # a POSIX folder it could not open
+            os.chmod(path, stat.S_IRWXU)
+            shutil.rmtree(path)
+        else:
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
     for link in links_inside(top):
         unlink(link)
         if os.path.lexists(link):

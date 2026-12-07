@@ -8,6 +8,8 @@ import pathlib
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 import prune_generated as pg  # noqa: E402
 
@@ -364,3 +366,20 @@ def test_a_unit_with_only_future_timestamps_counts_as_recent(tmp_path):
     os.utime(u, (old, old))
     (row,) = pg.plan([root], 3.0, [])
     assert row["action"] == "keep" and "changed" in row["why"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX folder permissions")
+def test_a_folder_without_read_rights_is_removed_not_a_crash(tmp_path):
+    """On POSIX, rmtree reports a folder it cannot open through `os.open`; retrying that call
+    crashed the whole prune with a TypeError (devbox, 2026-12-07). It is removed instead."""
+    unit = tmp_path / "unit"
+    locked = unit / "a" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "f.txt").write_text("x")
+    os.chmod(locked, 0)
+    try:
+        assert pg.rm_tree(unit) == []
+        assert not unit.exists()
+    finally:
+        if locked.exists():
+            os.chmod(locked, 0o700)
