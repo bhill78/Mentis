@@ -1,0 +1,246 @@
+/* OPS SURFACE (Part A). Dense by design — an operations board is not a
+   Conversation and is not made sparse to resemble one — but it speaks
+   Quiet's language: the theme's variables for surface, text, line, accent
+   and type, so light and dark both hold. Columns scroll independently; the
+   board never stretches the page. */
+
+.ops-surface {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* ------------------------------ switcher ------------------------------ */
+
+.ops-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-tab {
+  font: var(--type-control, inherit);
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill, 999px);
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.ops-tab:hover { color: var(--text); background: var(--wash); }
+
+.ops-tab.active {
+  color: var(--accent-ink, var(--text));
+  background: var(--accent-wash, var(--wash-strong));
+  border-color: var(--line);
+}
+
+.ops-tab.add { color: var(--text-faint); }
+
+.ops-add { display: inline-flex; gap: 4px; padding-left: 4px; border-left: 1px solid var(--line); }
+
+.ops-tools {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ops-lane-pick {
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ops-lane-pick select,
+.ops-rename {
+  font: var(--type-control, inherit);
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl, 6px);
+  padding: 1px 6px;
+}
+
+.ops-rename { width: 11em; }
+
+/* ------------------------------- board -------------------------------- */
+
+.ops-board {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.ops-board-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ops-board-name {
+  font: var(--type-heading, inherit);
+  margin: 0;
+}
+
+.ops-board-scheme { font: var(--type-meta, inherit); color: var(--text-faint); }
+.ops-board-counts { font: var(--type-meta, inherit); color: var(--text-dim); }
+
+.ops-board-freshness {
+  margin-left: auto;
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+}
+
+.ops-board-freshness.stale { color: var(--fail); }
+
+.ops-board-note {
+  margin: 0;
+  font: var(--type-meta, inherit);
+  color: var(--text-dim);
+}
+
+.ops-board-note.fail { color: var(--fail); }
+
+/* ------------------------------- lanes -------------------------------- */
+
+.ops-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ops-lane { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+
+.ops-lane-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  position: sticky;
+  left: 0;
+}
+
+.ops-lane-name { font: var(--type-section, inherit); color: var(--text-dim); }
+.ops-lane-count { font: var(--type-meta, inherit); color: var(--text-faint); }
+
+/* ------------------------------ columns ------------------------------- */
+
+.ops-cols {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  overflow-x: auto;
+  min-height: 0;
+  flex: 1;
+  padding-bottom: 4px;
+}
+
+.ops-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 210px;
+  max-width: 300px;
+  min-height: 0;
+  background: var(--surface-sunken, var(--wash));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg, 10px);
+}
+
+.ops-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-col-label { font: var(--type-section, inherit); color: var(--text-dim); }
+.ops-col-count { font: var(--type-meta, inherit); color: var(--text-faint); }
+
+.ops-col.tone-attention .ops-col-label { color: var(--attention); }
+.ops-col.tone-live .ops-col-label { color: var(--live, var(--accent)); }
+.ops-col.tone-fail .ops-col-label { color: var(--fail); }
+.ops-col.tone-dim .ops-col-label { color: var(--text-faint); }
+
+.ops-col-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  overflow-y: auto;
+  min-height: 40px;
+}
+
+/* ------------------------------- cards -------------------------------- */
+
+.ops-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  font: var(--type-body-sm, inherit);
+  color: var(--text);
+  background: var(--surface-raised, var(--surface));
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 8px);
+  padding: 5px 7px;
+  cursor: pointer;
+}
+
+.ops-card:hover { border-color: var(--line-strong); }
+
+.ops-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.ops-card-title {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.ops-card-stage { font: var(--type-meta, inherit); color: var(--text-dim); }
+.ops-card-stage strong { color: var(--text); font-weight: 600; }
+.ops-card-detail { color: var(--text-faint); }
+
+.ops-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+}
+
+.ops-live { color: var(--live, var(--ok)); }
+
+.ops-owes {
+  color: var(--attention);
+  background: var(--attention-soft, transparent);
+  border-radius: var(--radius-pill, 999px);
+  padding: 0 6px;
+}
+
+.ops-agents { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
+
+.ops-ago { margin-left: auto; }
+
+.ops-card-unknown { font: var(--type-meta, inherit); color: var(--text-faint); font-style: italic; }
