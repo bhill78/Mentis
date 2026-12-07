@@ -1,7 +1,8 @@
 /* ------------------------------------------------------------------------ *
- * THE OPERATIONS HOST (integration). One centre column holding the two
- * completed read-only Ops surfaces — the Work board (Part A) and the Needs
- * You triage (Part C) — with Part B's card inspector beside the board. The
+ * THE OPERATIONS HOST (integration). One centre column holding the completed
+ * read-only Ops surfaces — the Work board (Part A), the Needs You triage
+ * (Part C) and the Machines fleet view (Part D, owner-authenticated reads
+ * only) — with Part B's card inspector beside the board. The
  * page (Quiet2) owns WHERE this sits (the centre, an entry of the browser's
  * history, address.ts `ops`); this owns only what is inside.
  *
@@ -18,6 +19,7 @@ import { useMe } from '../identity'
 import type { OpsView } from '../quiet2/address'
 import type { NeedsItem } from '../needsItems'
 import Inspector, { useInspector } from './Inspector'
+import { Machines } from './Machines'
 import NeedsYou from './NeedsYou'
 import OpsSurface from './OpsSurface'
 import './host.css'
@@ -51,6 +53,7 @@ export default function OpsHost({ view, onView, onLeave, onOpenConversation }: {
         <nav className="ops-host-tabs" aria-label="Operations surfaces">
           {tab('board', 'Work board')}
           {tab('needs', 'Needs You')}
+          {tab('machines', 'Machines')}
         </nav>
       </header>
       <div className="ops-host-body" hidden={view !== 'board'}>
@@ -60,6 +63,9 @@ export default function OpsHost({ view, onView, onLeave, onOpenConversation }: {
       </div>
       <div className="ops-host-body" hidden={view !== 'needs'}>
         <NeedsYou onOpen={openItem} />
+      </div>
+      <div className="ops-host-body" hidden={view !== 'machines'}>
+        <Machines />
       </div>
     </section>
   )

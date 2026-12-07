@@ -14,7 +14,8 @@ import type { Id } from '../api'
 import type { WorkItem } from '../work/contract'
 import { stageParts } from '../work/stage'
 import { agoWords, columnsOf, SCHEMES, type FilledColumn } from './columns'
-import { lanesOf, type BoardDef } from './boards'
+import { lanesOf, scopeWords, type BoardDef } from './boards'
+import type { ScopeResult } from './scope'
 import { useMinute, type InspectHandler, type OpsRead } from './api'
 import './ops.css'
 
@@ -91,9 +92,13 @@ function Column({ column, now, selected, onPress }: {
   )
 }
 
-export default function Board({ def, read, selected, onSelect, onInspect }: {
+export default function Board({ def, read, scope, selected, onSelect, onInspect }: {
   def: BoardDef
   read: OpsRead
+  /** Part F applied (scope.ts): the read restricted to the board's
+   *  conversations, with what matched and what this read cannot claim.
+   *  Absent or unscoped, the whole read is drawn as before. */
+  scope?: ScopeResult
   /** Selection is the surface's, so it survives board switches. */
   selected: Id | null
   onSelect: (expectation: Id | null) => void
@@ -103,7 +108,9 @@ export default function Board({ def, read, selected, onSelect, onInspect }: {
   const now = useMinute()
   const scheme = SCHEMES[def.scheme]
   const overview = read.overview
-  const lanes = lanesOf(read.items, def.lane)
+  const items = scope?.scoped ? scope.items : read.items
+  const scopeLine = scope ? scopeWords(scope) : null
+  const lanes = lanesOf(items, def.lane)
   const asOf = read.asOf ? new Date(read.asOf).toLocaleTimeString() : null
   const omitted = overview
     ? Object.values(overview.omitted ?? {}).reduce((a, b) => a + (b ?? 0), 0)
@@ -120,7 +127,7 @@ export default function Board({ def, read, selected, onSelect, onInspect }: {
         <h2 className="ops-board-name">{def.name}</h2>
         <span className="ops-board-scheme">{scheme.label}</span>
         <span className="ops-board-counts">
-          {read.items.length} shown{omitted > 0 ? ` · ${omitted} beyond the read limit` : ''}
+          {items.length} shown{scope?.scoped ? ` of ${read.items.length} read` : ''}{omitted > 0 ? ` · ${omitted} beyond the read limit` : ''}
         </span>
         <span className={`ops-board-freshness${read.stale ? ' stale' : ''}`}>
           {read.loading && !overview ? 'reading…'
@@ -129,6 +136,7 @@ export default function Board({ def, read, selected, onSelect, onInspect }: {
             : asOf ? `as of ${asOf}` : ''}
         </span>
       </header>
+      {scopeLine ? <p className="ops-board-note">{scopeLine}</p> : null}
       {overview?.needs_you_unknown ? (
         <p className="ops-board-note">
           Needs-you is unknown here{overview.needs_you_why ? `: ${overview.needs_you_why}` : ''}.

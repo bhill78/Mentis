@@ -83,7 +83,8 @@
     "tests/ops_columns_unit.ts",
     "tests/ops_boards_unit.ts",
     "tests/ops_inspector_unit.ts",
-    "tests/ops_scope_unit.ts"
+    "tests/ops_scope_unit.ts",
+    "tests/ops_scope_wiring_unit.ts"
   ],
   "exclude": []
 }

@@ -39,6 +39,7 @@ const NONE = { c: null, at: null }
   /* OPERATIONS: the Work board and the Needs You triage (ops/Host) */
   eq(readAddress('?ops=board').asked, { what: 'ops', view: 'board' }, 'the Operations board')
   eq(readAddress('?c=ent-aaaaaa&ops=needs'), { c: 'ent-aaaaaa', at: null, asked: { what: 'ops', view: 'needs' } }, 'Needs You triage, over its conversation')
+  eq(readAddress('?ops=machines').asked, { what: 'ops', view: 'machines' }, 'the Machines fleet view')
   eq(readAddress('?ops=').asked, { what: 'ops', view: 'board' }, 'nothing after it is the board')
   eq(readAddress('?ops=junk').asked, { what: 'ops', view: 'board' }, 'a view that is not one is the board')
   eq(centreFor({ what: 'ops', view: 'needs' }), { ops: 'needs' }, 'what the page opens on')
@@ -161,7 +162,7 @@ const NONE = { c: null, at: null }
     { source: { view: { page: 'source', col: 'ent-cccccc' }, reading: { at: 'object', col: 'ent-cccccc', key: 't/s/w.md' } } },
     { source: { view: { page: 'source', col: 'ent-cccccc' }, reading: { at: 'observation', ref: 'adm-1' } } },
     { source: { view: { page: 'add', connector: null }, reading: null } }, { source: { view: { page: 'add', connector: 'git' }, reading: null } },
-    { ops: 'board' }, { ops: 'needs' },
+    { ops: 'board' }, { ops: 'needs' }, { ops: 'machines' },
     graphIntent(bk, sid)]
   for (const pathname of ['/', '/quiet2']) for (const over of overs) for (const c of [null, 'ent-aaaaaa']) {
     const address = addressOf({ pathname, search: '', hash: '' }, { c, at: over }, NONE)

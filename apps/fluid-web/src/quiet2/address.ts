@@ -21,6 +21,7 @@
  *   ?c=…&space=1                       the 3D Brain
  *   ?c=…&ops=board                     the Operations board, over that conversation
  *   ?c=…&ops=needs                     Operations' Needs You triage
+ *   ?c=…&ops=machines                  Operations' Machines fleet view
  *
  * `sources` and `file` are written in the grammar Manage Sources already has
  * for its places (`surfaces/sources/route.ts`), not a second one. None of the
@@ -41,10 +42,10 @@ import type { SourceMainState } from './sources/SourceMain'
 import type { SpaceIntent } from './space/history'
 import type { MagnetIntent } from './magnets/navigation'
 
-/** Which Operations surface is in the centre: the Work board, or the Needs
- *  You triage. View state inside each (which board, the selected card) is the
- *  surface's own and never an entry here. */
-export type OpsView = 'board' | 'needs'
+/** Which Operations surface is in the centre: the Work board, the Needs
+ *  You triage, or the Machines fleet view. View state inside each (which
+ *  board, the selected card) is the surface's own and never an entry here. */
+export type OpsView = 'board' | 'needs' | 'machines'
 
 /** WHAT TAKES THE CENTRE COLUMN, as an entry of the browser's own history
  *  (centreHistory.ts): a Brain record or the pages reached from it, a source
@@ -139,10 +140,10 @@ function readPlace(q: URLSearchParams, c: string | null, at: string | null): Add
     return { c, at, asked: { what: 'sources' }, note: NO_SOURCE_NAMED }
   }
   const ops = q.get('ops')
-  /* OPERATIONS: the Work board, or its Needs You triage. A view name that is
-     not one is the board (the address is put right as the first entry is
-     made, as everywhere else here). */
-  if (ops !== null) return { c, at, asked: { what: 'ops', view: ops === 'needs' ? 'needs' : 'board' } }
+  /* OPERATIONS: the Work board, its Needs You triage, or the Machines fleet
+     view. A view name that is not one is the board (the address is put right
+     as the first entry is made, as everywhere else here). */
+  if (ops !== null) return { c, at, asked: { what: 'ops', view: ops === 'needs' ? 'needs' : ops === 'machines' ? 'machines' : 'board' } }
   if (q.has('space') && q.get('space') !== '0') return { c, at, asked: { what: 'space' } }
   if (q.has('magnet')) return { c, at, asked: { what: 'conversation' }, note: 'The local Magnet view expired on reload. The conversation is shown; use Open existing Magnet to open a new view.' }
   return { c, at, asked: { what: 'conversation' } }

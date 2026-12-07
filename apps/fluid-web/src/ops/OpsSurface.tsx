@@ -11,8 +11,9 @@
  * ------------------------------------------------------------------------ */
 import { useMemo, useState } from 'react'
 import type { Id } from '../api'
-import { loadBoards, newBoard, saveBoards, type BoardDef, type BoardStorage, type LaneBy } from './boards'
+import { loadBoards, newBoard, parseScopeInput, saveBoards, type BoardDef, type BoardStorage, type LaneBy } from './boards'
 import { SCHEMES, SCHEME_IDS, type SchemeId } from './columns'
+import { filterByScope } from './scope'
 import { useOpsWork, type InspectHandler } from './api'
 import Board from './Board'
 import './ops.css'
@@ -51,6 +52,13 @@ export default function OpsSurface({ conversation = null, onInspect }: {
     () => boards.find((b) => b.id === active) ?? boards[0],
     [boards, active],
   )
+  /* Part F applied: one unscoped read, each board narrowing it (scope.ts).
+     The filter's gaps (unmatched ids, the read's own truncation) ride along
+     for the board to say, never to hide. */
+  const scope = useMemo(
+    () => filterByScope(read.items, board.scope, read.overview?.omitted),
+    [read.items, read.overview, board.scope],
+  )
 
   const open = (id: string) => {
     setActive(id)
@@ -66,6 +74,12 @@ export default function OpsSurface({ conversation = null, onInspect }: {
 
   const setLane = (lane: LaneBy) => {
     change(boards.map((b) => (b.id === board.id ? { ...b, lane } : b)))
+  }
+
+  const setScope = (text: string) => {
+    const scoped = parseScopeInput(text)
+    if (scoped === null && (board.scope ?? null) === null) return
+    change(boards.map((b) => (b.id === board.id ? { ...b, scope: scoped } : b)))
   }
 
   const add = (scheme: SchemeId) => {
@@ -129,6 +143,14 @@ export default function OpsSurface({ conversation = null, onInspect }: {
                 aria-label="Board name"
                 onBlur={(e) => rename(e.target.value.trim())}
               />
+              <input
+                className="ops-scope-edit"
+                defaultValue={(board.scope?.conversations ?? []).join(' ')}
+                key={`scope-${board.id}`}
+                aria-label="Conversation scope: conversation ids, space separated; empty is the whole Brain"
+                placeholder="scope: ent-… ent-… (empty = all)"
+                onBlur={(e) => setScope(e.target.value)}
+              />
               <button type="button" className="ops-tab" onClick={remove}>remove</button>
             </>
           ) : null}
@@ -137,6 +159,7 @@ export default function OpsSurface({ conversation = null, onInspect }: {
       <Board
         def={board}
         read={read}
+        scope={scope}
         selected={selected}
         onSelect={setSelected}
         onInspect={onInspect}

@@ -72,6 +72,13 @@
 }
 
 .ops-rename { width: 11em; }
+.ops-scope-edit {
+  font: var(--type-control, inherit);
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  width: 17em;
+}
 
 /* ------------------------------- board -------------------------------- */
 

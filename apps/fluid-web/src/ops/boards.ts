@@ -8,6 +8,7 @@
 import type { Id } from '../api'
 import type { WorkItem } from '../work/contract'
 import { SCHEMES, type SchemeId } from './columns'
+import type { ScopeResult } from './scope'
 
 /** Swimlane grouping: by the assignment's carrier (its agents, carrier
  *  first) or by originating conversation. Grouping only where the record
@@ -143,6 +144,37 @@ export function saveBoards(boards: BoardDef[], storage: BoardStorage | null): vo
   } catch {
     /* storage full or denied: the boards still work for this session */
   }
+}
+
+/* ------------------------------- Scope ----------------------------------- *
+ * Integration of Part F (scope.ts): the words a board edits and says its
+ * scope with. The FILTER itself stays scope.ts's; these only parse the
+ * owner's typed ids and word the result honestly. */
+
+/** The ids typed into a board's scope field — space or comma separated,
+ *  de-duplicated. An empty field means the whole Brain (`null`), matching
+ *  `BoardScope`'s contract. Nothing is validated against the Brain here:
+ *  an id that matches nothing is REPORTED by the filter, never dropped. */
+export function parseScopeInput(text: string): BoardScope | null {
+  const conversations = [...new Set(text.split(/[\s,]+/).filter((s) => s !== ''))]
+  return conversations.length > 0 ? { conversations } : null
+}
+
+/** The honest sentence a scoped board's header carries (scope.ts says why
+ *  each part matters): what was asked, what this read matched, which ids
+ *  this read did NOT carry (not proof they are wrong or idle), the source
+ *  read's own truncation, and "may be incomplete" whenever any gap applies.
+ *  Null for an unscoped board — nothing to say. */
+export function scopeWords(scope: ScopeResult): string | null {
+  if (!scope.scoped) return null
+  const asked = scope.matched.length + scope.unmatched.length
+  const parts = [`scoped to ${asked} conversation${asked === 1 ? '' : 's'}`]
+  if (scope.unmatched.length > 0) {
+    parts.push(`${scope.unmatched.length} not in this read (no open work shown, or not carried): ${scope.unmatched.join(', ')}`)
+  }
+  if (scope.sourceOmitted > 0) parts.push(`source read omitted ${scope.sourceOmitted}`)
+  parts.push(scope.complete ? 'complete for this read' : 'may be incomplete')
+  return parts.join(' · ')
 }
 
 /** A fresh custom board: unique id, the scheme's label as a starting name. */
