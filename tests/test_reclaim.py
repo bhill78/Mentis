@@ -304,18 +304,94 @@ def test_report_is_read_only_and_counts(world):
     assert git(repo, "worktree", "list") == before and p.exists()
 
 
-def test_a_branch_only_in_test_integration_is_reclaimable_but_git_d_may_refuse(world):
-    """`git branch -d` checks the branch's upstream; reclaim never forces, it reports."""
+def test_a_branch_only_in_test_integration_is_deleted_at_its_verified_tip(world):
+    """2026-12-07: `git branch -d` judged "merged" against the primary checkout's stale HEAD and
+    refused 39 of 66 branches reclaim had verified. Now the verified tip itself is deleted."""
     repo, wt, add, ctx, log = world
     p = add("ti-only", commit="on t/i", push_to="test/integration")
     git(repo, "worktree", "remove", str(p))
     c = ctx()
     b = [x for x in rc.classify_branches(c, c.repos[0]) if x["facts"]["branch"] == "ti-only"][0]
     assert b["class"] == "reclaimable" and b["facts"]["contained_in"] == "origin/test/integration"
+    assert "update-ref -d refs/heads/ti-only " + b["facts"]["tip"] in b["action"]
     out = io.StringIO()
-    assert rc.cmd_reclaim(c, ["ti-only"], True, log, out) == 1
-    assert "ti-only" in git(repo, "branch", "--list", "ti-only")
-    assert json.loads(log.read_text().splitlines()[-1])["result"] == "failed"
+    assert rc.cmd_reclaim(c, ["ti-only"], True, log, out) == 0, out.getvalue()
+    assert not git(repo, "branch", "--list", "ti-only")
+    assert json.loads(log.read_text().splitlines()[-1])["result"] == "done"
+
+
+def test_a_branch_that_moved_or_was_checked_out_after_classification_is_not_deleted(world):
+    repo, wt, add, ctx, log = world
+    git(repo, "branch", "moving", "origin/main")
+    git(repo, "branch", "taken", "origin/main")
+    c = ctx()
+    got = {x["facts"]["branch"]: x for x in rc.classify_branches(c, c.repos[0])}
+    assert got["moving"]["class"] == "reclaimable" and got["taken"]["class"] == "reclaimable"
+    # the branch moves after it was classified: update-ref refuses, the new tip survives
+    p = add("elsewhere", commit="new work")
+    git(repo, "branch", "-f", "moving", "elsewhere")
+    ok, said = rc.remove_item(c, got["moving"], log)
+    assert not ok and git(repo, "rev-parse", "moving") == git(p, "rev-parse", "HEAD")
+    # checked out somewhere after it was classified: never deleted
+    git(repo, "worktree", "add", "-q", str(wt / "taken-wt"), "taken")
+    ok, said = rc.remove_item(c, got["taken"], log)
+    assert not ok and "checked out" in said and git(repo, "branch", "--list", "taken")
+
+
+def test_a_folder_that_cannot_be_read_needs_elevation_not_a_failed_removal(world, monkeypatch):
+    """2026-12-07: folders made in the Codex sandbox have ACLs the user cannot list or delete;
+    27 removals failed with WinError 5 while the sweep said needs_elevation: []."""
+    repo, wt, add, ctx, log = world
+    husk = wt / "sandboxed"
+    (husk / ".pytest_tmp" / "locked").mkdir(parents=True)
+    real = os.scandir
+
+    def scandir(d):
+        if os.path.basename(str(d)) == "locked":
+            raise PermissionError(13, "Access is denied", str(d))
+        return real(d)
+    monkeypatch.setattr(rc.pg, "SWITCH_LOCKS", ())
+    monkeypatch.setattr(rc.os, "scandir", scandir)
+    it = one(ctx(), husk)
+    assert it["class"] == "unknown" and it["facts"]["needs_elevation"]
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert str(husk) in got["needs_elevation"] and got["not_done"] == 0 and husk.exists()
+    monkeypatch.setattr(rc.os, "scandir", real)
+    # readable, but the removal itself is refused: reported the same way
+    assert one(ctx(), husk)["class"] == "leftover"
+
+    def denied(top):
+        raise PermissionError(13, "Access is denied", str(top))
+    monkeypatch.setattr(rc, "rm_tree", denied)
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert got["not_done"] == 1 and str(husk) in got["needs_elevation"]
+
+
+def test_a_timestamp_in_the_future_does_not_hold_a_folder_recent(world):
+    """2026-12-07: one file of C:/Work/MARS dated 2027-01-15 kept it 'recent' for good."""
+    repo, wt, add, ctx, log = world
+    husk = wt / "future"
+    (husk / ".pytest_tmp").mkdir(parents=True)
+    f = husk / ".pytest_tmp" / "x"
+    f.write_text("x")
+    old, future = time.time() - 10 * 86400, time.time() + 400 * 86400
+    os.utime(f, (future, future))
+    for d in (husk / ".pytest_tmp", husk):
+        os.utime(d, (old, old))
+    newest, _ = rc.newest_mtime(husk)
+    assert newest < time.time()
+    c = rc.Context([repo], [wt], grace_days=2, procs=[])
+    assert one(c, husk)["class"] == "leftover"
+
+
+def test_a_process_working_in_a_checkout_makes_it_in_use(world):
+    """Linux /proc gives a process's working folder; a checkout it works in is in use."""
+    repo, wt, add, ctx, _ = world
+    p = add("cwd-used")
+    c = rc.Context([repo], [wt], grace_days=0,
+                   procs=[{"pid": 9, "name": "cargo", "exe": "/usr/bin/cargo", "cmd": "cargo build",
+                           "cwd": str(p / "crates")}])
+    assert one(c, p)["class"] == "in-use"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="directory junctions are a Windows thing")
@@ -466,3 +542,43 @@ def test_a_marked_permanent_checkout_is_never_expired_or_reclaimed(world):
     assert rc.cmd_reclaim(c, [str(p)], True, log, out) == 2
     assert p.exists() and "fixture-py-old" in git(repo, "worktree", "list")
     assert json.loads(log.read_text().splitlines()[-1])["result"] == "refused"
+
+
+def test_a_branch_is_not_deleted_when_the_worktree_list_cannot_be_read(world, monkeypatch):
+    """Review A1: `update-ref -d` does not refuse a checked-out branch, so unknown means no."""
+    repo, wt, add, ctx, log = world
+    git(repo, "branch", "unlisted", "origin/main")
+    c = ctx()
+    b = [x for x in rc.classify_branches(c, c.repos[0]) if x["facts"]["branch"] == "unlisted"][0]
+    real = rc.git
+    monkeypatch.setattr(rc, "git", lambda cwd, *a, **kw: (124, "", "timed out")
+                        if a[:2] == ("worktree", "list") else real(cwd, *a, **kw))
+    ok, said = rc.remove_item(c, b, log)
+    assert not ok and "worktree list" in said and git(repo, "branch", "--list", "unlisted")
+
+
+def test_a_sharing_violation_is_skipped_in_use_not_needing_elevation(world, monkeypatch):
+    """Review D4: winerror 32 is a file another process holds open."""
+    repo, wt, add, ctx, log = world
+    monkeypatch.setattr(rc.pg, "SWITCH_LOCKS", ())
+    husk = wt / "held-open"
+    (husk / ".pytest_tmp").mkdir(parents=True)
+
+    def held(top):
+        e = PermissionError(13, "The process cannot access the file", str(top))
+        e.winerror = 32
+        raise e
+    monkeypatch.setattr(rc, "rm_tree", held)
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert str(husk) in got["skipped_in_use"] and str(husk) not in got["needs_elevation"]
+
+
+def test_only_future_timestamps_count_as_recent(world):
+    repo, wt, add, ctx, log = world
+    husk = wt / "all-future"
+    (husk / ".pytest_tmp").mkdir(parents=True)
+    future, old = time.time() + 400 * 86400, time.time() - 30 * 86400
+    os.utime(husk / ".pytest_tmp", (future, future))
+    os.utime(husk, (old, old))
+    c = rc.Context([repo], [wt], grace_days=2, procs=[])
+    assert one(c, husk)["class"] == "keep"
