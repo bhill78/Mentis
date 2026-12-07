@@ -308,10 +308,30 @@ fn view_of(
 
 /// The linked node a request named: its id, or the one node whose label is that name.
 fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
+    named_node_among(offers, named, crate::session_grant::hostname().as_deref())
+}
+
+/// One machine is written several ways (`BRIANS_LEGION` by Windows, `brians-legion` on the
+/// tailnet, `Brians_Legion` in its hello): a name matches ignoring case, with `-` and `_` alike.
+fn same_machine_name(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().to_ascii_lowercase().replace('_', "-");
+    !a.trim().is_empty() && norm(a) == norm(b)
+}
+
+/// [`named_node`] with this server's own host name given: after an id and a linked node's label,
+/// the server's own machine is named by its host name too (fleet recovery, 2026-12-07: a
+/// delegation naming `brians-pc` was refused on that very machine, which offers itself only as
+/// `local`). A linked node's label wins over the server's host name, so nothing placed by label
+/// before moves.
+fn named_node_among(
+    offers: &[NodeOffer],
+    named: &str,
+    local_name: Option<&str>,
+) -> Result<String, String> {
     if offers.iter().any(|offer| offer.node == named) {
         return Ok(named.to_owned());
     }
-    let labelled: Vec<&NodeOffer> = offers
+    let mut labelled: Vec<&NodeOffer> = offers
         .iter()
         .filter(|offer| {
             offer
@@ -319,9 +339,15 @@ fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
                 .as_ref()
                 .and_then(|facts| facts.get("label"))
                 .and_then(Value::as_str)
-                == Some(named)
+                .is_some_and(|label| same_machine_name(label, named))
         })
         .collect();
+    if labelled.is_empty() && local_name.is_some_and(|own| same_machine_name(own, named)) {
+        labelled = offers
+            .iter()
+            .filter(|offer| offer.node == super::LOCAL)
+            .collect();
+    }
     match labelled.as_slice() {
         [one] => Ok(one.node.clone()),
         [] => {
@@ -2551,6 +2577,42 @@ mod tests {
             "execution node name devbox is the label of 2 linked nodes (node-a, node-b); name one \
              by its id"
         );
+    }
+
+    /// A machine is named the ways people and hosts write it, and the server's own machine by its
+    /// host name; a linked node's label still wins, and an unknown name is still refused.
+    #[test]
+    fn a_node_is_named_by_its_machine_name_however_written_and_the_server_by_its_own() {
+        let offers = vec![
+            offer("local", 1, json!([]), json!({})),
+            labelled(offer("node-legion", 2, json!([]), json!({})), "Brians_Legion"),
+        ];
+        for named in ["Brians_Legion", "brians-legion", "BRIANS_LEGION"] {
+            assert_eq!(
+                named_node_among(&offers, named, Some("Brians-PC")).unwrap(),
+                "node-legion",
+                "{named}"
+            );
+        }
+        for named in ["brians-pc", "BRIANS_PC"] {
+            assert_eq!(
+                named_node_among(&offers, named, Some("Brians-PC")).unwrap(),
+                "local",
+                "{named}"
+            );
+        }
+        // Without a host name of its own, the server's machine is named only `local`.
+        assert!(named_node_among(&offers, "brians-pc", None)
+            .unwrap_err()
+            .contains("not linked to this server now"));
+        // A linked node labelled like the server's own host keeps the name.
+        let twin = vec![
+            offer("local", 1, json!([]), json!({})),
+            labelled(offer("node-devbox", 2, json!([]), json!({})), "devbox"),
+        ];
+        assert_eq!(named_node_among(&twin, "devbox", Some("devbox")).unwrap(), "node-devbox");
+        assert!(named_node_among(&offers, "laptop", Some("Brians-PC")).is_err());
+        assert!(named_node_among(&offers, " ", Some(" ")).is_err());
     }
 
     fn weekly(used: f64, resets_in: f64) -> Value {
