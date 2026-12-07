@@ -26,4 +26,6 @@
 .q-shell .q-ops-external .q-ext-boundary { font-size: 13px; }
 .q-shell .q-ops-external .q-ext-session { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px; line-height: 1.5; }
 .q-shell .q-ops-external .q-ext-releases { display: flex; flex-wrap: wrap; align-items: start; gap: 8px 12px; font-size: 11px; }
+.q-shell .q-ops-external .q-ext-releases .q-chip { display: inline-flex; flex-wrap: wrap; gap: 4px; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; background: var(--surface-sunken); }
+.q-shell .q-ops-external .q-kicker { font: 600 10px/1.2 var(--font); text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); }
 .q-shell .q-ops-external p.muted { margin: 0; font-size: 11px; }
