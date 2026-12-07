@@ -584,6 +584,26 @@ def _context_window(svc, runtime, model) -> int | None:
     return None
 
 
+def _served_context(svc, runtime, model) -> int | None:
+    """THE CONTEXT A LOCAL MODEL IS SERVED AT, where MARS's capacity reading
+    reports it (`local.servers[].models[].contextLoaded`); the Rust twin is
+    `mars::production::served_context`. Read from the held answer only: the
+    prompt never waits for MARS. None when not reported."""
+    if not model:
+        return None
+    try:
+        report = (svc._capacity_answer(cached_only=True)[0] or {}).get(runtime) or {}
+    except Exception:                                     # noqa: BLE001
+        return None
+    loaded = [m.get("contextLoaded")
+              for server in ((report.get("local") or {}).get("servers") or [])
+              if isinstance(server, dict)
+              for m in (server.get("models") or []) if isinstance(m, dict)
+              and m.get("id") == model]
+    loaded = [n for n in loaded if isinstance(n, int) and not isinstance(n, bool) and n > 0]
+    return min(loaded) if loaded else None
+
+
 def _started_act(cv, participant, conversation, turn, instance, selection,
                  svc, before, new_instance, runtime, model, effort,
                  expectation=None, because=None, authority=None,
@@ -3961,13 +3981,18 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # THE PROMPT AGAINST THE MODEL'S WINDOW (`continuity.fit_prompt`):
         # never cut here, and never sent past the window unmarked.
         try:
+            # THE MODEL SENT TO, in the Rust twin's order: the start's
+            # effective model, then the selected one, then the one asked for.
             fit_model = (getattr(instance, "requested_model", None)
                          or (selection.inputs or {}).get("effective_model")
-                         or selection.model)
+                         or selection.model or model)
+            served = _served_context(svc, instance.runtime, fit_model)
+            window, source = ((served, "served") if served
+                              else (_context_window(svc, instance.runtime, fit_model), "model"))
             payload, _fit = _continuity.fit_prompt(
-                payload, _context_window(svc, instance.runtime, fit_model),
-                fit_model, (cv._act(expectation) or {}).get("turn") if expectation else turn,
-                SPLIT)
+                payload, window, fit_model,
+                (cv._act(expectation) or {}).get("turn") if expectation else turn,
+                SPLIT, source)
         except Exception:                                 # noqa: BLE001
             traceback.print_exc()
         clock.step("payload_built")

@@ -94,3 +94,20 @@ export const partsMessage = (d: Differs) =>
 
 export const receiptMessage = (d: { sent: number; received: number }) =>
   `Mentis recorded this post, but what it received (${d.received} characters) is not what was sent (${d.sent} characters). Your words are kept here: compare them with the post, and edit it or send them again.`
+
+/** WHAT A PASTE DOES WITH ITS FILES: attaches them always, and takes the
+ *  paste over (no text inserted) only when it brings no words. Office and
+ *  some browsers put an image of copied text beside the text, and taking
+ *  every file paste over dropped all of its words (instr-integrity F2). */
+export const pasteTakesOver = (files: number, text: string): boolean => files > 0 && !text
+
+/** WHAT FOLLOWS A RECORDED POST. Normally the draft is emptied, its
+ *  attachment previews released, the reply let go, and a first post goes on
+ *  into its new Conversation. When what arrived is not what was sent
+ *  (`lost`), the words, the previews, the reply target and the place all
+ *  stay, so the message is seen and sending again is the same reply, under a
+ *  new key so it is a new post. */
+export function afterPost(lost: { sent: number; received: number } | null) {
+  const kept = !!lost
+  return { clearDraft: !kept, revokePreviews: !kept, clearReply: !kept, follow: !kept, newKey: kept }
+}

@@ -704,7 +704,7 @@ def test_a_prompt_past_the_model_window_is_marked_never_cut():
     assert same == task and judged["fits"] is True
     big = task + "\n\n" + "x" * 10_000
     marked, judged = C.fit_prompt(big, 4096, "llama3.2", "ent-t", D.SPLIT)
-    assert judged == {"context_window": 4096, "model": "llama3.2", "prompt_chars": len(big),
+    assert judged == {"context_window": 4096, "window_source": "model", "model": "llama3.2", "prompt_chars": len(big),
                       "estimated_tokens": -(-len(big.encode()) // 3), "fits": False}
     assert marked.startswith("# Read this first: this prompt may not fit\n\n")
     assert D.SPLIT + big + D.SPLIT in marked, "nothing of the prompt is cut"
@@ -722,3 +722,21 @@ def test_the_context_window_is_read_from_the_catalogue_for_the_model():
     assert D._context_window(Svc(), "codex", "small") == 4096
     assert D._context_window(Svc(), "codex", "unsaid") is None
     assert D._context_window(Svc(), "codex", None) is None
+
+
+def test_a_local_model_is_judged_at_the_context_it_is_served_at():
+    """A local server serves a model at its loaded context, often far below the model's
+    maximum, and drops what does not fit: that, when MARS reports it, is the window."""
+    class Svc:
+        def _capacity_answer(self, cached_only=False):
+            assert cached_only, "the prompt never waits for MARS"
+            return {"local": {"local": {"servers": [{"name": "ollama", "models": [
+                {"id": "qwen2.5:7b", "contextLength": 32768, "contextLoaded": 4096},
+                {"id": "idle", "contextLength": 8192, "contextLoaded": None}]}]}}}, None
+    assert D._served_context(Svc(), "local", "qwen2.5:7b") == 4096
+    assert D._served_context(Svc(), "local", "idle") is None
+    assert D._served_context(Svc(), "codex", "qwen2.5:7b") is None
+    marked, judged = C.fit_prompt("# Your task\n\n" + "x" * 40_000, 4096, "qwen2.5:7b",
+                                  "ent-t", D.SPLIT, "served")
+    assert judged["window_source"] == "served" and not judged["fits"]
+    assert marked.startswith("# Read this first")

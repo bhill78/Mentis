@@ -326,7 +326,16 @@ def write_post(st, body: dict, *, written_by, _request=False) -> tuple[int, dict
                               written_by=written_by, _managed=_request)
     if "error" in out:
         return out.get("status", 422), {**out, "refused": True}, []
-    return 200, {**_posted(st, cid, out), "received": received(operation)}, later
+    # THE RECEIPT NEVER UNDOES A WRITTEN POST: the post is recorded and its
+    # dispatches are owed whatever measuring it does.
+    try:
+        receipt = received(operation)
+    except Exception:                                     # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        receipt = None
+    return 200, {**_posted(st, cid, out),
+                 **({"received": receipt} if receipt else {})}, later
 
 
 def received(body: dict) -> dict:
@@ -343,6 +352,9 @@ def received(body: dict) -> dict:
         parts = [{"type": "text", "text": text if isinstance(text, str) else ""}]
     words = "".join(p["text"] for p in parts
                     if isinstance(p, dict) and isinstance(p.get("text"), str))
+    # A LONE SURROGATE (which JSON admits) is counted and hashed as U+FFFD, as
+    # the Rust door holds it and as the browser's TextEncoder encodes it.
+    words = "".join("�" if "\ud800" <= c <= "\udfff" else c for c in words)
     return {"parts_text_chars": len(words),
             "parts_text_sha256": hashlib.sha256(words.encode("utf-8")).hexdigest()}
 

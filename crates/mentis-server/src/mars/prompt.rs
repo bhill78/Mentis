@@ -539,23 +539,25 @@ pub fn estimated_tokens(prompt: &str) -> u64 {
 
 /// THE PROMPT AGAINST THE WINDOW IT IS SENT INTO (`continuity.fit_prompt`). A provider given
 /// more than its window does not refuse: it cuts, silently, and one has been measured keeping
-/// the end and dropping the beginning, where the task is. So when the record names the model's
-/// context window and the prompt would not fit it, nothing is cut here and nothing passes
+/// the end and dropping the beginning, where the task is. So when the window is known -- the context a local
+/// server serves the model at (`served`), else the model maximum (`model`) -- and the prompt
+/// would not fit it, nothing is cut here and nothing passes
 /// silently: the prompt is opened with a note naming the request Turn to `resolve`, the task
 /// stays first after it, and the same pointer closes the prompt, where a provider that drops
 /// the beginning still leaves it. Answers what was judged, for the run's start; `None` when no
 /// window is known.
 pub fn fit_prompt(
     prompt: &mut String,
-    window: Option<u64>,
+    window: Option<(u64, &str)>,
     model: Option<&str>,
     turn: &str,
 ) -> Option<Py> {
-    let window = window.filter(|window| *window > 0)?;
+    let (window, source) = window.filter(|(window, _)| *window > 0)?;
     let tokens = estimated_tokens(prompt);
     let fits = tokens <= window / 4 * 3;
     let judged = pyjson::dict([
         ("context_window", Py::Int(window.to_string())),
+        ("window_source", Py::str(source)),
         ("model", Py::opt_str(model)),
         ("prompt_chars", Py::Int(prompt.chars().count().to_string())),
         ("estimated_tokens", Py::Int(tokens.to_string())),
@@ -929,14 +931,15 @@ mod tests {
         let mut small = task.to_owned();
         assert_eq!(fit_prompt(&mut small, None, Some("m"), "ent-turn"), None, "no window: nothing judged");
         assert_eq!(small, task);
-        let judged = fit_prompt(&mut small, Some(4096), Some("m"), "ent-turn").unwrap();
+        let judged = fit_prompt(&mut small, Some((4096, "model")), Some("m"), "ent-turn").unwrap();
         assert_eq!(judged.get("fits"), Some(&Py::Bool(true)));
         assert_eq!(small, task, "a prompt that fits is unchanged");
         let mut big = format!("{task}\n\n{}", "x".repeat(10_000));
         let original = big.clone();
-        let judged = fit_prompt(&mut big, Some(4096), Some("llama3.2"), "ent-turn").unwrap();
+        let judged = fit_prompt(&mut big, Some((4096, "served")), Some("llama3.2"), "ent-turn").unwrap();
         assert_eq!(judged.get("fits"), Some(&Py::Bool(false)));
         assert_eq!(judged.get("context_window"), Some(&Py::Int("4096".into())));
+        assert_eq!(judged.get("window_source").and_then(Py::as_str), Some("served"));
         assert_eq!(
             judged.get("estimated_tokens"),
             Some(&Py::Int(original.len().div_ceil(3).to_string()))

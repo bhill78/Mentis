@@ -5,9 +5,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { chars, editorDiffers, partsDiffer, partsText, receiptDiffers, receiptOf } from '../src/fluid/composer/integrity'
+import { afterPost, chars, editorDiffers, partsDiffer, partsText, pasteTakesOver, receiptDiffers, receiptOf } from '../src/fluid/composer/integrity'
 import { partsOf } from '../src/composer/draft'
-import { sendKey } from '../src/fluid/composer/sendKey'
+import { routeKey } from '../src/fluid/composer/sendKey'
 
 const long = '## Verification and delivery\n\nFollow the established governing directions for scope control, Work lifecycle and review.\n'.repeat(80) + 'Determine whether adapting it is worth it — ünïcödé 😀.'
 
@@ -43,20 +43,38 @@ assert.ok(receiptDiffers(sent, { parts_text_chars: chars(long), parts_text_sha25
 assert.equal(receiptDiffers(sent, undefined), null, 'an older server without a receipt is not a difference')
 assert.equal(receiptDiffers({ parts_text_chars: 3, parts_text_sha256: null }, { parts_text_chars: 3, parts_text_sha256: 'abc' }), null, 'without WebCrypto the count alone is compared')
 
-// 4. THE COMPOSER USES THEM, AND THE SEND KEYS ARE NEVER A PALETTE'S
-const src = readFileSync(fileURLToPath(new URL('../src/fluid/Composer.tsx', import.meta.url)), 'utf8')
-const go = src.slice(src.indexOf('const go = async'), src.indexOf('const onKeyDown'))
-assert.ok(go.includes('editorDiffers(shown, draft.text)'), 'the send compares the editor with the draft')
-assert.ok(go.indexOf('editorDiffers(') < go.indexOf('setBusy(true)'), 'before anything is sent')
-assert.ok(go.includes('receiptDiffers(sent, got.received)'), 'the post compares the receipt with what was sent')
-assert.ok(/if \(lost\) \{\s*op\.current = newOp\(\)/.test(go), 'a lost post keeps its words under a new key')
-const keys = src.slice(src.indexOf('const onKeyDown'), src.indexOf('const reprobe'))
-assert.ok(keys.includes('sendKey(e) === null && paletteKeys.current(e)'), 'a palette never takes a send key')
-assert.equal(sendKey({ key: 'Enter', ctrlKey: true }), 'send')
-assert.equal(sendKey({ key: 'Enter' }), null, 'a plain Enter is still the palette\'s pick')
-console.log('fluid composer integrity: ok')
+console.log('fluid composer integrity checks: ok')
+
+// 4. THE SEND KEYS ARE NEVER A PALETTE'S (`routeKey`, which both composers route through)
+const taken: string[] = []
+const palette = (e: never) => { taken.push(JSON.stringify(e)); return true }  // an open list that takes any key
+const ctrlEnter = { key: 'Enter', ctrlKey: true }
+assert.equal(routeKey(ctrlEnter, palette, false), 'send', 'Ctrl+Enter sends with a list open')
+assert.equal(routeKey({ key: 'Enter', metaKey: true }, palette, false), 'send', 'Cmd+Enter sends with a list open')
+assert.equal(routeKey({ key: 'Enter', altKey: true }, palette, false), 'record-only', 'Alt+Enter is never a pick either')
+assert.equal(taken.length, 0, 'the open list was never asked about a send key, so it rewrote nothing')
+assert.equal(routeKey({ key: 'Enter' }, palette, false), 'palette', 'a plain Enter is still the list\'s pick')
+assert.equal(routeKey({ key: 'Tab' }, palette, false), 'palette')
+assert.equal(routeKey({ key: 'ArrowDown' }, () => false, false), null, 'a key the list declines goes on')
+assert.equal(routeKey(ctrlEnter, null, false), 'send', 'no list open: Ctrl+Enter sends')
+assert.equal(routeKey(ctrlEnter, palette, true), 'composing', 'nothing is sent while an IME composes')
+assert.equal(routeKey({ key: 'Enter' }, null, false), null, 'a plain Enter with no list is a newline')
+const quiet = readFileSync(fileURLToPath(new URL('../src/quiet/composer/Composer.tsx', import.meta.url)), 'utf8')
+const fluid = readFileSync(fileURLToPath(new URL('../src/fluid/Composer.tsx', import.meta.url)), 'utf8')
+for (const [name, src] of [['fluid', fluid], ['quiet', quiet]] as const) {
+  assert.ok(src.includes('routeKey(e, trigger ? paletteKeys.current : null, e.nativeEvent.isComposing)'), `${name} routes its keys through routeKey`)
+  assert.ok(!/paletteKeys\.current\(e\)/.test(src), `${name} never hands a key to the list directly`)
+}
+console.log('composer send keys never a palette\'s: ok')
 
 // 5. A PASTE WITH FILES KEEPS ITS WORDS
-const paste = src.slice(src.indexOf('onPaste={'), src.indexOf('onKeyDown={onKeyDown}'))
-assert.ok(paste.includes("if (!e.clipboardData.getData('text/plain')) e.preventDefault()"), 'only a paste of files alone is taken over; its text is never dropped')
+assert.equal(pasteTakesOver(1, ''), true, 'files alone: attached, nothing else pasted')
+assert.equal(pasteTakesOver(1, 'six thousand words'), false, 'files with text: attached AND the text lands')
+assert.equal(pasteTakesOver(0, 'text'), false)
 console.log('fluid composer paste keeps words: ok')
+
+// 6. AFTER A POST: everything kept when what arrived is not what was sent
+assert.deepEqual(afterPost(null), { clearDraft: true, revokePreviews: true, clearReply: true, follow: true, newKey: false })
+assert.deepEqual(afterPost({ sent: 8542, received: 6112 }), { clearDraft: false, revokePreviews: false, clearReply: false, follow: false, newKey: true },
+  'words, previews, reply target and place stay; a resend is a new post')
+console.log('fluid composer after-post: ok')

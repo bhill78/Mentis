@@ -85,8 +85,8 @@ import { DRAG, POST, dropped } from './workspace/keep'
 import { draggedOf } from './conversation/linkDrop'
 import { ObjectRefCard } from './render/ObjectRefPart'
 import { agentLine, turnRefPart, type ObjectRefPart } from './render/objectRef'
-import { sendKey } from './composer/sendKey'
-import { editorDiffers, editorMessage, partsDiffer, partsMessage, receiptDiffers, receiptMessage, receiptOf } from './composer/integrity'
+import { routeKey, sendKey } from './composer/sendKey'
+import { afterPost, pasteTakesOver, editorDiffers, editorMessage, partsDiffer, partsMessage, receiptDiffers, receiptMessage, receiptOf } from './composer/integrity'
 
 
 const newOp = () => `fluid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -710,29 +710,32 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
          measure of this body. A difference keeps the words here, under a new
          key so sending them again is a new post, and says so. */
       const lost = receiptDiffers(sent, got.received)
-      for (const a of draft.attached) if (a.preview?.startsWith('blob:')) URL.revokeObjectURL(a.preview)
+      const then = afterPost(lost)
+      if (then.revokePreviews) for (const a of draft.attached) if (a.preview?.startsWith('blob:')) URL.revokeObjectURL(a.preview)
       settling.current = newOp()
-      if (lost) {
-        op.current = newOp()
-        setErr(receiptMessage(lost))
-      } else {
+      if (then.newKey) op.current = newOp()
+      if (lost) setErr(receiptMessage(lost))
+      if (then.clearDraft) {
         dropDraft(where)
         setDraftState(emptyDraft())
       }
       setPreview(false)
       setMenu(false)
-      onClearReply()
+      if (then.clearReply) onClearReply()
       if (thread) posted(thread)
       /* Written while the conversation is read around an older post: the new
          post is at its newest, so the conversation goes there and reads it. */
       const held = store.collections.get('conversation:' + into)
-      const away = !thread && !replyTo && !!held && held.newer > 0
+      const away = then.follow && !thread && !replyTo && !!held && held.newer > 0
       void store.posted(got.post, into, replyTo).then(() => {
         if (away) void store.loadConversation(into).then(() =>
           nav.read(into, got.post, store.posts.get(got.post)?.number ?? null))
       })
-      /* A new conversation is made now, with its first post: it goes on there. */
-      if (!conversation) start?.made(into)
+      /* A new conversation is made now, with its first post: it goes on there
+         -- unless what arrived is not what was sent, and the words and the
+         message saying so stay here, where they are seen (a resend goes into
+         the same Conversation: `ensure` keeps it). */
+      if (!conversation && then.follow) start?.made(into)
     } catch (e) {
       /* A key refused as another request's stays refused: the next try is a new one. */
       if ((e as { refusal?: string }).refusal === 'conflict') op.current = newOp()
@@ -748,10 +751,11 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
        dropped, `@Rev` or `#Ops` completed, a Topic created -- and sent
        nothing (reproduced, instr-integrity repro-before). Sending closes the
        palette and sends the words exactly as written. */
-    if (trigger && paletteKeys.current && sendKey(e) === null && paletteKeys.current(e)) { e.preventDefault(); return }
-    if (e.nativeEvent.isComposing) return
-    if (trigger && sendKey(e) !== null) { answered.current = { start: trigger.start, name: trigger.query, exact: true }; setTrigger(null) }
-    if (sendKey(e) === 'record-only') { e.preventDefault(); void go('record-only'); return }
+    const route = routeKey(e, trigger ? paletteKeys.current : null, e.nativeEvent.isComposing)
+    if (route === 'palette') { e.preventDefault(); return }
+    if (route === 'composing') return
+    if (trigger && route !== null) { answered.current = { start: trigger.start, name: trigger.query, exact: true }; setTrigger(null) }
+    if (route === 'record-only') { e.preventDefault(); void go('record-only'); return }
     if (e.ctrlKey || e.metaKey) {
       const m = markOf(e)
       if (m) { e.preventDefault(); mark(m.apply); return }
@@ -1120,7 +1124,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
                text. Office and some browsers put an image of copied text on
                the clipboard beside the text itself, and taking only the files
                dropped every word of the paste (instr-integrity repro). */
-            onPaste={(e) => { const fs = [...e.clipboardData.files]; if (!fs.length) return; if (!e.clipboardData.getData('text/plain')) e.preventDefault(); attach(fs) }}
+            onPaste={(e) => { const fs = [...e.clipboardData.files]; if (!fs.length) return; if (pasteTakesOver(fs.length, e.clipboardData.getData('text/plain'))) e.preventDefault(); attach(fs) }}
             onKeyDown={onKeyDown}
           />
         )}

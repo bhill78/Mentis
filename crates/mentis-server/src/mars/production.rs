@@ -118,7 +118,7 @@ pub struct PreparedDispatch {
     task: Option<Py>,
     /// The model the run is sent to and its context window as the runtime's catalogue records
     /// it, which the prompt is judged against (`prompt::fit_prompt`).
-    window: (Option<String>, Option<u64>),
+    window: (Option<String>, Option<(u64, &'static str)>),
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -1209,7 +1209,12 @@ pub fn compose_decided(
                 .map(str::to_owned)
         })
         .or_else(|| tooling.requested_model.clone());
-    let window = (model.clone(), context_window(backend, model.as_deref()));
+    let window = (
+        model.clone(),
+        served_context(&offer.capacity, &selected.placement.runtime, model.as_deref())
+            .map(|served| (served, "served"))
+            .or_else(|| context_window(backend, model.as_deref()).map(|most| (most, "model"))),
+    );
     Ok(PreparedDispatch {
         task: None,
         window,
@@ -1257,6 +1262,27 @@ pub fn context_window(backend: &Value, model: Option<&str>) -> Option<u64> {
                 .as_u64()
                 .or_else(|| window.as_f64().filter(|w| *w > 0.0).map(|w| w as u64))
         })
+}
+
+/// THE CONTEXT A LOCAL MODEL IS SERVED AT, where MARS's capacity reading reports it
+/// (`local.servers[].models[].contextLoaded`: Ollama's loaded `context_length`, LM Studio's
+/// `loaded_context_length`). A local server serves a model at its loaded context -- often far
+/// below the model's maximum -- and silently drops what does not fit, so this, when known, is
+/// the window a prompt is judged against (`web.dispatch._served_context`).
+pub fn served_context(capacity: &Value, runtime: &str, model: Option<&str>) -> Option<u64> {
+    let model = model.filter(|model| !model.is_empty())?;
+    capacity
+        .get(runtime)?
+        .get("local")?
+        .get("servers")?
+        .as_array()?
+        .iter()
+        .filter_map(|server| server.get("models").and_then(Value::as_array))
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(model))
+        .filter_map(|row| row.get("contextLoaded").and_then(Value::as_u64))
+        .filter(|loaded| *loaded > 0)
+        .min()
 }
 
 /// What a runtime may be asked to leave out for one invocation (MARS `mars/options.exclude`).
@@ -1731,5 +1757,20 @@ mod window_tests {
         assert_eq!(context_window(&backend, Some("absent")), None);
         assert_eq!(context_window(&backend, None), None);
         assert_eq!(context_window(&serde_json::json!({"id": "x"}), Some("llama3.2")), None);
+    }
+
+    /// A local model is judged at the context it is SERVED at, when MARS reports it.
+    #[test]
+    fn a_local_model_is_judged_at_its_served_context() {
+        let capacity = serde_json::json!({"local": {"backend": "local", "local": {"servers": [
+            {"name": "ollama", "models": [
+                {"id": "qwen2.5:7b", "contextLength": 32768, "contextLoaded": 4096},
+                {"id": "idle", "contextLength": 8192, "contextLoaded": null}]},
+            {"name": "lmstudio", "reachable": false}]}}});
+        assert_eq!(served_context(&capacity, "local", Some("qwen2.5:7b")), Some(4096));
+        assert_eq!(served_context(&capacity, "local", Some("idle")), None, "not loaded: not served");
+        assert_eq!(served_context(&capacity, "codex", Some("qwen2.5:7b")), None);
+        assert_eq!(served_context(&capacity, "local", None), None);
+        assert_eq!(served_context(&serde_json::json!({}), "local", Some("qwen2.5:7b")), None);
     }
 }

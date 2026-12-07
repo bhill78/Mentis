@@ -16,6 +16,6 @@ assert.equal(sendKey({ key: 'a', ctrlKey: true }), null)
 
 const src = readFileSync(fileURLToPath(new URL('../src/fluid/Composer.tsx', import.meta.url)), 'utf8')
 assert.ok(!/if \(e\.key === 'Enter'\) \{ e\.preventDefault\(\); void go\(\)/.test(src), 'no plain-Enter send left in the Fluid composer')
-assert.ok(src.includes('if (e.nativeEvent.isComposing) return'), 'IME composition still returns before any key handling')
-assert.ok(src.indexOf('if (e.nativeEvent.isComposing) return') < src.indexOf("sendKey(e) === 'record-only'"), 'IME check comes before sending')
+assert.ok(src.includes('routeKey(e, trigger ? paletteKeys.current : null, e.nativeEvent.isComposing)'), 'keys are routed with IME composition first among the sends (routeKey, fluid_composer_integrity_unit)')
+assert.ok(src.indexOf("if (route === 'composing') return") < src.indexOf("route === 'record-only'"), 'IME check comes before sending')
 console.log('fluid composer send key: ok')

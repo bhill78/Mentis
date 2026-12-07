@@ -233,11 +233,12 @@ def estimated_tokens(prompt: str) -> int:
 
 
 def fit_prompt(prompt: str, window, model: str | None, turn: str | None,
-               split: str) -> tuple[str, dict | None]:
+               split: str, source: str = "model") -> tuple[str, dict | None]:
     """THE PROMPT AGAINST THE WINDOW IT IS SENT INTO (`mars::prompt::fit_prompt`).
     A provider given more than its window does not refuse: it cuts, silently,
     and one has been measured keeping the end and dropping the beginning, where
-    the task is. So when the record names the model's context window and the
+    the task is. So when the window is known -- the context a local server serves the model
+    at (`served`), else the catalogue's maximum (`model`) -- and the
     prompt would not fit three quarters of it, nothing is cut here and nothing
     passes silently: the prompt opens with a note naming the request Turn to
     `resolve`, the task stays first after it, and the same pointer closes it.
@@ -247,7 +248,7 @@ def fit_prompt(prompt: str, window, model: str | None, turn: str | None,
     window = int(window)
     tokens = estimated_tokens(prompt)
     fits = tokens <= window // 4 * 3
-    judged = {"context_window": window, "model": model or None,
+    judged = {"context_window": window, "window_source": source, "model": model or None,
               "prompt_chars": len(prompt), "estimated_tokens": tokens,
               "fits": fits}
     if not fits and turn:

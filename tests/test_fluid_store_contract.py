@@ -115,3 +115,27 @@ def test_a_written_post_answers_a_receipt_of_what_it_received(tmp_path):
     assert commands.received({"parts": [{"type": "text", "text": "a"}, {"type": "image", "ref": "adm-1"},
                                         {"type": "topic", "ref": "ent-1", "text": "#b"}]})[
         "parts_text_chars"] == 3
+
+
+def test_a_lone_surrogate_never_breaks_the_receipt_of_a_written_post(tmp_path):
+    """R2: JSON admits a lone surrogate; the receipt counts and hashes it as U+FFFD, as the
+    browser's TextEncoder encodes it, and measuring can never fail a post already written."""
+    import hashlib
+    import json
+    body = json.loads('{"text": "a\\ud83d b"}')
+    assert body["text"][1] == "\ud83d", "JSON admits the lone surrogate"
+    got = commands.received(body)
+    assert got == {"parts_text_chars": 4,
+                   "parts_text_sha256": hashlib.sha256("a� b".encode("utf-8")).hexdigest()}
+    st, owner = _state(tmp_path)
+    cid = commands.open_conversation(
+        st, {"author": owner, "op": "test-open-surrogate"}, written_by=lambda: "test")[1]["conversation"]
+    real = commands.received
+    commands.received = lambda body: 1 / 0          # whatever measuring does, the post stands
+    try:
+        status, answer, later = commands.write_post(
+            st, {"conversation": cid, "author": owner, "action": "record-only",
+                 "text": "kept", "op": "test-surrogate"}, written_by=lambda: "test")
+    finally:
+        commands.received = real
+    assert status == 200 and answer["post"] and "received" not in answer
