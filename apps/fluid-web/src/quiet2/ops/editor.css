@@ -1,0 +1,54 @@
+.q-shell .q-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(26, 25, 22, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.q-shell .q-modal {
+  width: min(680px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-pop);
+}
+.q-shell .q-modal-head {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.q-shell .q-modal-head h3 { margin: 0; font-size: 14.5px; }
+.q-shell .q-modal-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.q-shell .q-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 640px) { .q-shell .q-form-grid { grid-template-columns: 1fr; } }
+.q-shell .q-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--text-dim); }
+.q-shell .q-form-grid input, .q-form-grid select {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 12.5px/1.3 var(--font);
+}
+.q-shell .q-form-box {
+  padding: 9px 11px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.q-shell .q-modal-foot { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+.q-shell.q-ops-editor-layer { position:fixed; inset:0; z-index:70; font:400 13px/1.45 var(--font); }
+.q-shell .q-modal-note { margin:0; font-size:12px; color:var(--text-dim); }
+.q-shell .q-modal-body fieldset { display:flex; flex-direction:column; gap:12px; border:0; margin:0; padding:0; min-width:0; }
+.q-shell .q-chk { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; }
+.q-shell .q-ops-spacer { flex:1; }
+.q-shell .q-ops-projection-settings h3 { font-size:13px; }
+
