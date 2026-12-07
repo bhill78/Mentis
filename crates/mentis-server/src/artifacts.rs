@@ -2571,16 +2571,42 @@ pub(crate) fn restrict(
     Ok(id)
 }
 
+/// `artifacts.deleted_handoff(corpus, cv, why, ref)`: why material read only as the Caretaker's
+/// held evidence may not be passed on, or `None`. The Caretaker reads deleted material, marked;
+/// a delegation or a reply would hand it to a reader that sees it as ordinary offered material,
+/// unmarked. Nothing new is built on deleted material (as `delegate::usable` refuses a deleted
+/// Turn reference), so the handoff is refused.
+pub(crate) fn deleted_handoff(rec: &mut Rec<'_, '_>, why: &Py, r: &str) -> R<Option<String>> {
+    if why.get("because").and_then(Py::as_str) != Some("caretaker-held-evidence") {
+        return Ok(None);
+    }
+    let Some((facts, _)) = deleted_marking(rec, r)? else {
+        return Ok(None);
+    };
+    let what = facts.get("what").and_then(Py::as_str).unwrap_or("entry").to_owned();
+    let gone = facts.get("ref").and_then(Py::as_str).unwrap_or("").to_owned();
+    Ok(Some(format!(
+        "it came in on a {what} that has been deleted ({gone}), and nothing new is built on \
+         deleted material"
+    )))
+}
+
 /// What `delegate` asks of an artifact it hands on (`artifacts.reachable`, then
 /// `describe(verify=False)["state"]`, then `artifacts.part(ref, corpus=corpus)`): the Turn part
 /// naming it, or why it is not this execution's to hand on, in Python's words. Only artifacts
 /// this execution may read itself: handing on is not a way to reach bytes one was not given.
 pub(crate) fn handed_part(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
-    if let Err(why_not) = reachable(rec, grant, r)? {
-        return Ok(Err(format!(
-            "{} is not reachable by this execution ({why_not}), so it cannot hand it on",
-            repr(r)?
-        )));
+    let why = match reachable(rec, grant, r)? {
+        Ok(why) => why,
+        Err(why_not) => {
+            return Ok(Err(format!(
+                "{} is not reachable by this execution ({why_not}), so it cannot hand it on",
+                repr(r)?
+            )));
+        }
+    };
+    if let Some(gone) = deleted_handoff(rec, &why, r)? {
+        return Ok(Err(format!("{} cannot be handed on: {gone}", repr(r)?)));
     }
     let body = match rec.held(r)? {
         Possession::Held(body) => body,

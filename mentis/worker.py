@@ -8054,6 +8054,9 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     raise NotPermitted(
                         f"{ref!r} is not reachable by this execution ({why_not}), "
                         f"so it cannot hand it on")
+                gone = artifacts.deleted_handoff(surface.corpus, cv, ok, ref)
+                if gone:
+                    raise NotPermitted(f"{ref!r} cannot be handed on: {gone}")
                 st = artifacts.describe(surface.corpus, ref,
                                         verify=False)["state"]
                 if st != "held":
@@ -8972,6 +8975,12 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                         raise NotPermitted(
                             f"{ref!r} is not reachable by this execution "
                             f"({why_not}), so a reply cannot carry it")
+                    # Deleted material the Caretaker reads, marked, is not
+                    # passed on unmarked (`artifacts.deleted_handoff`).
+                    gone = artifacts.deleted_handoff(surface.corpus, cv, ok, ref)
+                    if gone:
+                        raise NotPermitted(
+                            f"{ref!r} cannot be carried by a reply: {gone}")
             # NOTHING NEW IS BUILT ON DELETED MATERIAL, from here any more than
             # from the owner's own Turn route: a `turn` part names what this answer
             # rests on, and `results` name what answers the request -- both chosen

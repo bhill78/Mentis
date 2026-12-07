@@ -58,11 +58,19 @@ if mode == 'seed':
     original = returned(source, b'Original evidence from A.\n', 'original')
     restricted = returned(private, b'Internal restricted evidence from A.\n', 'restricted')
     unselected = returned(private, b'Unselected evidence from A.\n', 'unselected')
+    # Evidence whose only carrying Turn is soft-deleted: the Caretaker reads it, marked.
+    gone, gone_turn = request(a, other, 'Produce evidence that is later deleted')
+    deleted = returned(gone, b'Deleted evidence from A.\n', 'deleted')
+    from mentis.conversation import versions
+    versions.delete(cv, gone_turn, by=owner, because='soft deletion')
     # Source Work is cancelled: reading its retained evidence must not resume it.
     cv.record_act(actor=owner, act='work-parked', conversation=a, turn=private_turn,
                   caused_by=private, about=[private], detail={'state':'cancelled'})
     parent, parent_turn = request(b, caretaker, 'Investigate A with selected relevant evidence',
                                   detail={'reach':'work'})
+    answer, _ = request(b, caretaker, 'Answer with the evidence from A', detail={'reach':'work'})
+    cv.grant_authority(answer, ['respond'], by=owner, source='granted',
+                       because='fixture: this request answers in B')
     unrelated, unrelated_turn = request(b, builder, 'A later unrelated request',
                                         detail={'reach':'work'})
     discovered_turn = cv.say(b, other, [text('Unrelated discovered work')])
@@ -73,11 +81,13 @@ if mode == 'seed':
     out = dict(owner=owner, caretaker=caretaker, builder=builder, other=other, persona=persona,
                a=a, b=b, source=source, private=private, source_turn=source_turn,
                private_turn=private_turn, original=original, restricted=restricted,
-               unselected=unselected, parent=parent, unrelated=unrelated, discovered=discovered)
+               unselected=unselected, deleted=deleted, gone_turn=gone_turn, answer=answer,
+               parent=parent, unrelated=unrelated, discovered=discovered)
 elif mode == 'start':
     exp, who, exe = sys.argv[3:6]
+    ops = sys.argv[6:]
     asked = cv._act(exp)
-    detail = {'authority': {'scope':'worker', 'organising':[]}}
+    detail = {'authority': {'scope':'organising' if ops else 'worker', 'organising':ops}}
     run = cv.record_act(actor=who, act='execution-started', conversation=asked['conversation'],
                         turn=asked['turn'], caused_by=exp, execution=exe, runtime='fixture',
                         detail=detail)
@@ -138,7 +148,22 @@ fn start(
     who: &str,
     exe: &str,
 ) -> Prepared {
-    let said = fixture(root, "start", &[exp, who, exe], Some(address));
+    start_with(root, address, grants, exp, who, exe, &[])
+}
+
+/// `start`, for a run whose recorded authority also organises `ops` (scope `organising`).
+fn start_with(
+    root: &Path,
+    address: SocketAddr,
+    grants: &NativeGrants,
+    exp: &str,
+    who: &str,
+    exe: &str,
+    ops: &[&str],
+) -> Prepared {
+    let mut args = vec![exp, who, exe];
+    args.extend_from_slice(ops);
+    let said = fixture(root, "start", &args, Some(address));
     let text = |key: &str| said[key].as_str().map(str::to_owned);
     let start = ActRecord {
         id: text("id").unwrap(),
@@ -435,6 +460,49 @@ async fn selected_foreign_and_restricted_evidence_reaches_only_its_work_line() {
     .await;
     assert_eq!(status, 403, "{got}");
     assert!(got.to_string().contains("cannot hand it on"), "{got}");
+    // Deleted evidence: the Caretaker reads it marked, but neither a delegation nor a reply may
+    // pass it on, where its reader would see it as ordinary offered material, unmarked.
+    let (status, got) = call(
+        address,
+        caretaker.token(),
+        "read_artifact",
+        json!({"ref":id("deleted")}),
+    )
+    .await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got["deleted"]["ref"], ids["gone_turn"], "{got}");
+    let (status, got) = call(address, caretaker.token(), "delegate", json!({
+        "participant":id("builder"), "work":"Build on the deleted evidence from A",
+        "op_key":"deleted-handoff", "artifacts":[id("deleted")]
+    })).await;
+    assert_eq!(status, 403, "{got}");
+    let said = got.to_string();
+    assert!(said.contains("cannot be handed on"), "{got}");
+    assert!(said.contains("has been deleted") && said.contains(id("gone_turn")), "{got}");
+    // The reply route, from a Caretaker run whose authority admits `respond`.
+    let answering = start_with(
+        &root,
+        address,
+        &grants,
+        id("answer"),
+        id("caretaker"),
+        "answer-B",
+        &["respond"],
+    );
+    let (status, got) = call(address, answering.token(), "respond", json!({
+        "parts":[{"type":"text","text":"The deleted evidence"},{"type":"file","ref":id("deleted")}],
+        "op_key":"deleted-reply"
+    })).await;
+    assert_eq!(status, 403, "{got}");
+    let said = got.to_string();
+    assert!(said.contains("cannot be carried by a reply"), "{got}");
+    assert!(said.contains("has been deleted") && said.contains(id("gone_turn")), "{got}");
+    // Live evidence still rides in a reply part.
+    let (status, got) = call(address, answering.token(), "respond", json!({
+        "parts":[{"type":"text","text":"The original evidence"},{"type":"file","ref":id("original")}],
+        "op_key":"live-reply"
+    })).await;
+    assert_eq!(status, 200, "{got}");
     let answers = mcp(
         &root,
         address,

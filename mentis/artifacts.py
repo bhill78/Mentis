@@ -1324,7 +1324,9 @@ def reachable(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
 # this serves came in on a Turn or Conversation that has since been deleted;
 # the door marks the answer with it (`mentis.worker._deleted_marking`).
 # Ordinary dispatched agents retain `in_conversation`'s refusal. The designated
-# Caretaker reads held evidence with the same deleted-material marking.
+# Caretaker reads held evidence with the same deleted-material marking, and
+# may not hand deleted material on, by delegation or in a reply
+# (`deleted_handoff`): its reader would see it unmarked.
 #
 # Missing, corrupt and purged answer exactly as they do for any reader. And
 # nothing is recorded: there is no SUPPLIED act for a Quick Ask (see
@@ -1362,6 +1364,23 @@ def _deletion(corpus, ref) -> dict | None:
     kind = (got[0].get("definition") or {}).get("name")
     return {"what": {"contribution": "turn"}.get(kind, kind or "entry"),
             "ref": ref, "when": d.get("at"), "by": d.get("by")}
+
+
+def deleted_handoff(corpus, cv, why: dict, ref) -> str | None:
+    """Why material read only as the Caretaker's held evidence may not be
+    passed on, or None.
+
+    The Caretaker reads deleted material, marked; a delegation or a reply
+    would hand it to a reader that sees it as ordinary offered material,
+    unmarked. Nothing new is built on deleted material (as delegation refuses
+    a deleted Turn reference), so the handoff is refused."""
+    if (why or {}).get("because") != "caretaker-held-evidence":
+        return None
+    gone = deleted_from(corpus, cv, ref)
+    if gone is None:
+        return None
+    return (f"it came in on a {gone['what']} that has been deleted "
+            f"({gone['ref']}), and nothing new is built on deleted material")
 
 
 def deleted_from(corpus, cv, ref) -> dict | None:
