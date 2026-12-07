@@ -1158,5 +1158,10 @@ async fn each_owned_route_takes_the_grant_wording_of_the_door_it_replaced() {
     );
     let bare = text(&exchange(front.address, asked("/api/pulse", false).as_bytes()).await);
     assert!(bare.contains("missing X-Mentis-Client"), "{bare}");
+    for grant in [false, true] {
+        let ops = text(&exchange(front.address, asked("/fluid/api/operations/board", grant).as_bytes()).await);
+        assert!(ops.starts_with("HTTP/1.1 403 "), "{ops}");
+        assert!(ops.contains(if grant { "authorises /api/worker and nothing else" } else { "missing X-Mentis-Client" }), "{ops}");
+    }
     assert!(python.seen.lock().unwrap().is_empty());
 }

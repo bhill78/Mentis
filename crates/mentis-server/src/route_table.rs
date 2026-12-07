@@ -477,6 +477,7 @@ mod tests {
     #[test]
     fn the_shipped_default_retires_python_only_for_the_measured_routes() {
         const RETIRED: &[(&str, &str, &str)] = &[
+            ("ops-board", "GET", "/fluid/api/operations/board"),
             ("pulse", "GET", "/api/pulse"),
             ("conversation-fields", "GET", "/api/conversations/c-1"),
             ("capacity", "GET", "/api/capacity"),
@@ -681,6 +682,7 @@ mod tests {
     fn the_shipped_default_owns_the_window_and_r41_routes() {
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
         for (path, handler) in [
+            ("/fluid/api/operations/board", "ops-board"),
             ("/fluid/api/posts", "posts"),
             (
                 "/fluid/api/collections/conversation",

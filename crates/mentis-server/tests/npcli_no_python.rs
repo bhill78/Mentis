@@ -138,6 +138,12 @@ async fn a_brain_set_up_without_python_is_served_and_says_what_serves_it() {
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("Caretaker"), "{body}");
 
+    let (status, body) = get(address, "/fluid/api/operations/board", &token).await;
+    assert_eq!(status, 200, "Operations is native on a fresh Brain: {body}");
+    let snapshot: Value = serde_json::from_str(&body).unwrap();
+    assert!(snapshot["mentis"]["items"].is_array());
+    assert_eq!(snapshot["meta"]["brain_id"], reader.corpus_id());
+
     // What the console ends is ended on the running server, with no restart.
     let (status, body) = get(address, "/api/owner/sessions", &token).await;
     assert_eq!(status, 200, "{body}");

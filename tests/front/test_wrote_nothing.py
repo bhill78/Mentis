@@ -255,7 +255,7 @@ def test_a_front_only_session_changes_nothing(pristine_brain_copy):
     state, digests = state_of(pristine_brain_copy), digests_of(pristine_brain_copy)
     assert sidecars_of(pristine_brain_copy) == {}, "a copy with sidecars would show nothing about them"
     with pair.running_front(pristine_brain_copy):
-        for path in ("/api/pulse", "/fluid/api/topics?q=load", "/fluid/api/names?ids=ent-nothing",
+        for path in ("/api/pulse", "/fluid/api/topics?q=load", "/fluid/api/names?ids=ent-nothing", "/fluid/api/operations/board",
                      "/"):
             assert pair.get(path)[0] == 200, path
         # Something forwarded, with nothing behind the front to take it: the front only answers.

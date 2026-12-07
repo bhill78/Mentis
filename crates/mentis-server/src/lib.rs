@@ -263,6 +263,7 @@ pub const HANDLERS: &[&str] = &[
     "turn-export",
     "owed",
     "work",
+    "ops-board",
     "work-detail",
     "fluid-work",
     "source-plan",

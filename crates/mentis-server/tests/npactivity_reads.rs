@@ -1746,3 +1746,30 @@ fn activity_reads_are_independent_of_tenfold_unrelated_history() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Operations uses the same kept work and bounded native list adapters. Unrelated tail
+/// appends do not rebuild its work or turn an empty observation into invented activity.
+#[test]
+fn operations_reuses_kept_work_after_unrelated_history() {
+    use mentis_record::write::{ActRecord, Writer, WriterConfig};
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ops-unrelated-{stamp}"));
+    mentis_record::Brain::create(&root).unwrap();
+    let (owner, _) = mentis_install::initialize_new_brain(&root).unwrap();
+    let ctx = context(&root);
+    let first = rust_json(&ctx, "ops-board", "/fluid/api/operations/board", "window=all&enrich=0");
+    assert_eq!(ctx.current_work.stats().builds, 1);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    writer.run(move |tx| {
+        for n in 0..2000 {
+            tx.append_act(&ActRecord {id:format!("opr-unrelated{n:08}"),at:1_900_000_000.0,
+                actor:owner.clone(),act:"ops-fixture-unrelated".into(),..ActRecord::default()})?;
+        }
+        Ok(())
+    }).unwrap();
+    drop(writer);task.join();
+    let after = rust_json(&ctx, "ops-board", "/fluid/api/operations/board", "window=all&enrich=0");
+    assert_eq!(first["mentis"]["items"], after["mentis"]["items"]);
+    assert_eq!(first["mentis"]["counts"], after["mentis"]["counts"]);
+    assert_eq!(ctx.current_work.stats().builds, 1, "unrelated history does not rebuild work");
+}

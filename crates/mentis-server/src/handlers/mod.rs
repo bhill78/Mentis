@@ -44,6 +44,7 @@ mod record_post;
 mod working;
 mod owed;
 pub mod work;
+pub mod ops_board;
 
 pub use crate::pressure::READ_PATIENCE;
 pub(crate) use window::unquoted;
@@ -209,6 +210,7 @@ pub const ROUTES: &[Route] = &[
     export::TURN,
     owed::ROUTE,
     work::ROUTE,
+    ops_board::ROUTE,
     work::DETAIL,
     work::FLUID_WORK,
     source::PLAN,

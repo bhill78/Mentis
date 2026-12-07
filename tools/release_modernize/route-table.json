@@ -1,6 +1,7 @@
 {
   "format": 1,
   "routes": [
+    {"id": "ops-board", "method": "GET", "path": "/fluid/api/operations/board", "owner": "rust", "python_handler": false},
     {
       "id": "pulse",
       "method": "GET",

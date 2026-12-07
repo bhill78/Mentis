@@ -263,7 +263,7 @@ async fn an_exposed_front_answers_api_reads_only_for_a_live_owner_session() {
     let front = up(config(&dir, python, Some(ORIGIN))).await.unwrap();
 
     // Forwarded (Python's) and front-owned reads alike: refused here, never forwarded.
-    for path in ["/api/conversations", "/fluid/api/posts", "/api/pulse"] {
+    for path in ["/api/conversations", "/fluid/api/posts", "/api/pulse", "/fluid/api/operations/board"] {
         let got = ask(front, path, "").await;
         assert!(status(&got).contains("401"), "{path}: {got}");
         assert!(got.contains("OwnerAuthRequired"), "{got}");
