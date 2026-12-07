@@ -228,7 +228,7 @@ def continuation_prompt(*, task: str, authority: dict | None,
 #: How much of the previous run's reply a fresh session is given in full.
 RESTORED_REPLY_MAX = 6000
 #: How much of the request's words a fresh session is given in full.
-RESTORED_REQUEST_MAX = 12000
+RESTORED_REQUEST_MAX = 40000
 
 RESTORATION_HEADING = "# The work as it began, and where your previous run left it"
 #: The heading when the run shown is another participant's (review M4).
@@ -252,13 +252,14 @@ def restoration_block(cv, expectation, *, exclude=None, participant=None) -> str
     edited request or reply is its current text, a deleted one is not restored
     (and a deleted reply is not brought back from the run's `final_text`). The
     request is cut to `RESTORED_REQUEST_MAX` characters, the reply to
-    `RESTORED_REPLY_MAX`. The previous run is the latest one `participant` (the
-    carrier being dispatched) returned; when it has none, the latest run of the
+    `RESTORED_REPLY_MAX`; a cut one names the Turn to `resolve` for the rest.
+    The previous run is the latest one `participant` (the carrier being
+    dispatched) returned; when it has none, the latest run of the
     work is shown, labelled as another participant's, never as "yours"."""
     from mentis.web.dispatch import request_words
     asked = ((request_words(cv, expectation, limit=RESTORED_REQUEST_MAX + 1) or "").strip()
              if expectation else "")
-    said, run, by = "", None, None
+    said, run, by, said_turn = "", None, None, None
     try:
         starts = [a for a in cv.history(caused_by=expectation)
                   if a.get("act") == _STARTED and a.get("id") != exclude]
@@ -272,6 +273,7 @@ def restoration_block(cv, expectation, *, exclude=None, participant=None) -> str
                 words = _turn_words(cv, end.get("turn"))
                 said = (str((end.get("detail") or {}).get("final_text") or "")
                         if words is None else words)
+                said_turn = end.get("turn") if words is not None else None
                 break
     except Exception:                                     # noqa: BLE001
         said = ""
@@ -283,12 +285,19 @@ def restoration_block(cv, expectation, *, exclude=None, participant=None) -> str
              "What follows is restored from the record so you can continue it."]
     if asked:
         acut = asked[:RESTORED_REQUEST_MAX]
-        lines += ["", "The request this work carries, as it now reads"
-                  + (f" (cut to the first {RESTORED_REQUEST_MAX} characters)"
-                     if len(asked) > len(acut) else "") + ":", "", acut]
+        try:
+            asked_turn = (cv._act(expectation) or {}).get("turn")
+        except Exception:                                 # noqa: BLE001
+            asked_turn = None
+        anote = ""
+        if len(asked) > len(acut):
+            anote = (f" (cut to the first {RESTORED_REQUEST_MAX} characters"
+                     + (f"; read all of it with `resolve {asked_turn}`" if asked_turn else "") + ")")
+        lines += ["", f"The request this work carries, as it now reads{anote}:", "", acut]
     if said:
         cut = said[:RESTORED_REPLY_MAX]
-        cutnote = (f", cut to the first {RESTORED_REPLY_MAX} characters"
+        cutnote = ((f", cut to the first {RESTORED_REPLY_MAX} characters"
+                    + (f"; read all of it with `resolve {said_turn}`" if said_turn else ""))
                    if len(said) > len(cut) else "")
         if not theirs:
             head = f"What your previous run of it replied (run {run}{cutnote}):"

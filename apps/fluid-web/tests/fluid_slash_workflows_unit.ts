@@ -51,7 +51,7 @@ eq(shown('/form'), ['form'], '/form still matches forms')
 eq(shown('/poll'), ['form'], 'command keywords still match')
 
 // 3. paths and fall-through
-eq(shown('/usr/bin'), [], '/usr/bin opens nothing pickable, so Enter falls through and sends')
+eq(shown('/usr/bin'), [], '/usr/bin opens nothing pickable, so Enter falls through to the textarea')
 eq(shown('see /usr/bin/env'), [], 'mid-sentence path likewise')
 eq(shown('//C:\\Work\\notes'), null, '//C:\\ opens no slash palette')
 eq(shown('open //C:\\Work'), null, 'mid-sentence //C:\\ opens no slash palette')

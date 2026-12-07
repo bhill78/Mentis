@@ -935,6 +935,23 @@ def asks_back(words) -> bool:
     return w.endswith("?") or first in _ASKING
 
 
+#: How much of the owner's own words a restate quotes (`OWNER_SAID_MAX` in
+#: the server's `resumption.rs`).
+OWNER_SAID_MAX = 2000
+
+
+def _owner_words(words, reply=None) -> str:
+    """The owner's own words as a restate quotes them (`resumption::owner_words`):
+    stripped, and cut at `OWNER_SAID_MAX` characters with the cut said, naming
+    the reply Turn that holds the rest."""
+    words = (words or "").strip()
+    if len(words) <= OWNER_SAID_MAX:
+        return words
+    rest = f"; resolve {reply} for the rest" if reply else ""
+    return (f"{words[:OWNER_SAID_MAX]}\u2026 [cut at {OWNER_SAID_MAX} of "
+            f"{len(words)} characters{rest}]")
+
+
 def unanswerable_as_asked(cv, form) -> list[dict]:
     """THE QUESTIONS OF A CLOSED FORM THE OWNER COULD NOT ACT ON AS ASKED
     (C5): each withdrawn with a reason, and each answered in their own words
@@ -946,13 +963,13 @@ def unanswerable_as_asked(cv, form) -> list[dict]:
         w, a = q.get("withdrawn"), q.get("answer")
         if isinstance(w, dict) and (w.get("because") or "").strip():
             out.append({"question": q["expectation"], "why": "withdrawn",
-                        "owner_said": w["because"].strip()[:2000]})
+                        "owner_said": _owner_words(w["because"], w.get("reply"))})
         elif a and a.get("words") and a.get("reply"):
             got = cv.corpus.read([a["reply"]])
             said = flow_text(((got[0].get("body") or {}) if got else {}).get("parts"))
             if asks_back(said):
                 out.append({"question": q["expectation"], "why": "asked-back",
-                            "owner_said": said.strip()[:2000]})
+                            "owner_said": _owner_words(said, a["reply"])})
     return out
 
 

@@ -385,6 +385,18 @@ def test_a_decision_under_a_replied_past_round_says_so(world, told):
 
 # -- 6. retrieval polish -------------------------------------------------------------------
 
+def test_a_post_preview_is_marked_whenever_the_post_holds_more_than_it_shows():
+    from mentis.worker import _post_preview
+    assert _post_preview("One line.") == "One line."
+    assert _post_preview("\n  One line.  \n\n") == "One line."
+    assert _post_preview("Short first line.\nAnd a second.") == "Short first line.\u2026"
+    assert _post_preview("Head\r\n\r\nmore") == "Head\u2026"
+    assert _post_preview("x" * 250) == "x" * 199 + "\u2026"
+    assert _post_preview("x" * 200) == "x" * 200
+    assert _post_preview("x" * 200 + "\nmore") == "x" * 199 + "\u2026"
+    assert _post_preview("") == "" and _post_preview(" \n \n") == ""
+
+
 def test_history_of_a_conversation_gives_posts(world, told):
     from mentis.web import _surface
     w = _incident(world)

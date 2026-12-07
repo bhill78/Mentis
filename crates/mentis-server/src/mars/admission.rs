@@ -42,6 +42,9 @@ pub struct PreviousReply {
     /// Who replied, by name, when it was not the participant being dispatched.
     pub by: Option<String>,
     pub text: String,
+    /// The reply Turn the text was read from, so a cut reply names what to `resolve`; `None`
+    /// when it came from the run's own `final_text`.
+    pub turn: Option<String>,
 }
 
 /// A fresh run of work whose session was stopped for a narrowed consent (`work-restarted`).
@@ -1412,6 +1415,7 @@ fn previous_reply(
             Some(turn) => turn_words(rec, turn)?,
             None => None,
         };
+        let turn = words.as_ref().and(end.turn.clone());
         let text = match words {
             Some(words) => words,
             None => end
@@ -1437,6 +1441,7 @@ fn previous_reply(
             participant: actor,
             by,
             text,
+            turn,
         }));
     }
     Ok(None)

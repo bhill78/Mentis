@@ -202,6 +202,39 @@ def test_the_asker_is_told_to_restate_through_the_existing_resumption(world, how
     assert [s for s in world["sent"] if "restate the request" in s.get("work", "")]
 
 
+def test_owner_words_over_the_quote_limit_are_cut_with_the_cut_said():
+    from mentis.conversation.posting import OWNER_SAID_MAX, _owner_words
+    assert _owner_words("  Why?  ", "ent-reply") == "Why?"
+    exact = "\u00e9" * OWNER_SAID_MAX
+    assert _owner_words(exact, "ent-reply") == exact
+    long = "\u00e9" * OWNER_SAID_MAX + "TAIL"
+    assert _owner_words(long, "ent-reply") == (
+        "\u00e9" * OWNER_SAID_MAX
+        + "\u2026 [cut at 2000 of 2004 characters; resolve ent-reply for the rest]")
+    assert _owner_words(long, None) == (
+        "\u00e9" * OWNER_SAID_MAX + "\u2026 [cut at 2000 of 2004 characters]")
+
+
+@pytest.mark.parametrize("how", ["withdraw", "asked-back"])
+def test_long_owner_words_reach_the_asker_cut_with_the_reply_to_resolve(world, how):
+    cv, cid, parent, made, turn = _asked(world)
+    said = ("I can't act on this: " if how == "withdraw" else "How do I do this? ") + "x" * 2500
+    chose = {"expectation": made["expectation"],
+             **({"withdraw": True} if how == "withdraw" else {"words": True})}
+    got = post(world, f"/api/conversations/{cid}/turns", {
+        "author": world["who"]["@brian"], "text": said, "action": "record-only",
+        "replies_to": turn, "chose": chose})
+    assert "error" not in got, got
+    [restate] = _resumed(cv, parent)["detail"]["event"]["restate"]
+    owner_said = restate["owner_said"]
+    assert owner_said.startswith(said[:2000] + "\u2026 [cut at 2000 of %d characters; resolve ent-"
+                                 % len(said)), owner_said
+    assert owner_said.endswith(" for the rest]")
+    reply = owner_said.rsplit("resolve ", 1)[1].split(" ", 1)[0]
+    assert said in "".join(p.get("text", "") for p in
+                                ((cv.corpus.read([reply])[0].get("body") or {}).get("parts") or ()))
+
+
 def test_an_ordinary_answer_in_words_asks_nobody_to_restate(world):
     cv, cid, parent, made, turn = _asked(world)
     got = post(world, f"/api/conversations/{cid}/turns", {

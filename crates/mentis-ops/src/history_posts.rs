@@ -30,6 +30,29 @@ pub const STATEMENTS: [&str; 1] = [POSTS];
 const NOTE: &str = "posts, newest first; read one in full with resolve. Who ran what, on which \
      runtime and model, and the permission bookkeeping are history view=acts.";
 
+/// `_post_preview` (`mentis/worker.py`): the first line of a post that says anything, at most
+/// `most` characters, ending in an ellipsis whenever the post holds more than what is shown -- a
+/// longer first line, or any line after it -- so a long post never looks complete.
+fn preview(text: &str, most: usize) -> String {
+    let mut lines = python::lines(text)
+        .map(python::strip)
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let more = lines.next().is_some();
+    let length = first.chars().count();
+    if length <= most && !more {
+        return first.to_owned();
+    }
+    if length < most {
+        return format!("{first}\u{2026}");
+    }
+    let mut cut: String = first.chars().take(most - 1).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
 struct Post {
     id: String,
     at: f64,
@@ -131,7 +154,7 @@ pub fn history_posts(
         } else {
             let body = pyjson::loads(&reading.body_json)
                 .ok_or_else(|| forward("a body this can't read"))?;
-            let said = python::first_line(&crate::post_search::flow_text(&body)?, 200);
+            let said = preview(&crate::post_search::flow_text(&body)?, 200);
             row.set("said", Py::str(said));
         }
         rows.push(row);
@@ -145,4 +168,30 @@ pub fn history_posts(
         ("not_returned", Py::int(matched - returned)),
         ("note", Py::str(NOTE)),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview;
+
+    #[test]
+    fn a_preview_is_marked_whenever_the_post_holds_more_than_it_shows() {
+        assert_eq!(preview("One line.", 200), "One line.");
+        assert_eq!(preview("\n  One line.  \n\n", 200), "One line.");
+        assert_eq!(
+            preview("Short first line.\nAnd a second.", 200),
+            "Short first line.\u{2026}"
+        );
+        assert_eq!(preview("Head\r\n\r\nmore", 200), "Head\u{2026}");
+        let long = "x".repeat(250);
+        assert_eq!(preview(&long, 200), format!("{}\u{2026}", "x".repeat(199)));
+        let exact = "x".repeat(200);
+        assert_eq!(preview(&exact, 200), exact);
+        assert_eq!(
+            preview(&format!("{exact}\nmore"), 200),
+            format!("{}\u{2026}", "x".repeat(199))
+        );
+        assert_eq!(preview("", 200), "");
+        assert_eq!(preview(" \n \n", 200), "");
+    }
 }
