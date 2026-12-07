@@ -33,6 +33,7 @@ import {
   bodyOf,
   emptyDraft,
   isEmpty,
+  partsOf,
   sendsNothing,
   shiftMarks,
   withRef,
@@ -85,6 +86,7 @@ import { draggedOf } from './conversation/linkDrop'
 import { ObjectRefCard } from './render/ObjectRefPart'
 import { agentLine, turnRefPart, type ObjectRefPart } from './render/objectRef'
 import { sendKey } from './composer/sendKey'
+import { editorDiffers, editorMessage, partsDiffer, partsMessage, receiptDiffers, receiptMessage, receiptOf } from './composer/integrity'
 
 
 const newOp = () => `fluid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -621,6 +623,15 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const go = async (as?: Action) => {
     if (busy || nothingToSend || !me) return
     if (sending) { setErr('still sending an attachment to Mentis'); return }
+    /* WHAT IS SENT IS WHAT IS SHOWN (composer/integrity.ts). The post is built
+       from the draft's words; the owner reads the editor. Where the two
+       differ, nothing is sent and the editor's text becomes the draft, so the
+       next send is exactly what is on screen. */
+    const shown = box.current ? box.current.value : null
+    const differs = editorDiffers(shown, draft.text)
+    if (differs) { setText(shown as string); setErr(editorMessage(differs)); return }
+    const spelled = draft.text !== '' ? partsDiffer(partsOf(draft.text, draft.marks), draft.text) : null
+    if (spelled) { setErr(partsMessage(spelled)); return }
     if (draft.attached.some((a) => a.state === 'failed')) { setErr('an attachment did not reach Mentis; remove it or attach it again'); return }
     setBusy(true)
     setErr(null)
@@ -693,11 +704,21 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
          so a server that has come to serve another Brain since refuses the post
          itself rather than recording those values in that Brain's Work. A body
          carrying nothing scoped names no Brain and goes as it always did. */
-      const got = await sendPost(body, d, ready.brain) as { post: Id; [more: string]: unknown }
+      const sent = await receiptOf(body.parts, body.text)
+      const got = await sendPost(body, d, ready.brain) as { post: Id; received?: unknown; [more: string]: unknown }
+      /* WHAT ARRIVED IS WHAT WAS SENT: the door's receipt against the same
+         measure of this body. A difference keeps the words here, under a new
+         key so sending them again is a new post, and says so. */
+      const lost = receiptDiffers(sent, got.received)
       for (const a of draft.attached) if (a.preview?.startsWith('blob:')) URL.revokeObjectURL(a.preview)
-      dropDraft(where)
       settling.current = newOp()
-      setDraftState(emptyDraft())
+      if (lost) {
+        op.current = newOp()
+        setErr(receiptMessage(lost))
+      } else {
+        dropDraft(where)
+        setDraftState(emptyDraft())
+      }
       setPreview(false)
       setMenu(false)
       onClearReply()
@@ -722,8 +743,14 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (trigger && paletteKeys.current && paletteKeys.current(e)) { e.preventDefault(); return }
+    /* THE SEND KEYS SEND, palette open or not. A palette took Ctrl/⌘ Enter
+       as "pick": it rewrote the token at the caret -- a trailing `/word`
+       dropped, `@Rev` or `#Ops` completed, a Topic created -- and sent
+       nothing (reproduced, instr-integrity repro-before). Sending closes the
+       palette and sends the words exactly as written. */
+    if (trigger && paletteKeys.current && sendKey(e) === null && paletteKeys.current(e)) { e.preventDefault(); return }
     if (e.nativeEvent.isComposing) return
+    if (trigger && sendKey(e) !== null) { answered.current = { start: trigger.start, name: trigger.query, exact: true }; setTrigger(null) }
     if (sendKey(e) === 'record-only') { e.preventDefault(); void go('record-only'); return }
     if (e.ctrlKey || e.metaKey) {
       const m = markOf(e)
@@ -1089,7 +1116,11 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
             onChange={onChange}
             onSelect={reprobe}
             onClick={reprobe}
-            onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.length) { e.preventDefault(); attach(fs) } }}
+            /* A PASTE WITH FILES attaches them; its WORDS still land in the
+               text. Office and some browsers put an image of copied text on
+               the clipboard beside the text itself, and taking only the files
+               dropped every word of the paste (instr-integrity repro). */
+            onPaste={(e) => { const fs = [...e.clipboardData.files]; if (!fs.length) return; if (!e.clipboardData.getData('text/plain')) e.preventDefault(); attach(fs) }}
             onKeyDown={onKeyDown}
           />
         )}

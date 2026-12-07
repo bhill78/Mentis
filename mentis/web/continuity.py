@@ -195,9 +195,79 @@ RESUME_NOTICE = (
     "this workspace, the consent, and what this run may do.")
 
 
+def request_pointer(turn: str | None, request: str) -> str | None:
+    """THE REQUEST, POINTED AT, in a continuation (the Rust twin is
+    `mars::prompt::request_pointer`). A resumed session is not sent the request
+    again, and a runtime may have compacted or summarised the session since the
+    run read it -- Mentis is not told when it does. So every continuation names
+    the request Turn, its length, and how to read it in full. None with no Turn
+    to name."""
+    if not turn:
+        return None
+    asked = (request or "").strip()
+    size = f" ({len(asked)} characters)" if asked else ""
+    return (f"The request this work carries is Turn {turn}{size}. This "
+            "continuation does not repeat it. If your runtime compacted or "
+            "summarised this session since you read it, or you are not sure you "
+            "still hold all of it word for word, read it again in full with "
+            f"`resolve {turn}` before you continue.")
+
+
+def task_record(work: str, turn: str | None, source: str) -> dict:
+    """WHAT A RUN WAS GIVEN AS ITS TASK, recorded on its start (the Rust twin is
+    `mars::prompt::task_record`): the words placed under "# Your task" (without
+    the post replied to or a step's `Done when`), counted in characters and
+    hashed (SHA-256 of their UTF-8); the request Turn they came for; and where
+    they came from -- the request itself, or the words a resumption was told.
+    The record keeps only digests of whole prompts, so without this "did the run
+    get the whole request?" could be answered only by composing it again."""
+    placed = (work or "").strip("\n")
+    return {"turn": turn or None, "source": source, "chars": len(placed),
+            "sha256": hashlib.sha256(placed.encode("utf-8")).hexdigest()}
+
+
+def estimated_tokens(prompt: str) -> int:
+    """What Mentis counts a prompt as before sending it: its UTF-8 bytes over
+    three, rounded up -- deliberately high (`mars::prompt::estimated_tokens`)."""
+    return -(-len(prompt.encode("utf-8")) // 3)
+
+
+def fit_prompt(prompt: str, window, model: str | None, turn: str | None,
+               split: str) -> tuple[str, dict | None]:
+    """THE PROMPT AGAINST THE WINDOW IT IS SENT INTO (`mars::prompt::fit_prompt`).
+    A provider given more than its window does not refuse: it cuts, silently,
+    and one has been measured keeping the end and dropping the beginning, where
+    the task is. So when the record names the model's context window and the
+    prompt would not fit three quarters of it, nothing is cut here and nothing
+    passes silently: the prompt opens with a note naming the request Turn to
+    `resolve`, the task stays first after it, and the same pointer closes it.
+    Answers the prompt and what was judged (None when no window is known)."""
+    if isinstance(window, bool) or not isinstance(window, (int, float)) or window <= 0:
+        return prompt, None
+    window = int(window)
+    tokens = estimated_tokens(prompt)
+    fits = tokens <= window // 4 * 3
+    judged = {"context_window": window, "model": model or None,
+              "prompt_chars": len(prompt), "estimated_tokens": tokens,
+              "fits": fits}
+    if not fits and turn:
+        head = ("# Read this first: this prompt may not fit\n\n"
+                f"This prompt is about {tokens} tokens, and the model it is sent "
+                f"to has a context window of {window} tokens, so part of it may "
+                f"be cut before it reaches you. Your task is the request Turn "
+                f"{turn}. If anything below seems missing or cut, read it in "
+                f"full with `resolve {turn}` before you act on it.")
+        tail = ("(The end of this prompt. If its beginning did not reach you, "
+                f"your task is the request Turn {turn}: read it in full with "
+                f"`resolve {turn}`.)")
+        prompt = split.join([head, prompt, tail])
+    return prompt, judged
+
+
 def continuation_prompt(*, task: str, authority: dict | None,
                         authority_line: str | None, consent_text: str,
-                        closing: str, split: str) -> str:
+                        closing: str, split: str,
+                        pointer: str | None = None) -> str:
     """What a resumed session is sent. `task` is the opening task block (the
     resume text, with the owner's follow-ups and what returned), `closing`
     the closing block, which stays last. `consent_text` is everything about
@@ -218,7 +288,7 @@ def continuation_prompt(*, task: str, authority: dict | None,
              "needs `coordinate`.")
     if authority_line:
         may += "\n\n" + authority_line
-    parts = [RESUME_NOTICE, task, may]
+    parts = [RESUME_NOTICE + ("\n\n" + pointer if pointer else ""), task, may]
     if consent_text.strip():
         parts.append(consent_text.strip())
     parts.append(closing)

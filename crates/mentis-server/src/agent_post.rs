@@ -222,6 +222,14 @@ impl Asked {
             .then(|| crate::objectref::wanted(&self.parts))
     }
 
+    /// WHAT THIS DOOR RECEIVED, as a receipt the sender can check (`fluid.commands.received`):
+    /// the words of every part that carries any, joined in order, counted in characters and
+    /// hashed (SHA-256 of their UTF-8). A composer compares it with what it sent, so text lost
+    /// between the editor and the record can't pass unnoticed.
+    pub fn received(&self) -> Py {
+        received_of(self.parts.iter().filter_map(|part| part.get("text").and_then(Py::as_str)))
+    }
+
     fn action(&self) -> &'static str {
         match self.action {
             Action::AskParticipant => ACTION,
@@ -229,6 +237,19 @@ impl Asked {
             Action::RecordOnly(_) => RECORD_ONLY,
         }
     }
+}
+
+/// The receipt of some words: `{"parts_text_chars": n, "parts_text_sha256": hex}` over the
+/// pieces joined, `n` in Unicode characters as Python's `len` counts them.
+pub fn received_of<'a>(pieces: impl Iterator<Item = &'a str>) -> Py {
+    use sha2::{Digest, Sha256};
+    let words: String = pieces.collect();
+    let digest = Sha256::digest(words.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    dict([
+        ("parts_text_chars", Py::Int(words.chars().count().to_string())),
+        ("parts_text_sha256", Py::str(hex)),
+    ])
 }
 
 /// What one call came to.
@@ -243,6 +264,8 @@ pub struct Posted {
     pub resumed: Vec<(String, String)>,
     /// The Conversation's current name.
     pub home_name: String,
+    /// What the door received ([`Asked::received`]), answered to the sender to check.
+    pub received: Py,
 }
 
 #[derive(Clone, Debug)]
@@ -2505,6 +2528,7 @@ fn decide_post(
                 dispatch: Vec::new(),
                 resumed: Vec::new(),
                 home_name: home_name(rec, cid)?,
+                received: asked.received(),
             })));
         }
         Some(Err(body)) => return Ok(Decision::Refused { status: 422, body }),
@@ -2936,6 +2960,7 @@ fn decide_post(
         dispatch: handed,
         resumed,
         home_name,
+        received: asked.received(),
     })))
 }
 
@@ -2961,6 +2986,7 @@ pub fn answer(conversation: &str, posted: &Posted, cursor: Option<Py>) -> Py {
         out.push(("cursor".into(), cursor));
     }
     out.push(("operation".into(), operation.clone()));
+    out.push(("received".into(), posted.received.clone()));
     Py::Dict(out)
 }
 

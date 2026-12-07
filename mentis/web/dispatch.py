@@ -562,13 +562,35 @@ def _attach_answer_forms(cv, execution, reply, participant) -> dict:
     return {}
 
 
+def _context_window(svc, runtime, model) -> int | None:
+    """THE CONTEXT WINDOW THE RUNTIME'S CATALOGUE RECORDS for `model`
+    (`contextWindow` of its row in `modelCatalogue.models`, by id or alias; the
+    Rust twin is `mars::production::context_window`). None when no model is
+    known or the catalogue says nothing."""
+    if not model:
+        return None
+    try:
+        backend = svc._backend(runtime) or {}
+    except Exception:                                     # noqa: BLE001
+        return None
+    rows = ((backend.get("modelCatalogue") or {}).get("models") or [])
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and (row.get("id") == model
+                                      or model in (row.get("aliases") or [])):
+            window = row.get("contextWindow")
+            if isinstance(window, bool) or not isinstance(window, (int, float)) or window <= 0:
+                return None
+            return int(window)
+    return None
+
+
 def _started_act(cv, participant, conversation, turn, instance, selection,
                  svc, before, new_instance, runtime, model, effort,
                  expectation=None, because=None, authority=None,
                  binding=None, requires=(), requires_from=None,
                  persona=None, routed=None, provenance=None,
                  timing=None, session_note=None, execution_mode=None,
-                 work_requirements=None) -> str:
+                 work_requirements=None, task=None) -> str:
     """The act that says work began here, and on what continuity.
 
     `caused_by` IS THE EXPECTATION, AND IT USED TO BE NOTHING AT ALL. Without
@@ -678,6 +700,10 @@ def _started_act(cv, participant, conversation, turn, instance, selection,
                 # required, as it always was.
                 **({"requires": list(requires)} if requires else {}),
                 **({"requires_from": requires_from} if requires_from else {}),
+                # WHAT "# Your task" HOLDS (`continuity.task_record`): its length
+                # and SHA-256 and the request Turn it came for, so whether the run
+                # was given the whole request can be checked against the record.
+                **({"task": task} if task else {}),
                 "selected_runtime": selection.runtime,
                 "selection_inputs": selection.inputs,
                 "selection_because": " · ".join(selection.because)
@@ -3566,6 +3592,9 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                     requires_from=requires_from, persona=persona,
                     routed=routed_record, provenance=provenance,
                     work_requirements=work_req,
+                    task=_continuity.task_record(
+                        work, (cv._act(expectation) or {}).get("turn") if expectation else turn,
+                        "resumption" if resumed_from else "request"),
                     timing=clock.record(),
                     session_note=_continuity.start_note(
                         resume, resume_why, resumed_from),
@@ -3929,6 +3958,18 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                              + ([continued_notice] if continued_notice else [])
                              + ([notes] if notes else [])
                              + [reply, _closing_block(work, done_when)])
+        # THE PROMPT AGAINST THE MODEL'S WINDOW (`continuity.fit_prompt`):
+        # never cut here, and never sent past the window unmarked.
+        try:
+            fit_model = (getattr(instance, "requested_model", None)
+                         or (selection.inputs or {}).get("effective_model")
+                         or selection.model)
+            payload, _fit = _continuity.fit_prompt(
+                payload, _context_window(svc, instance.runtime, fit_model),
+                fit_model, (cv._act(expectation) or {}).get("turn") if expectation else turn,
+                SPLIT)
+        except Exception:                                 # noqa: BLE001
+            traceback.print_exc()
         clock.step("payload_built")
 
         # THE CONTINUATION (WS-P), for a run that asks to continue its earlier
@@ -3942,11 +3983,17 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             told_now = situation.strip("\n")
             if told_now.startswith("---\n"):
                 told_now = told_now[4:].lstrip("\n")
+            # THE REQUEST, POINTED AT (`continuity.request_pointer`): the
+            # session is not sent it again, and may have been compacted since.
+            asked_turn = ((cv._act(expectation) or {}).get("turn")
+                          if expectation else None)
             continuation = _continuity.continuation_prompt(
                 task=_task_block(work, done_when, replying),
                 authority=authority, authority_line=wf_line,
                 consent_text=told_now,
-                closing=_closing_block(work, done_when), split=SPLIT)
+                closing=_closing_block(work, done_when), split=SPLIT,
+                pointer=_continuity.request_pointer(
+                    asked_turn, request_words(cv, expectation) if asked_turn else ""))
 
         # THE OWNER'S STOP, ONCE MORE, AT THE LAST MOMENT (found by review):
         # a stop landing after the start was written but before this process

@@ -476,6 +476,7 @@ pub fn compose_with_objects(
         Ok(dispatch) => dispatch
             .with_disciplines(disciplines)
             .with_said_work(said.work.clone())
+            .with_task(prompt.task.clone())
             .with_said_deadline(said),
         Err(error) => {
             let (stage, because) =

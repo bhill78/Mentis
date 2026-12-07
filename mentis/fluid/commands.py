@@ -326,7 +326,25 @@ def write_post(st, body: dict, *, written_by, _request=False) -> tuple[int, dict
                               written_by=written_by, _managed=_request)
     if "error" in out:
         return out.get("status", 422), {**out, "refused": True}, []
-    return 200, _posted(st, cid, out), later
+    return 200, {**_posted(st, cid, out), "received": received(operation)}, later
+
+
+def received(body: dict) -> dict:
+    """WHAT THIS DOOR RECEIVED, as a receipt the sender can check (the Rust
+    door's `Asked::received`): the words of every part that carries any,
+    joined in order -- the post's `text` as its one part when it sent no
+    parts -- counted in characters and hashed (SHA-256 of their UTF-8). A
+    composer compares it with what it sent, so text lost between the editor
+    and the record can't pass unnoticed."""
+    import hashlib
+    parts = body.get("parts") if isinstance(body.get("parts"), list) else []
+    if not parts:
+        text = body.get("text")
+        parts = [{"type": "text", "text": text if isinstance(text, str) else ""}]
+    words = "".join(p["text"] for p in parts
+                    if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return {"parts_text_chars": len(words),
+            "parts_text_sha256": hashlib.sha256(words.encode("utf-8")).hexdigest()}
 
 
 def _posted(st, cid, out) -> dict:

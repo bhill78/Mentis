@@ -92,3 +92,26 @@ def test_decision_form_on_post_names_and_updates_that_post(tmp_path):
     reread = route(st, "/fluid/api/posts", {"ids": [post]})
     assert reread["posts"][0]["decision_forms"] == [form]
 
+
+
+def test_a_written_post_answers_a_receipt_of_what_it_received(tmp_path):
+    """INSTRUCTION INTEGRITY: the post door answers what it received -- the words of every part
+    that carries any, in order, counted in characters and hashed -- so the composer can see a
+    loss between the editor and the record (the Rust door's `Asked::received`)."""
+    import hashlib
+    st, owner = _state(tmp_path)
+    cid = commands.open_conversation(
+        st, {"author": owner, "op": "test-open-receipt"}, written_by=lambda: "test")[1]["conversation"]
+    words = "## Instruction\n\nDetermine whether adapting it is worth it — ü😀.\n" * 120
+    status, answer, _ = commands.write_post(
+        st, {"conversation": cid, "author": owner, "action": "record-only", "text": words,
+             "parts": [{"type": "text", "text": words}], "op": "test-receipt"},
+        written_by=lambda: "test")
+    assert status == 200, answer
+    assert answer["received"] == {
+        "parts_text_chars": len(words),
+        "parts_text_sha256": hashlib.sha256(words.encode("utf-8")).hexdigest()}
+    assert commands.received({"text": "only text"})["parts_text_chars"] == 9
+    assert commands.received({"parts": [{"type": "text", "text": "a"}, {"type": "image", "ref": "adm-1"},
+                                        {"type": "topic", "ref": "ent-1", "text": "#b"}]})[
+        "parts_text_chars"] == 3
