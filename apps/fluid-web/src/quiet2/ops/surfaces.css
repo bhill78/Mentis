@@ -1,0 +1,133 @@
+.q-shell .q-machines-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 12px;
+}
+.q-shell .q-machine-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.q-shell .q-machine-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.q-shell .q-machine-name { font-size: 14px; font-weight: 650; color: var(--text); }
+.q-shell .q-machine-role { font-size: 11.5px; color: var(--text-faint); }
+
+.q-shell .q-metric-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.q-shell .q-metric-box {
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.q-shell .q-meter {
+  height: 6px;
+  width: 100%;
+  border-radius: 3px;
+  background: var(--wash-strong);
+  overflow: hidden;
+}
+.q-shell .q-meter b {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.q-shell .q-meter b.m-live { background: var(--live); }
+.q-shell .q-meter b.m-warn { background: var(--attention); }
+.q-shell .q-meter b.m-fail { background: var(--fail); }
+/* Quiet dock.css hatched pattern for genuinely unreported telemetry */
+.q-shell .q-meter-unreported {
+  height: 6px;
+  width: 100%;
+  border-radius: 3px;
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 4px,
+    color-mix(in srgb, var(--line-strong) 45%, transparent) 4px 6px
+  );
+  border: 1px solid var(--line);
+}
+
+.q-shell .q-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.q-shell .q-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  color: var(--text-dim);
+}
+
+.q-shell .q-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.q-shell .q-table th, .q-table td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.q-shell .q-table th { font: 600 10px/1.2 var(--font); text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); }
+.q-shell .q-table tr:last-child td { border-bottom: none; }
+
+/* ---- Needs You Hygiene ---- */
+.q-shell .q-hygiene-section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+.q-shell .q-hygiene-section summary {
+  padding: 9px 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 12.5px;
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--line);
+}
+.q-shell .q-ny-row {
+  padding: 9px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.q-shell .q-ny-row:last-child { border-bottom: none; }
+
+
+.q-shell .q-surface-scroll { flex:1; min-height:0; overflow:auto; padding:12px 14px 58px; }
+.q-shell .q-ops-policy { margin:10px 0; font-size:12px; color:var(--text-dim); }
+.q-shell .q-ops-bucket-description { font-weight:400; font-size:11.5px; color:var(--text-faint); }
+.q-shell .q-ops-row-title { display:flex; justify-content:space-between; gap:8px; align-items:baseline; font-weight:550; font-size:12.5px; }
+.q-shell .q-ops-row-title .mono { white-space:nowrap; font-weight:400; }
+.q-shell .q-ops-row-meta { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:center; font-size:11.5px; color:var(--text-faint); }
+.q-shell .q-ops-row-actions { display:inline-flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.q-shell .q-ops-machine-status { display:flex; flex-direction:column; align-items:flex-end; gap:4px; font-size:10.5px; }
+.q-shell .q-ops-link-log { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10.5px; }
+.q-shell .q-machine-card summary { cursor:pointer; font-size:12px; color:var(--text-dim); }
+.q-shell .q-metric-box { font-size:12px; }
+.q-shell .q-metric-box .muted { font-size:11px; }
+.q-shell .q-machines-grid { grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr)); }
+.q-shell .q-kicker { font:600 10px/1.2 var(--font); text-transform:uppercase; letter-spacing:.08em; color:var(--text-faint); }
+.q-shell .q-empty { padding:16px; color:var(--text-faint); font-size:12px; }
+.q-shell .q-link-btn { padding:0; border:0; background:none; color:var(--accent); cursor:pointer; font:inherit; }
+
