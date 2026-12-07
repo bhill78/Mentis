@@ -1,0 +1,198 @@
+/* OPERATIONS MONITOR WALLBOARD (Part H). Readable across a room: big
+   numbers, few words, independent panel scrolling, no page growth — and
+   Quiet's own variables for surface, text, line and tones, so light and
+   dark both hold. Dense like the board, never a reporting page. */
+
+.ops-mon {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  height: 100%;
+  padding: 12px 16px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.ops-mon:fullscreen {
+  padding: 20px 28px;
+}
+
+/* ------------------------------- header -------------------------------- */
+
+.ops-mon-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ops-mon-name {
+  font: var(--type-heading, inherit);
+  margin: 0;
+}
+
+.ops-mon-fresh {
+  margin: 0;
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+}
+
+.ops-mon-tools {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.ops-mon-btn {
+  font: var(--type-control, inherit);
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill, 999px);
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.ops-mon-btn:hover { color: var(--text); background: var(--wash); }
+
+.ops-mon-note {
+  margin: 0;
+  font: var(--type-meta, inherit);
+  color: var(--text-dim);
+}
+
+.ops-mon-note.fail { color: var(--fail); }
+
+/* -------------------------------- tiles --------------------------------- */
+
+.ops-mon-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.ops-mon-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--surface-sunken, var(--wash));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg, 10px);
+}
+
+.ops-mon-tile-value {
+  font-size: clamp(26px, 4.5vw, 56px);
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-mon-tile.tone-live .ops-mon-tile-value { color: var(--live, var(--accent)); }
+.ops-mon-tile.tone-attention .ops-mon-tile-value { color: var(--attention); }
+.ops-mon-tile.tone-fail .ops-mon-tile-value { color: var(--fail); }
+
+.ops-mon-tile-label { font: var(--type-section, inherit); color: var(--text-dim); }
+.ops-mon-tile-sub { font: var(--type-meta, inherit); color: var(--text-faint); }
+
+/* -------------------------------- panels -------------------------------- */
+
+.ops-mon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  align-content: stretch;
+}
+
+.ops-mon-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 120px;
+  background: var(--surface-sunken, var(--wash));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg, 10px);
+}
+
+.ops-mon-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-mon-panel-name {
+  margin: 0;
+  font: var(--type-section, inherit);
+  color: var(--text-dim);
+}
+
+.ops-mon-panel.tone-live .ops-mon-panel-name { color: var(--live, var(--accent)); }
+.ops-mon-panel.tone-attention .ops-mon-panel-name { color: var(--attention); }
+.ops-mon-panel.tone-fail .ops-mon-panel-name { color: var(--fail); }
+.ops-mon-panel.tone-dim .ops-mon-panel-name { color: var(--text-faint); }
+
+.ops-mon-panel-count {
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-mon-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.ops-mon-panel-sub {
+  margin: 6px 0 0;
+  font: var(--type-meta, inherit);
+  color: var(--text-dim);
+}
+
+/* --------------------------------- rows ---------------------------------- */
+
+.ops-mon-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  font: var(--type-body-sm, inherit);
+  color: var(--text);
+  background: var(--surface-raised, var(--surface));
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 8px);
+  padding: 5px 8px;
+}
+
+button.ops-mon-row { cursor: pointer; }
+button.ops-mon-row:hover { border-color: var(--line-strong); }
+
+.ops-mon-row-title {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.ops-mon-row-meta { font: var(--type-meta, inherit); color: var(--text-faint); }
+
+.ops-mon-empty,
+.ops-mon-more {
+  margin: 0;
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+}
+
+.ops-mon-foot {
+  margin: 0;
+  font: var(--type-meta, inherit);
+  color: var(--text-faint);
+}
