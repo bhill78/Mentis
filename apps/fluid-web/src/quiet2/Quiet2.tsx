@@ -2940,7 +2940,8 @@ function Quiet2Page() {
         })}
         brand={<BrandMenu clickOnly name={brain.name} atBrain={false} atOperations onOperations={openOperations}
           onSpace={isReal ? () => openSpace() : undefined} onSecurity={securityShown ? () => setSecurityOpen(true) : undefined} />}
-        conversation={(_slot, selected) => { const id = selected ?? realId; return id ? <OpsConversation key={id} conversation={id} working={working} onPosted={onPosted} place={CENTRE} /> : <p className="q-ops-empty">Choose a conversation from this Brain.</p> }} />}
+        conversation={(_slot, selected) => { const id = selected ?? realId; return id ? <OpsConversation key={id} conversation={id} working={working} onPosted={onPosted} place={CENTRE}
+          navigation={{ onEnter: (root, at) => guarded(() => centre.navigate(id, null, () => page.onEnter(root, at))), onBeside: page.onBeside ? (view) => guarded(() => centre.navigate(id, null, () => page.onBeside?.(view))) : null }} /> : <p className="q-ops-empty">Choose a conversation from this Brain.</p> }} />}
       {notice && <p className="q2-notice" role="status">{notice}</p>}
       <LookMaker />
       <Toasts />
