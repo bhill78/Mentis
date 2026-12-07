@@ -174,6 +174,29 @@ body.q2-resizing { cursor: col-resize; user-select: none; }
 .q2-prose td code { white-space: nowrap; }
 .q2-prose img { max-width: 100%; height: auto; }
 
+/* AN HTML BLOCK offers its preview beside its source. Quiet 2 needs these
+   rules of its own: Fluid styles them under .turn-body and Quiet Mark 1 under
+   .qc-body, and without a set here the tabs drew as the bare run-together
+   text "SourcePreview" and the frame fell back to the browser's 304x154
+   default, clipping anything larger. The frame's ground is white whatever the
+   theme -- that is the ground the markup is given in a browser, and a preview
+   that lies about its background is not a preview. */
+.q2-prose .pr-html { margin: .9em 0; max-width: 100%; }
+.q2-prose .pr-html .pr-code { margin-top: 0; }
+.q2-prose .pr-html-bar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.q2-prose .pr-html-bar button {
+  font: 500 .8125rem/1.3 var(--q2-sans); padding: 3px 11px; border: 1px solid var(--line);
+  border-radius: 6px; background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.q2-prose .pr-html-bar button[aria-selected='true'] {
+  background: var(--wash); color: var(--text); border-color: var(--line-strong);
+}
+.q2-prose .pr-html-frame {
+  display: block; width: 100%; height: 420px; border: 1px solid var(--line);
+  border-radius: 8px; background: #fff; resize: vertical; overflow: auto;
+}
+.q2-prose .pr-html-note { margin: 6px 0 0; color: var(--text-dim); font: .8125rem/1.45 var(--q2-sans); }
+
 .q2-block { position: relative; }
 .q2-figure { margin: 1.3em 0; }
 .q2-figure img, .q2-wide img { display: block; width: 100%; height: auto; border-radius: 4px; }

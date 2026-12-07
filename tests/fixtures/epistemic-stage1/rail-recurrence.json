@@ -1,0 +1,92 @@
+{
+  "about": "The Conversation-rail recurrence across production rounds R1/R2/R3, built only from repository commits, docs/rust/PY-RETIREMENT.md and aggregate counters in C:\\Work\\Mentis-env\\test\\run\\front.log. No Brain content, no Brain ids, no owner words: those are in docs/work/abc-stage1/recognition-map.md.",
+  "routes_in_question": [
+    {"id": "fluid-conversations", "method": "GET", "path": "/fluid/api/conversations", "surface": "the Quiet Conversation rail"},
+    {"id": "needs-you-items", "method": "GET", "path": "/fluid/api/needs-you/items", "surface": "Needs You items"}
+  ],
+  "timeline": [
+    {
+      "step": "retirement criterion written",
+      "commit": "fb15130d",
+      "at": "2026-12-04 07:19",
+      "what": "docs/rust/PY-RETIREMENT.md: a compatibility path retires once no-Python acceptance holds, the TEST forward counter for it is zero, and TEST exercised the native operation. 'Measured' is defined as TEST answering the route at least 100 times in the counted span."
+    },
+    {
+      "step": "round 1 retirement",
+      "commit": "587421df",
+      "at": "2026-12-04 07:19",
+      "what": "python_handler: false for 19 routes with 100+ answers and 0 compat forwards in the span, fluid-conversations (4,229 answers) and needs-you-items (4,414) among them.",
+      "counted_span": "from the first start of TEST release 20261202-de82e03-ee9d3742 through the log's end 2026-12-04 07:07"
+    },
+    {
+      "step": "round 1 narrowing",
+      "commit": "ce9f6157",
+      "at": "2026-12-04 09:03",
+      "what": "retirement takes effect only where this front answers the route natively (forwards::retired_route_answered_here). The 15 record-only reads, which include both routes in question, need nothing enabled."
+    },
+    {
+      "step": "R1 reaches production",
+      "release": "20261204-e425b03-5b79733e",
+      "at": "2026-12-04 20:56:34",
+      "what": "first production release carrying the round-1 retirement; from here both routes answer a declined case terminally (422 UnsupportedShape 'case') instead of reaching Python."
+    },
+    {
+      "step": "R2 correction derived",
+      "commits": ["12150873", "6e8de60c", "6bd48e4e"],
+      "at": "2026-12-05 00:25 / 00:28 / 00:31",
+      "what": "the rule: a route stays retired only where its handler declines nothing but another path, or where Python has no handler; every other route keeps its Python fallback while Python is attached. Applied to 17 of the 18 round-2 routes.",
+      "evidence_it_used": "R1's own production front.log still forwarding work:forward:compat:case (19+1), references:forward:compat:case (4) and api-conversations:forwarded (2)",
+      "explicitly_not_applied_to": "the 19 first-round routes. PY-RETIREMENT.md, R2 correction section: 'The 19 first-round routes are unchanged (in production since R1).'"
+    },
+    {
+      "step": "R2 reaches production",
+      "release": "20261205-45e410c-b8c77473",
+      "at": "2026-12-05 08:55:37",
+      "what": "carries the R2 correction for the round-2 routes; both routes in question still retired without fallback."
+    },
+    {
+      "step": "R3 reaches production",
+      "release": "20261206-8c36cae-f5b171d6",
+      "at": "2026-12-06 07:54:10",
+      "what": "both routes still retired without fallback."
+    },
+    {
+      "step": "symptom observed and repaired",
+      "commit": "520683ea",
+      "at": "2026-12-06 08:48",
+      "what": "both route ids dropped from retired_route_answered_here and moved to KEPT_FOR_PYTHON; python_handler restored in route-table.default.json and tools/release_modernize/route-table.json. The no-Python table is unchanged.",
+      "files": [
+        "crates/mentis-server/route-table.default.json",
+        "crates/mentis-server/src/front/forwards.rs",
+        "crates/mentis-server/src/route_table.rs",
+        "tools/release_modernize/route-table.json"
+      ],
+      "not_changed": "no native handler, and docs/rust/PY-RETIREMENT.md was not updated, so its 'The 19 first-round routes are unchanged' sentence ceased to be true at this commit"
+    },
+    {
+      "step": "repair reaches production",
+      "release": "20261206-520683e-37312990",
+      "at": "2026-12-06 08:55:59",
+      "what": "serving record names this release as current for DAY-TO-DAY."
+    }
+  ],
+  "front_log_counters": {
+    "source": "C:\\Work\\Mentis-env\\test\\run\\front.log, read-only; sums of `count` on `event: latency` lines, grouped by the preceding `route table <release>` marker",
+    "whole_file": {
+      "fluid-conversations": 365780,
+      "fluid-conversations:busy": 189,
+      "fluid-conversations:forwarded": 2685,
+      "fluid-conversations:forward:compat:case": 0,
+      "needs-you-items": 165158,
+      "needs-you-items:busy": 3835,
+      "needs-you-items:forwarded": 31031,
+      "needs-you-items:forward:compat:case": 4827
+    },
+    "where_the_compat_cases_sit": "every one of the 4,827 needs-you-items compatibility-case forwards is filed under a release dated 2026-11-29 or 2026-11-30 -- before the first start of 20261202-de82e03-ee9d3742, which is where R1's counted span begins. The same log file therefore already showed that this route's native handler declines real cases; the chosen window excluded all of them.",
+    "rail_route_has_none": "fluid-conversations has no compat:case line anywhere in this log. The only observation of it declining is on DAY-TO-DAY after R3, and DAY-TO-DAY keeps no front.log in C:\\Work\\Mentis-env\\day-to-day (launch.cmd and serving.json only), so that observation cannot be corroborated from a log here."
+  },
+  "what_the_record_would_have_had_to_hold": {
+    "statement": "None of the five live detectors could have noticed this, for a reason upstream of all of them: R1, R2 and R3 left no Mentis request. There is no expectation, no outcome claim and no delivery-failed act for any round, so no run ending ever reached learning::after_run or learning::after_outcome.",
+    "and_even_if_there_had_been": "consider() is asked about one request (learning.rs:2027), and repeated-failure counts failed runs of that same request (learning.rs:1272, reading rec.children(&exp.id)). R1, R2 and R3 would have been three different requests, so the recurrence across rounds is outside what any of the five can see."
+  }
+}

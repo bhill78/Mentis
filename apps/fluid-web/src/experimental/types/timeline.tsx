@@ -83,11 +83,21 @@ function TimelineView({ data, state, set, mode }: RichProps<TL | null, TLState>)
   const put = (s: TLState) => set(tidy(s))
 
   const W = Math.max(280, cw || 640)
-  const pad = Math.max((d.max - d.min) * 0.06, 12 * HOUR)
+  /* The axis is fitted to the span the events actually cover. The padding is
+     a fraction of that span and nothing more: a fixed floor made a short
+     timeline unreadable -- a 102-minute incident was drawn across 25.7 hours
+     and its events occupied 6% of the width. A timeline of a single moment
+     has no span to take a fraction of, so that one case gets a small window
+     around it. */
+  const covered = d.max - d.min
+  const pad = covered > 0 ? covered * 0.06 : 30 * MIN
   const full: [number, number] = [d.min - pad, d.max + pad]
   const [t0, t1] = win ?? full
   const span = t1 - t0
-  const MINSPAN = 2 * HOUR, MAXSPAN = Math.max((full[1] - full[0]) * 4, 2 * DAY)
+  /* The zoom limits scale with the drawing too, so a short timeline can still
+     be zoomed: a fixed 2-hour floor is wider than the whole of one. */
+  const FULL = full[1] - full[0]
+  const MINSPAN = Math.min(2 * HOUR, FULL / 8), MAXSPAN = Math.max(FULL * 4, 2 * DAY)
   const px = (t: number) => ((t - t0) / span) * W
   const zoom = (f: number, at = t0 + span / 2) => {
     const ns = clamp(span * f, MINSPAN, MAXSPAN)
