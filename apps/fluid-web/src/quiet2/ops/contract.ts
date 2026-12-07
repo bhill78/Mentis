@@ -53,11 +53,11 @@ export interface OpsWorkItem {
   group?: string; stage: string; stage_words?: string; stage_source?: string
   stage_evidence?: unknown; state?: string; state_source?: string; status_words?: string
   objective_met?: boolean; met_at?: string | number | null; last_activity_at?: string | number | null
-  decisions_open?: number; executions?: Record<string, unknown>[]; agents?: string[]
-  owner?: string | null; participants?: string[]; workflows?: string[]
+  decisions_open?: number; executions?: Record<string, number>; agents?: string[]
+  owner?: string | null; participants?: string[]; workflows?: string[] | null
   origin?: { conversation?: string; turn?: string; name?: string; [key: string]: unknown }
   replies?: unknown; claim?: unknown; why_unknown?: string; detached?: Record<string, unknown>[]
-  matched_jobs?: Record<string, unknown>[]; blockers?: unknown; detail?: Record<string, unknown>
+  matched_jobs?: Record<string, unknown>[] | null; blockers?: unknown; detail?: Record<string, unknown> | null
   links?: Record<string, string>; is_load_harness?: boolean; test_markers?: string[]; is_test_marked?: boolean
 }
 export interface OpsConversation { id: string; name: string; work_count?: number; post_count?: number; last_activity_ts?: number | null }
@@ -71,7 +71,7 @@ export interface OpsSnapshot {
   mentis: {
     items: OpsWorkItem[]; conversations: OpsConversation[]; participants?: { id: string; alias: string }[]
     workflows?: string[]; counts?: Record<string, number>
-    needs_you_hygiene?: { total: number; bucket_counts: Record<string, number>; buckets: Record<string, unknown[]>; policy?: string }
+    needs_you_hygiene?: { total: number; bucket_counts: Record<string, number>; buckets: Record<string, unknown[]>; policy?: string } | null
     machines_inventory?: { machines: Record<string, unknown>[]; missing_telemetry?: string[] }
     guard?: { paused: boolean; reason?: string }; [key: string]: unknown
   }
