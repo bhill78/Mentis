@@ -355,6 +355,18 @@ pub fn classify_kanban_column(
     if stage == "awaiting_review" {
         return pair("awaiting_review", "Mentis stage=awaiting_review");
     }
+    // Owner feedback 2026-12-07: an open owner decision does not stop execution. Work whose
+    // runs are still going stays in development (its decision is shown on the card and in the
+    // inspector); only work that is actually waiting moves to the owner's column.
+    if stage == "awaiting_owner"
+        && failed == 0
+        && (running > 0 || matches!(state.as_str(), "running" | "continuing"))
+    {
+        return pair(
+            "in_development",
+            format!("Mentis stage=awaiting_owner, state={state} (running; open owner decision)"),
+        );
+    }
     if stage == "awaiting_owner" {
         return if failed > 0 {
             pair(

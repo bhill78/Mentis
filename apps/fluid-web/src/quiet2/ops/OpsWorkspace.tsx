@@ -1,5 +1,5 @@
 /** Integrates the completed ports; component owners keep their own surfaces. */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import OpsPlace from './OpsPlace'
 import Board from './Board'
 import Filters from './Filters'
@@ -13,21 +13,39 @@ import { cloneProjection, defaultProjections, readConfiguration, saveConfigurati
 import { filterWorkItems, type Detail } from './filter'
 import { enrichOpsItems, useOpsSource } from './source'
 import { useOpsConnections } from './OpsConnections'
+import { itemMatchesBoard } from './columns'
 
-type WorkspaceProps = Pick<OpsPlaceProps, 'brainKey' | 'brand' | 'mode' | 'onMode' | 'onExit' | 'onOpenConversation' | 'onLeaveConversation'> & { onOpenInbox: () => void; onSelectConversation?: (id: string) => void; conversation: (slot: OpsSlot, conversation?: string) => import('react').ReactNode }
+/* WHAT THE OWNER WAS LOOKING AT IN OPERATIONS, kept for the page's life per
+   Brain (owner feedback 2026-12-07): going to a conversation in Quiet and
+   coming back finds the same window, filters, selected Work and conversation.
+   The layout and boards are kept by the browser already (projections.ts);
+   each board's scroll by Board.tsx. Nothing here is written anywhere. */
+interface OpsSession { filters: OpsFilters; selected: string | null; conversation?: string }
+const sessions = new Map<string, OpsSession>()
+const START_FILTERS: OpsFilters = { search: '', participant: '', waitFilter: '', window: '48h', hideLoadHarness: true }
+
+type WorkspaceProps = Pick<OpsPlaceProps, 'brainKey' | 'brand' | 'mode' | 'onMode' | 'onExit' | 'onOpenConversation' | 'onLeaveConversation'> & { onOpenInbox: () => void
+  /** Work to locate and inspect, asked for from a Quiet post's Operations mark */
+  focusWork?: string; focusAsked?: number; onSelectConversation?: (id: string) => void; conversation: (slot: OpsSlot, conversation?: string) => import('react').ReactNode }
 export default function OpsWorkspace(props: WorkspaceProps) {
   const [held] = useState(() => readConfiguration(props.brainKey))
   const [configuration, setConfiguration] = useState<OpsConfiguration>(() => held.value ?? { format: 'mentis-operations', version: 1, boards: defaultProjections(), layout: structuredClone(OPS_START_LAYOUT), connections: [] })
   const [error, setError] = useState(held.error)
-  const [filters, setFilters] = useState<OpsFilters>({ search: '', participant: '', waitFilter: '', window: '48h', hideLoadHarness: true })
-  const [selected, setSelected] = useState<string | null>(null)
-  const [conversation, setConversation] = useState<string>()
+  const kept = sessions.get(props.brainKey)
+  const [filters, setFilters] = useState<OpsFilters>(() => kept?.filters ?? START_FILTERS)
+  const [selected, setSelected] = useState<string | null>(() => props.focusWork ?? kept?.selected ?? null)
+  const [conversation, setConversation] = useState<string | undefined>(kept?.conversation)
+  useEffect(() => { sessions.set(props.brainKey, { filters, selected, conversation }) }, [props.brainKey, filters, selected, conversation])
+  /* A POST'S OPERATIONS MARK, pressed while Operations is already open (its
+     conversation pane), locates the Work it names: inspected at once */
+  useEffect(() => { if (props.focusWork) setSelected(props.focusWork) }, [props.focusWork, props.focusAsked])
   const [editor, setEditor] = useState<{ projection?: OpsProjection } | null>(null)
   const [details, setDetails] = useState(() => new Map<string, Detail>())
   const source = useOpsSource(filters.window)
   const snapshot = useMemo(() => source.snapshot ? { ...source.snapshot, mentis: { ...source.snapshot.mentis, items: enrichOpsItems(source.snapshot.mentis.items, details) } } : null, [source.snapshot, details])
   const items = filterWorkItems(snapshot?.mentis.items ?? [], filters, undefined, snapshot?.mentis.conversations)
   const layout = configuration.layout
+  const projectionCounts = useMemo(() => Object.fromEntries(configuration.boards.map((b) => [b.id, items.filter((i) => itemMatchesBoard(b, i)).length])), [configuration.boards, items])
   const persist = (next: OpsConfiguration) => {
     const error = saveConfiguration(props.brainKey, next)
     if (error) setError(error)
@@ -79,9 +97,11 @@ export default function OpsWorkspace(props: WorkspaceProps) {
       surfaceOwnsHeader={(s) => s.startsWith('board:') || s === 'surface:machines' || s === 'surface:needs_you'}
       onInspect={setSelected} onRefresh={source.refresh} paused={source.paused} onPause={source.onPause}
       filterStrip={<Filters snapshot={snapshot} filters={filters} onFilters={setFilters} countdown={source.countdown} paused={source.paused} activeSurfaces={activeSurfaces} onOpenSurface={open} />}
-      settings={<><label>Auto-refresh <select aria-label="Auto-refresh interval" value={source.refreshSec} onChange={(e) => source.onRefreshSec(Number(e.target.value))}>{[0, 15, 30, 60, 120].map((s) => <option key={s} value={s}>{s === 0 ? 'Off' : `${s}s`}</option>)}</select></label><ProjectionSettings brainKey={props.brainKey} onApplied={applied} onApply={applyConfiguration} /></>}
+      refreshSettings={<><label>Auto-refresh <select className="q-select" aria-label="Auto-refresh interval" value={source.refreshSec} onChange={(e) => source.onRefreshSec(Number(e.target.value))}>{[0, 15, 30, 60, 120].map((s) => <option key={s} value={s}>{s === 0 ? 'Off' : `${s}s`}</option>)}</select></label><p className="q2-set-note">{source.paused ? 'Paused.' : source.countdown}</p></>}
+      settings={<ProjectionSettings brainKey={props.brainKey} onApplied={applied} onApply={applyConfiguration} />}
+      projectionCounts={projectionCounts} onEditProjection={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })}
       monitor={<Monitor snapshot={snapshot} onInspect={setSelected} onBack={() => props.onMode('workspace')} onOpenConversation={openConversation} paused={source.paused} onPause={source.onPause} onRefresh={source.refresh} nextRefreshAt={source.nextRefreshAt} shortcutsBlocked={!!selected || !!editor || connections.editing} />}
-      inspector={<><Inspector expectation={selected} snapshot={snapshot} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
+      inspector={<><Inspector expectation={selected} snapshot={snapshot} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} onGo={(c, post) => props.onOpenConversation(c, post)} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
       renderSurface={(host) => host.surface.startsWith('board:') ? <Board {...host} items={items} selectedWorkId={selected ?? undefined} onEdit={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })} onClone={(id) => {
         const original = configuration.boards.find((b) => b.id === id)
         if (!original) return

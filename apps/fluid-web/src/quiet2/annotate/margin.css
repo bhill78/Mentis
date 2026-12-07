@@ -95,3 +95,11 @@
 .q2m-dives a { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-ink); text-decoration: none; padding: 2px 0; }
 .q2m-dives a:hover span { text-decoration: underline; }
 .q2m-err { margin: 8px 0 0; color: var(--danger, var(--accent-ink)); }
+
+/* THE OPERATIONS MARK's chooser, where a post belongs to more than one Work
+   (owner feedback 2026-12-07; opsRelations.ts) */
+.q2-ops-choose { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.q2-ops-choose-row { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.q2-ops-choose-row:hover, .q2-ops-choose-row:focus-visible { background: var(--wash); }
+.q2-ops-choose-kind { font: 600 .6875rem/1.2 var(--q2-sans, var(--font)); letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
+.q2-ops-choose-name { font: 400 .8125rem/1.35 var(--q2-sans, var(--font)); overflow-wrap: anywhere; }

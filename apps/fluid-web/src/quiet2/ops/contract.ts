@@ -43,7 +43,13 @@ export type OpsSurfaceKey = `board:${string}` | 'conv' | 'surface:needs_you' | '
 export type OpsMode = 'workspace' | 'monitor'
 export type OpsPreset = 'full_kanban' | 'kanban_conv' | 'conv_list' | 'three_col'
 export type OpsWindow = '24h' | '48h' | '7d' | '14d' | '30d' | 'all'
-export interface OpsIntent { mode: OpsMode }
+export interface OpsIntent {
+  mode: OpsMode
+  /** Work to locate and inspect on arrival (a Quiet post's Operations mark). */
+  work?: string
+  /** when that was asked: the same Work asked again opens it again */
+  asked?: number
+}
 export interface OpsFilters { search: string; participant: string; waitFilter: string; window: OpsWindow; hideLoadHarness: boolean }
 export interface OpsDuration { seconds: number | null; since?: string | number; label?: string; basis: string | null }
 export interface OpsWorkItem {
@@ -110,7 +116,15 @@ export interface OpsPlaceProps {
   onInspect?: OpsSurfaceHostProps['onInspect']; renderSurface?: (host: OpsSurfaceHostProps) => ReactNode
   filters?: OpsFilters; onFilters?: (filters: OpsFilters) => void; filterStrip?: ReactNode
   projections?: OpsProjection[]; onNewProjection?: () => void
-  monitor?: ReactNode; inspector?: ReactNode; settings?: ReactNode
+  monitor?: ReactNode; inspector?: ReactNode
+  /** Board configuration tools (export, import, reset) for Settings' Boards tab. */
+  settings?: ReactNode
+  /** This workspace's data refresh controls, for Settings' Workspace tab. */
+  refreshSettings?: ReactNode
+  /** Items each saved board shows now, by projection id: the right rail's markers. */
+  projectionCounts?: Record<string, number>
+  /** Open one saved board's own configuration (its editor). */
+  onEditProjection?: (id: string) => void
   instanceControls?: ReactNode; instanceSettings?: ReactNode
   notice?: ReactNode
   onRefresh?: () => void; paused?: boolean; onPause?: () => void

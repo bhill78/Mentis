@@ -1,11 +1,37 @@
 /** Slide-over port of Antigravity app.js renderInspector. */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CLIENT_HEADERS } from '../../api'
 import { fluidFetch } from '../../fluid/http'
 import { useLayer } from '../../fluid/frame/layer'
 import type { OpsProjection, OpsSnapshot, OpsSurfaceHostProps, OpsWorkItem } from './contract'
 import { detailSummary, matchesProjection, mergedDetail, object, rows, strings, words, type Detail } from './filter'
+import { store } from '../../fluid/store'
+import type { NeedsItem } from '../../needsItems'
+import Inbox from '../needs/Inbox'
+import { READ_ONLY } from '../live'
 import './inspector.css'
+
+/* THE OWNER'S OPEN DECISIONS ON THIS WORK, ANSWERABLE HERE (owner feedback
+   2026-12-07). Not a second decision system: the items are Quiet's own Needs
+   You items (`/fluid/api/needs-you/items`, the store's one read that the bell
+   and the dock count), and they are drawn and answered by Quiet's own inbox
+   (needs/Inbox.tsx), which sends each answer through the decision forms' own
+   path (experimental/decisions.ts). Which of them belong to this Work is the
+   record's: the decision expectations the native work detail lists under it
+   (`/api/work/<id>` `decisions`, its whole tree, delegated child requests
+   included), matched by exact id to each item's asks. */
+export function decisionItemsFor(items: readonly NeedsItem[] | null | undefined, decisionIds: readonly string[]): NeedsItem[] {
+  if (!items || !decisionIds.length) return []
+  const want = new Set(decisionIds)
+  return items.filter((it) => it.kind === 'decision' && it.asks.some((a) => want.has(a)))
+}
+function useNeedsItemsHere(): NeedsItem[] | null {
+  useEffect(() => store.follow(), [])
+  const sub = useCallback((fn: () => void) => store.subscribe('needs-items', fn), [])
+  const got = useSyncExternalStore(sub, () => store.needsItems)
+  useEffect(() => { void store.loadNeedsItems().catch(() => {}) }, [])
+  return got?.items ?? null
+}
 
 export interface InspectorProps {
   expectation: string | null
@@ -19,6 +45,8 @@ export interface InspectorProps {
   onDetail?: (expectation: string, summary: Detail) => void
   loadDetail?: (expectation: string, signal: AbortSignal) => Promise<unknown>
   monitor?: boolean
+  /** go to a conversation (and post) in Quiet, from a decision's own links */
+  onGo?: (conversation: string, post?: string) => void
 }
 
 export async function loadWorkDetail(expectation: string, signal: AbortSignal): Promise<unknown> {
@@ -84,6 +112,11 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const decisions = rows(detail.decisions)
   const detached = rows(detail.detached)
   const members = rows(detail.members).filter((m) => m.request !== expectation)
+  const openDecisionIds = useMemo(() => decisions.filter((d) => !d.answered && typeof d.expectation === 'string').map((d) => d.expectation as string), [decisions])
+  const needs = useNeedsItemsHere()
+  const yours = useMemo(() => decisionItemsFor(needs, openDecisionIds), [needs, openDecisionIds])
+  const answerable = useMemo(() => new Set(yours.flatMap((it) => it.asks)), [yours])
+  const goDecision = (c: string, post?: string) => { if (props.onGo) { onClose(); props.onGo(c, post) } else { onClose(); onOpenConversation(c, post) } }
   const missing = error ? 'Detail unavailable (read failed)' : loading ? 'Loading detail…' : 'Not recorded'
 
   useEffect(() => {
@@ -138,6 +171,12 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
           <button type="button" className="q-btn" disabled={!conv} onClick={() => navigate(false)}>Mentis Conv ↗</button>
           {jsonUrl ? <a className="q-btn" href={jsonUrl} target="_blank" rel="noopener">JSON ↗</a> : <button type="button" className="q-btn" disabled>JSON ↗</button>}
         </div>
+        {(yours.length > 0 || openDecisionIds.length > 0) && <section className="q-insp-section q-insp-decisions" data-inspector-decisions aria-label="Open decisions on this Work">
+          <h3 className="q-kicker">Open decisions ({openDecisionIds.length}){yours.length > 0 && ` · ${yours.reduce((n, it) => n + Math.max(1, it.asks.length), 0)} for you`}</h3>
+          {yours.length > 0 && <ul className="q2-gdock-list q-insp-inbox"><Inbox items={yours} go={goDecision} readOnly={READ_ONLY} listed={needs !== null} /></ul>}
+          {needs === null && openDecisionIds.length > 0 && <p className="q-insp-muted" role="status">Reading what needs you…</p>}
+          {needs !== null && openDecisionIds.some((id) => !answerable.has(id)) && <p className="q-insp-muted">{openDecisionIds.filter((id) => !answerable.has(id)).length} open decision(s) here are owed by someone else; they are listed below.</p>}
+        </section>}
         <section className="q-insp-section"><h3 className="q-kicker">Saved Board Projections ({boards.length})</h3><div className="q-insp-chips">{boards.length ? boards.map((b) => <button type="button" className="q-proj-chip" key={b.id} disabled={!props.onOpenProjection} onClick={() => { onClose(); props.onOpenProjection?.(b.id) }}>{b.name}</button>) : <span className="q-insp-muted">Not matched by any saved projection</span>}</div></section>
         <section className="q-insp-section"><h3 className="q-kicker">Operational Status</h3><dl className="q-kv">
           <dt>Wait state</dt><dd><strong>{work.wait_label}</strong>{work.waiting_for && ` — ${work.waiting_for}`}</dd>
@@ -156,7 +195,7 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
           <dl className="q-kv"><dt>Active execution</dt><dd className="q-insp-mono">{formatDuration(timing.execution_s)}</dd><dt>Waiting time</dt><dd className="q-insp-mono">{formatDuration(timing.waiting_s)}</dd><dt>Total elapsed</dt><dd className="q-insp-mono">{formatDuration(timing.elapsed_s)}</dd></dl>
         </> : <p className="q-insp-muted">{error || loading ? missing : 'No timing evidence in Mentis lineage record.'}</p>}</section>
         <section className="q-insp-section"><h3 className="q-kicker">Dependencies, Decisions &amp; Detached Jobs</h3>
-          {decisions.map((dec, i) => <div className="q-insp-row" key={words(dec.expectation, String(i))}><span className="q-insp-state" data-state={dec.answered ? 'answered' : 'owner'}>{dec.answered ? 'Answered' : 'Open Decision'}</span><div>{words(dec.question, '(no question)')}</div></div>)}
+          {decisions.map((dec, i) => { const at = object(dec.origin); const c = typeof at.conversation === 'string' ? at.conversation : null; const t = typeof at.turn === 'string' ? at.turn : typeof at.post === 'string' ? at.post : undefined; return <div className="q-insp-row" key={words(dec.expectation, String(i))} data-decision={words(dec.expectation, '')}><span className="q-insp-state" data-state={dec.answered ? 'answered' : 'owner'}>{dec.answered ? 'Answered' : answerable.has(words(dec.expectation, '')) ? 'Open · answer above' : `Open · owed by ${alias(dec.owed_by_alias ?? dec.owed_by)}`}</span><div>{words(dec.question, '(no question)')}</div>{!dec.answered && c && <button type="button" className="q-link-btn" onClick={() => goDecision(c, t)}>Go to the asking post ↗</button>}</div> })}
           {detached.map((dt, i) => <div className="q-insp-row" key={words(dt.operation, String(i))}><span className="q-insp-mono">{words(dt.operation)}</span>{dt.live_job != null && <span className="q-insp-state">{words(object(dt.live_job).job_state)} on {words(object(dt.live_job).node_label ?? object(dt.live_job).node)}</span>}<div>{words(dt.what, '')}</div>{dt.report_because != null && <div className="q-insp-muted">{words(dt.report_because)}</div>}</div>)}
           {members.length > 0 && <div className="q-insp-row"><span className="q-insp-muted">Lineage children:</span><div className="q-insp-chips">{members.map((m, i) => <span className="q-insp-member q-insp-mono" key={i}>{words(m.role)}: {words(m.request)}</span>)}</div></div>}
           {!decisions.length && !detached.length && !members.length && <p className="q-insp-muted">{error || loading ? missing : 'None recorded.'}</p>}
