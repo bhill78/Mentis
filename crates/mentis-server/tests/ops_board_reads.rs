@@ -16,7 +16,29 @@ use tokio::net::TcpStream;
 
 const PATH: &str = "/fluid/api/operations/board";
 
+/// The statement trace the query-plan test reads. The trace is decided once per process, at its
+/// first statement, so it is set here, before any test of this binary opens a connection (each
+/// starts with `fixture`), as `door_query_plans.rs` does for its own: the gate sets no
+/// `WORKLOAD_TRACE_DIR`, and the test must not depend on the caller's environment.
+fn trace_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ops-board-trace");
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: set once, before any connection of this binary is opened (every test starts
+        // in `fixture`, which comes here first). Statements are kept whole, as
+        // `door_query_plans.rs` keeps them: the bench's 400-character cut leaves the Operations
+        // snapshot's longer queries unplannable ("incomplete input").
+        unsafe {
+            std::env::set_var("WORKLOAD_TRACE_DIR", &dir);
+            std::env::set_var("WORKLOAD_TRACE_WHOLE", "1");
+        }
+        dir
+    })
+}
+
 fn fixture(name: &str, n: usize) -> PathBuf {
+    trace_dir();
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -345,9 +367,7 @@ fn snapshot_writes_nothing_and_warm_queries_do_not_scan_chained_tables() {
     let counts = rows(&ctx);
     let before = chain_digest(&ctx);
     let manifest = std::fs::read(root.join("mentis-corpus.json")).ok();
-    let trace_dir = std::env::var_os("WORKLOAD_TRACE_DIR")
-        .expect("set WORKLOAD_TRACE_DIR for Operations query-plan verification");
-    let log = PathBuf::from(trace_dir).join(format!("trace-{}.log", std::process::id()));
+    let log = trace_dir().join(format!("trace-{}.log", std::process::id()));
     let trace_before = std::fs::read_to_string(&log).unwrap().len();
     for q in ["window=all", "window=24h&enrich=0", "window=7d&limit=1"] {
         assert_eq!(get(&ctx, q).0, 200);
