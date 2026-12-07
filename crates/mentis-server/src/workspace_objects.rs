@@ -672,6 +672,7 @@ fn routed_from(
 /// `_reference_reach`.
 struct Reach<'g> {
     grant: &'g Grant,
+    caretaker: bool,
     here: Option<String>,
     asked: HashSet<String>,
     members: Option<HashSet<String>>,
@@ -693,6 +694,7 @@ impl<'g> Reach<'g> {
         }
         Ok(Reach {
             grant,
+            caretaker: crate::read_access::caretaker(rec, grant)?.is_caretaker(),
             here,
             asked,
             members: None,
@@ -701,6 +703,9 @@ impl<'g> Reach<'g> {
     }
 
     fn post(&mut self, rec: &mut Rec<'_, '_>, r: &str) -> R<Option<&'static str>> {
+        if self.caretaker {
+            return Ok(rec.entry(r)?.is_none().then_some(WITHHELD_REACH));
+        }
         if r.is_empty() || !artifacts::live(rec, r)? {
             return Ok(Some(WITHHELD_REACH));
         }
@@ -730,6 +735,9 @@ impl<'g> Reach<'g> {
         Ok(match kind {
             "magnet" => None,
             "other" => Some(WITHHELD_TEXT),
+            "conversation" | "chat" | "participant" if self.caretaker => {
+                rec.entry(r)?.is_none().then_some(WITHHELD_REACH)
+            }
             "conversation" | "chat" => (self.here.as_deref() != Some(r)).then_some(WITHHELD_REACH),
             "participant" => {
                 if self.members.is_none()

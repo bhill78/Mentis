@@ -2461,11 +2461,48 @@ fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<R
 /// `artifacts.reachable` for a worker, organising or Magnet-scoped grant: `Ok(why)` or
 /// `Err(why_not)`.
 pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
-    if let Some(own) = magnet_own_reach(rec, grant, r)? {
+    let access = crate::read_access::caretaker(rec, grant)?;
+    if !access.is_caretaker()
+        && let Some(own) = magnet_own_reach(rec, grant, r)?
+    {
         return Ok(own);
     }
+    // Source acquisitions retain their own image/read_source contract. Awareness never
+    // traverses an external connector or turns an acquired document into an artifact.
     if let Some(acquired) = acquired_reach(rec, r)? {
         return Ok(acquired);
+    }
+    if let crate::read_access::ReadAccess::Caretaker {
+        owner,
+        designation,
+        participant,
+    } = access
+    {
+        let state = rec.held(r)?;
+        if !state.is_held() {
+            return Ok(Err(format!("it is {}", state.state())));
+        }
+        let Some(made) =
+            producing_act(rec, r)?.filter(|made| made.is(RETURNED) || made.is(SUBMITTED))
+        else {
+            return Ok(Err(
+                "it is not an artifact returned by a run or attached by a person".into(),
+            ));
+        };
+        return Ok(Ok(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("because", Py::str("caretaker-held-evidence")),
+            ("owner", Py::str(owner)),
+            ("designation", Py::str(designation)),
+            ("participant", Py::str(participant)),
+            ("conversation", opt(&made.conversation)),
+            ("turn", opt(&made.turn)),
+            ("producer", producer(&made, true)),
+            (
+                "restriction",
+                Py::opt_str(restriction_of(rec, made.caused_by.as_deref())?.as_deref()),
+            ),
+        ])));
     }
     for w in available(rec, grant, Some(r))? {
         if w.get("ref").and_then(Py::as_str) == Some(r) {
@@ -2741,6 +2778,7 @@ fn artifact_bytes(
     rec: &mut Rec<'_, '_>,
     r: &str,
     why: &Py,
+    download_large_image: bool,
 ) -> R<Result<(Py, String, Py), Answer>> {
     let held = rec.held(r)?;
     let body = match held {
@@ -2774,7 +2812,8 @@ fn artifact_bytes(
         }
     };
     let (ctype, view, ext) = treatment(&data, &body.payload_type)?;
-    if view == "image" && data.len() > READ_IMAGE_MAX {
+    let large_image = view == "image" && data.len() > READ_IMAGE_MAX;
+    if large_image && !download_large_image {
         return Ok(Err(plain_refusal(format!(
             "{} is an image of {} bytes; read_artifact sends images of at most {READ_IMAGE_MAX} \
              bytes, and sends nothing rather than part of one",
@@ -2790,7 +2829,7 @@ fn artifact_bytes(
         ("ref", Py::str(r)),
         ("digest", Py::str(&body.digest)),
         ("size", size),
-        ("view", Py::str(view)),
+        ("view", Py::str(if large_image { "file" } else { view })),
         ("served_as", Py::str(ctype)),
         ("ext", Py::str(ext)),
         ("door", body.door.clone()),
@@ -2805,6 +2844,10 @@ fn artifact_bytes(
         }
         answer.set("name_metadata", why.get("key").cloned().unwrap_or(Py::None));
         answer.set("note", Py::str(ACQUIRED_NOTE));
+    }
+    if large_image {
+        let note = answer.get("note").and_then(Py::as_str).unwrap_or(NAME_NOTE);
+        answer.set("note", Py::str(format!("{note} This image exceeds the inline image limit; the complete original bytes are supplied as a file for local inspection.")));
     }
     Ok(Ok((answer, body.digest.clone(), body.size.clone())))
 }
@@ -2895,7 +2938,7 @@ fn read_artifact(
                 "{} is not reachable by this Quick Ask: {why_not}",
                 repr(&r)?
             ))),
-            Ok(why) => Ok(match artifact_bytes(rec, &r, &why)? {
+            Ok(why) => Ok(match artifact_bytes(rec, &r, &why, false)? {
                 Ok((answer, _, _)) => Answer {
                     status: 200,
                     body: answer,
@@ -2930,10 +2973,18 @@ fn read_artifact(
             )));
         }
     };
-    let (answer, digest, size) = match artifact_bytes(rec, &r, &why)? {
+    let download_large_image = crate::read_access::caretaker(rec, grant)?.is_caretaker();
+    let (mut answer, digest, size) = match artifact_bytes(rec, &r, &why, download_large_image)? {
         Ok(got) => got,
         Err(refused) => return Ok(refused),
     };
+    if why.get("because").and_then(Py::as_str) == Some("caretaker-held-evidence")
+        && let Some((deleted, note)) = deleted_marking(rec, &r)?
+    {
+        answer.set("deleted", deleted);
+        let existing = answer.get("note").and_then(Py::as_str).unwrap_or(NAME_NOTE);
+        answer.set("note", Py::str(format!("{existing} {note}")));
+    }
     let id = (world.new_id)("opr");
     rec.tx.append_act(&ActRecord {
         id,

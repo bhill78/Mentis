@@ -235,6 +235,129 @@ def run(root, steps_file):
     corpus.close()
 
 
+def caretaker_seed(root):
+    """Fixture only: native P2 tests run without a Python server or connector."""
+    from mentis.api import create_corpus
+    from mentis.bootstrap.baseline import OWNER_ABOUT
+    from mentis.conversation import anchors
+    from mentis.fluid import workspace_manifest as wm
+    from mentis.conversation import erasure
+
+    corpus = create_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    owner = cv.create_participant("@brian", about=OWNER_ABOUT)
+    caretaker = cv.create_participant("@Steward")  # deliberately not an alias test
+    ordinary = cv.create_participant("@Caretaker")
+    persona = cv.define_persona("Steward", "The designated steward")
+    designation = cv.designate_intake_carrier(caretaker, persona)
+    a = cv.open_conversation("Source evidence", attributed_to=owner)
+    b = cv.open_conversation("Authorized objective", attributed_to=owner)
+    for cid in (a, b):
+        for who in (owner, caretaker, ordinary):
+            cv.join(who, cid, attributed_to=owner)
+
+    def request(cid, who, words):
+        turn = cv.say(cid, owner, [text(words)])
+        return cv.expect(turn, of=who, kind="result", by=owner), turn
+
+    objective, objective_turn = request(b, caretaker, "Investigate selected evidence")
+    unrelated, unrelated_turn = request(b, ordinary, "Ordinary unrelated work")
+    private, source_turn = request(a, ordinary, "Internal restricted work")
+    artifacts.restrict(cv, private, by=owner, because="internal restriction")
+    evidence = {}
+
+    def returned(name, data, *, turn=source_turn, cid=a, restricted=True):
+        got = artifacts.hold(corpus, cv, data, act=artifacts.RETURNED, actor=ordinary,
+                             source="execution:source-run", door="agent-return",
+                             execution="source-run", runtime="codex", conversation=cid,
+                             turn=turn, caused_by=private if restricted else None,
+                             claimed_name=name, claimed_media_type="text/plain")
+        evidence[name] = got
+        return got["admission"]
+
+    returned("restricted", "Original evidence é — 完整\n".encode())
+    returned("foreign", b"foreign unrestricted", restricted=False)
+    returned("missing", b"missing evidence")
+    returned("corrupt", b"corrupt evidence")
+    returned("purged", b"purged evidence")
+    returned("large-image", PNG + b"x" * (artifacts.READ_IMAGE_MAX + 1))
+    # A genuine human-ingress attachment and its producing act.
+    data = b"human attachment"
+    digest, _ = held.put(root, data)
+    adm = artifacts.admit_generated(corpus, digest, len(data), source="submission:owner",
+                                   door="human-ingress", name="attachment.txt", actor=owner,
+                                   media_type="text/plain")
+    attached_turn = cv.say(a, owner, [text("Attached evidence"), {"type": "file", "ref": adm}])
+    act = artifacts.record_generated(corpus, cv, adm, act=artifacts.SUBMITTED, actor=owner,
+                                     conversation=a, turn=attached_turn, because="attachment",
+                                     detail={"digest": digest, "size": len(data)})
+    evidence["attachment"] = {"admission": adm, "act": act, "digest": digest, "size": len(data)}
+    deleted_turn = cv.say(a, owner, [text("Deleted source")])
+    returned("deleted-turn", b"held despite deleted source", turn=deleted_turn)
+    versions.delete(cv, deleted_turn, by=owner, because="soft deletion")
+    deleted_conv = cv.open_conversation("Soft deleted Conversation", attributed_to=owner)
+    gone_turn = cv.say(deleted_conv, owner, [text("Soft deleted context")])
+    returned("deleted-conversation", b"held in deleted Conversation", turn=gone_turn,
+             cid=deleted_conv, restricted=False)
+    # Historical soft-deleted Conversations remain readable; current Trash erases nothing.
+    deletion = corpus.write(kind="deletion", body={"reason": "legacy soft deletion"},
+                            attributed_to=owner)
+    corpus.write(body={"reason": "legacy soft deletion"}, attributed_to=owner,
+                 link={"from": deletion, "to": deleted_conv, "relation": "supersedes"})
+
+    erased_conv = cv.open_conversation("Permanently erased", attributed_to=owner)
+    erased_turn = cv.say(erased_conv, owner, [text("Erase this")])
+    returned("erased", b"permanently erased bytes", turn=erased_turn,
+             cid=erased_conv, restricted=False)
+    cv.change_conversation_state(erased_conv, "trash", by=owner)
+    erasure.delete(cv, erased_conv, by=owner, token=erasure.impact(cv, erased_conv)["token"])
+
+    for name in ("missing", "corrupt"):
+        path = held.path(root, evidence[name]["digest"])
+        if name == "missing":
+            os.remove(path)
+        else:
+            with open(path, "wb") as fh:
+                fh.write(b"not the original")
+    artifacts.purge(corpus, cv, evidence["purged"]["admission"], by=owner, because="purged")
+    swept = acquired(corpus, cv, root, owner)
+
+    def ref(kind, target, **more):
+        return {"kind": kind, "ref": target,
+                "provenance": {"source": {"kind": "evidence", "ref": source_turn},
+                               "by": ordinary, **more}}
+
+    workspace = wm.create(root, {"name": "Curated evidence", "objects": [
+        ref("file", evidence["restricted"]["admission"]),
+        ref("evidence", source_turn), ref("conversation", a),
+        ref("participant", ordinary), ref("evidence", deleted_turn),
+        ref("file", swept["acq words_md"]),
+        ref("other", "uninterpreted external path"),
+    ]})["id"]
+    for turn in (objective_turn, unrelated_turn):
+        cv.record_act(actor=owner, act="agent-request-routed", conversation=b, turn=turn,
+                      detail={"rule": "workspace", "digest": anchors.digest({
+                          "from": ["workspace", workspace], "destination": None})})
+
+    grants = {}
+    for who, exp, turn, label in ((caretaker, objective, objective_turn, "caretaker"),
+                                  (ordinary, unrelated, unrelated_turn, "ordinary")):
+        execution = "p2-" + label
+        run_id = cv.record_act(actor=who, act="execution-started", conversation=b,
+                               turn=turn, caused_by=exp, execution=execution, runtime="codex")
+        grants[label] = {"participant": who, "instance": execution, "runtime": "codex",
+                         "scope": "worker", "expectation": exp, "conversation": b,
+                         "run": run_id, "delivered": [], "operations": []}
+    corpus.close()
+    print(json.dumps({"owner": owner, "caretaker": caretaker, "ordinary": ordinary,
+                      "designation": designation, "a": a, "b": b, "private": private,
+                      "source_turn": source_turn, "deleted_turn": deleted_turn,
+                      "deleted_conversation": deleted_conv, "evidence": evidence,
+                      "grants": grants, "workspace": workspace, "acquired": swept}))
+
+
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2]),
+     "caretaker-seed": lambda: caretaker_seed(sys.argv[2]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
