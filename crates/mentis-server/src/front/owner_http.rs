@@ -188,6 +188,191 @@ fn iso(at: u64) -> String {
     )
 }
 
+/// Owner-only projection of node hello facts. Never serialize a hello wholesale: it may carry
+/// workspace paths, executable names, environment metadata or future private fields.
+fn fleet_machine(node: &str, label: &str, linked: bool, facts: Option<&Value>, at: f64) -> Value {
+    let number = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_u64)
+            .map_or(Value::Null, Value::from)
+    };
+    let facts = facts.unwrap_or(&Value::Null);
+    let machine = &facts["machine"];
+    let received = facts["received_at"]
+        .as_f64()
+        .filter(|n| n.is_finite() && *n > 0.0 && *n <= at);
+    let age = received.map(|n| at - n);
+    let has_measurement = ["cpus", "memory_total_mb", "memory_available_mb"]
+        .iter()
+        .any(|key| machine[*key].as_u64().is_some());
+    let (state, reason) = if !linked {
+        (
+            "unknown",
+            "Node is not linked; current measurements are unavailable.",
+        )
+    } else if !has_measurement || age.is_none() {
+        (
+            "unknown",
+            "Node has not supplied a usable measurement with a receipt time.",
+        )
+    } else if age.is_some_and(|age| age > crate::mars::machine::STALE_AFTER_S) {
+        ("stale", "Last measurement is older than 300 seconds.")
+    } else {
+        (
+            "measured",
+            "Measurement received within the last 300 seconds.",
+        )
+    };
+    let symbol = |value: &Value| -> Value {
+        value
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 80
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+            })
+            .map_or(Value::Null, |s| json!(s))
+    };
+    let capabilities: Vec<Value> = facts["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(symbol)
+        .filter(|v| !v.is_null())
+        .collect();
+    let commit = facts["commit"]
+        .as_str()
+        .filter(|s| (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    // A declaration is a budget, not a host measurement or a count of occupied slots.
+    let jobs = &facts["jobs"];
+    json!({
+        "node": node, "label": label, "kind": if node == crate::mars::LOCAL { "server" } else { "remote" },
+        "status": if node == crate::mars::LOCAL { "local" } else if linked { "linked" } else { "not linked" },
+        "platform": symbol(&facts["platform"]), "commit": commit,
+        "release_match": commit.zip(crate::mars::build_commit()).map(|(node, server)| node.eq_ignore_ascii_case(server)),
+        "freshness": {"state": state, "reason": reason, "received_at": received,
+            "age_s": age, "stale_after_s": crate::mars::machine::STALE_AFTER_S},
+        "declared": {"capabilities": capabilities, "job_slots": number(jobs.get("slots")),
+            "job_cpus": number(jobs.get("cpus")), "job_memory_mb": number(jobs.get("memoryMb"))},
+        "measured": {"cpus": number(machine.get("cpus")),
+            "memory_total_mb": number(machine.get("memory_total_mb")),
+            "memory_available_mb": number(machine.get("memory_available_mb")),
+            "cpu_utilization_pct": null, "memory_utilization_pct": null},
+        "unavailable": {
+            "utilization": "CPU and memory utilization are not reported by this projection.",
+            "runtimes": "Runtime inventory and quotas are not reported by node hello.",
+            "disk": "Disk telemetry is omitted from this owner projection."
+        }
+    })
+}
+
+fn owner_fleet(shared: &Shared, nodes: &[Value]) -> Value {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |value| value.as_secs_f64());
+    let mut local = crate::mars::local_facts().unwrap_or_else(|| json!({}));
+    local["machine"] = crate::mars::machine::measure(&[]);
+    local["received_at"] = json!(at);
+    local["platform"] = json!(crate::mars::node_jobs::platform());
+    local["commit"] = json!(crate::mars::build_commit());
+    let mut machines = vec![fleet_machine(
+        crate::mars::LOCAL,
+        "Mentis server",
+        true,
+        Some(&local),
+        at,
+    )];
+    let mut seen = std::collections::BTreeSet::new();
+    for row in nodes {
+        let node = row["node"].as_str().unwrap_or("");
+        if node.is_empty() || node == crate::mars::LOCAL || !seen.insert(node) {
+            continue;
+        }
+        let link = shared.mars.remote(node);
+        let facts = link.as_ref().and_then(|link| link.facts());
+        machines.push(fleet_machine(
+            node,
+            row["label"].as_str().unwrap_or(node),
+            link.is_some(),
+            facts.as_ref(),
+            at,
+        ));
+    }
+    json!({"format": 1, "observed_at": at, "machines": machines})
+}
+
+#[cfg(test)]
+mod fleet_tests {
+    use super::*;
+
+    #[test]
+    fn fleet_allowlist_drops_secrets_paths_and_unknown_nested_fields() {
+        let facts = json!({"secret": "boot-secret", "workspaces": ["C:/private"],
+            "mars": "C:/private/mars.exe", "platform": "windows-x86_64", "commit": "abcdef1234567",
+            "received_at": 900.0, "capabilities": ["repo:mentis", "C:/private", {"token": "secret"}],
+            "jobs": {"slots": 3, "cpus": 4, "memoryMb": 0, "env": ["SECRET"], "root": "C:/private"},
+            "machine": {"cpus": 8, "memory_total_mb": 16000, "memory_available_mb": 0,
+                "disk": [{"place": "C:/private", "unavailable": "private error"}],
+                "unavailable": {"memory": "C:/private"}, "token": "secret", "cpu_pct": 42}});
+        let public = fleet_machine("n1", "Node", true, Some(&facts), 1000.0);
+        assert_eq!(public["declared"]["capabilities"], json!(["repo:mentis"]));
+        assert_eq!(public["declared"]["job_slots"], 3);
+        assert_eq!(public["declared"]["job_memory_mb"], 0);
+        assert_eq!(public["measured"]["memory_available_mb"], 0);
+        assert!(public["measured"]["cpu_utilization_pct"].is_null());
+        for private in [
+            "boot-secret",
+            "C:/private",
+            "SECRET",
+            "private error",
+            "42",
+            "mars.exe",
+        ] {
+            assert!(!public.to_string().contains(private), "{private}: {public}");
+        }
+    }
+
+    #[test]
+    fn fleet_freshness_uses_receipt_age_and_the_existing_stale_threshold() {
+        let facts =
+            json!({"received_at": 100.0, "machine": {"cpus": 8, "state": "measured", "age_s": 0}});
+        for (at, state) in [(400.0, "measured"), (400.1, "stale")] {
+            let public = fleet_machine("n1", "Node", true, Some(&facts), at);
+            assert_eq!(public["freshness"]["state"], state);
+            assert_eq!(public["freshness"]["age_s"], at - 100.0);
+            assert!(public["freshness"]["reason"].as_str().unwrap().len() > 10);
+        }
+    }
+
+    #[test]
+    fn fleet_missing_future_and_disconnected_receipts_are_unknown() {
+        for (linked, facts) in [
+            (true, Value::Null),
+            (false, json!({"received_at": 100.0, "machine": {"cpus": 8}})),
+            (true, json!({"received_at": 2000.0, "machine": {"cpus": 8}})),
+        ] {
+            let public = fleet_machine("n1", "Node", linked, Some(&facts), 1000.0);
+            assert_eq!(public["freshness"]["state"], "unknown");
+        }
+    }
+
+    #[test]
+    fn fleet_missing_and_invalid_numbers_are_null_never_zero() {
+        let facts = json!({"received_at": 100.0, "machine": {"cpus": -1, "memory_total_mb": "16000"},
+            "jobs": {"slots": -1, "cpus": "4"}, "commit": "C:/secret", "platform": "C:/private"});
+        let public = fleet_machine("n1", "Node", true, Some(&facts), 100.0);
+        assert!(public["declared"]["job_slots"].is_null());
+        assert!(public["declared"]["job_cpus"].is_null());
+        assert!(public["measured"]["cpus"].is_null());
+        assert!(public["measured"]["memory_total_mb"].is_null());
+        assert!(public["commit"].is_null());
+        assert!(public["platform"].is_null());
+        assert_eq!(public["freshness"]["state"], "unknown");
+    }
+}
+
 fn page(title: &str, form: &str, script: &str, client_closes: bool) -> Written {
     let nonce = nonce();
     let body = format!(
@@ -686,6 +871,7 @@ pub async fn answer(
                                 "exposed": shared.owner.is_some(),
                                 "current": current,
                                 "devices": rows.into_iter().filter(|row| row["principal"] == "device").collect::<Vec<_>>(),
+                                "fleet": owner_fleet(shared, &nodes),
                                 "nodes": nodes,
                                 "node_links": shared.mars.node_links().is_some(),
                                 "passphrase": {"set": !trusted && credential.configured(), "set_at": credential.set_at()},
