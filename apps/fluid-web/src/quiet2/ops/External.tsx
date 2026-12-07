@@ -129,7 +129,8 @@ export default function External({ external, elapsedSinceRead_s = 0, now_s, ...h
   const git = by('git_v1'), jobs = by('job_index_v1'), cli = by('cli_index_v1'), releases = by('release_index_v1')
   const laneCount = externalLaneCount(external)
   const received = (group: ExternalSource[], kind: ExternalRecord['kind']) => group.some(canShow) ? `${group.filter(canShow).reduce((n, s) => n + s.report.records.filter((r) => r.kind === kind).length, 0)} received` : 'Unavailable'
-  const partial = git.some((s) => !canShow(s) || s.report.truncated || externalFreshness(s, elapsedSinceRead_s) !== 'Fresh')
+  // A machine that does not export lanes is not partial; one whose lanes failed, were cut or are held is.
+  const partial = git.some((s) => s.report.state === 'unavailable' ? false : !canShow(s) || s.report.truncated || externalFreshness(s, elapsedSinceRead_s) !== 'Fresh')
   const elapsed = elapsedSinceRead_s
   const shown = sources.filter((s) => numeric(s.age_s))
   return <section className="q-ops-external" aria-label="External Coordinator">

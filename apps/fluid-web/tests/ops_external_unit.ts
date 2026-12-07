@@ -58,6 +58,8 @@ for (const state of ['denied', 'disabled', 'unsupported', 'malformed', 'timeout'
   check(h.includes('Records unavailable; see source status.') && !h.includes('lane-fixture') && !h.includes('1 lanes'), `${state} sources suppress any retained records`)
 }
 check(render({ format: 1, state: 'ready', sources: [{ ...structuredClone(git), report: { ...git.report, state: 'unavailable', records: [] } }] }).includes('Not exported on this machine'), 'an export a machine does not have says so')
+const withMissing = render({ format: 1, state: 'ready', sources: [git, { ...structuredClone(git), node_id: 'local', machine: 'Mentis Server Host', report: { ...git.report, state: 'unavailable', records: [] } }] })
+check(withMissing.includes('1 lanes') && !withMissing.includes('partial or held'), 'a machine that exports no lanes does not make the lanes partial')
 const stale = render(fixture, 300)
 check(stale.includes('Stale · held observation') && stale.includes('5m old') && stale.includes('partial or held'), 'paused/held data ages without another observation')
 check(externalFreshness(git, 299) === 'Fresh' && externalFreshness(git, 300).startsWith('Stale'), '300 second freshness boundary')

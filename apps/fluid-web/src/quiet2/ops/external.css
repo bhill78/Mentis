@@ -30,3 +30,4 @@
 .q-shell .q-ops-external .q-ext-machine strong { color: var(--text); }
 .q-shell .q-ops-external .q-ext-machine.is-reported .q-ext-state { color: var(--ext); }
 .q-shell .q-ext-summary { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.q-shell .q-ops-external .q-table td .q-pill { margin-left: 6px; }
