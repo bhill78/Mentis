@@ -1258,12 +1258,29 @@ def reachable(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
     from mentis.worker import TRANSIENT_SCOPE
     if grant.get("scope") == TRANSIENT_SCOPE:
         return quick_ask_reach(corpus, cv, ref)
-    own = magnet_own_reach(corpus, cv, grant, ref)
-    if own is not None:
-        return own
+    from mentis.read_access import caretaker
+    access = caretaker(corpus, cv, grant)
+    if not access["caretaker"]:
+        own = magnet_own_reach(corpus, cv, grant, ref)
+        if own is not None:
+            return own
     acquired = acquired_reach(corpus, ref)
     if acquired is not None:
         return acquired
+    if access["caretaker"]:
+        state = describe(corpus, ref, verify=False)["state"]
+        if state not in ("held", "held-but-missing", "held-but-corrupt"):
+            return None, f"it is {state}"
+        made = producing_act(corpus, cv, ref)
+        if not made or made["act"] not in (RETURNED, SUBMITTED):
+            return None, "it is not an artifact returned by a run or attached by a person"
+        return {"ref": ref, "because": "caretaker-held-evidence",
+                **{k: access[k] for k in ("owner", "designation", "participant")},
+                "conversation": made.get("conversation"), "turn": made.get("turn"),
+                "producer": {"act": made["id"], "kind": made["act"],
+                             "actor": made.get("actor"), "execution": made.get("execution"),
+                             "expectation": made.get("caused_by")},
+                "restriction": restriction_of(cv, made.get("caused_by"))}, ""
     for w in available(corpus, cv, grant):
         if w["ref"] == ref:
             return w, ""
@@ -1306,7 +1323,8 @@ def reachable(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
 # reach is unchanged, and `deleted_from` says, from the record, when what
 # this serves came in on a Turn or Conversation that has since been deleted;
 # the door marks the answer with it (`mentis.worker._deleted_marking`).
-# Dispatched agents are unchanged: `in_conversation` refuses them it.
+# Ordinary dispatched agents retain `in_conversation`'s refusal. The designated
+# Caretaker reads held evidence with the same deleted-material marking.
 #
 # Missing, corrupt and purged answer exactly as they do for any reader. And
 # nothing is recorded: there is no SUPPLIED act for a Quick Ask (see

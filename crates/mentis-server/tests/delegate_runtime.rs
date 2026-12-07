@@ -30,6 +30,9 @@ fn repo_root() -> PathBuf {
 }
 
 fn dist() -> PathBuf {
+    if let Some(dist) = std::env::var_os("MENTIS_FLUID_DIST") {
+        return PathBuf::from(dist);
+    }
     PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
         .join("py-b8e324c")
         .join("apps")
