@@ -116,6 +116,53 @@ def test_ended_designation_or_persona_is_unresolved(identity, target, reason):
     assert not got["caretaker"] and got["reason"] == reason
 
 
+def test_deleted_evidence_is_read_marked_but_never_handed_on(identity):
+    """B1: what the Caretaker reaches only as held evidence of a deleted Turn
+    is not passed to another reader, who would see it unmarked."""
+    import base64
+    from mentis import artifacts, worker
+    from mentis.conversation import versions
+    corpus, cv, grant, ids = identity
+    owner, other = ids["owner"], ids["other"]
+    source = cv.open_conversation("Source of evidence")
+    for who in (owner, other):
+        cv.join(who, source, attributed_to=owner)
+
+    def returned(words, key):
+        turn = cv.say(source, owner, [text(words)])
+        exp = cv.expect(turn, of=other, kind="result", by=owner)
+        g = dict(participant=other, instance="source-" + key, runtime="fixture",
+                 scope="worker", expectation=exp, conversation=source, delivered=[])
+        ref = worker._operate(worker.Surface(corpus.root, corpus=corpus), "return_artifact",
+            dict(bytes_b64=base64.b64encode(words.encode()).decode(),
+                 claimed_name=key + ".md", media_type="text/markdown", op_key=key), g)["ref"]
+        return ref, turn
+
+    live, _ = returned("Live evidence", "live")
+    gone, gone_turn = returned("Deleted evidence", "gone")
+    versions.delete(cv, gone_turn, by=owner, because="soft deletion")
+    with corpus.atomic():
+        why_live, _ = artifacts.reachable(corpus, cv, grant, live)
+        why_gone, _ = artifacts.reachable(corpus, cv, grant, gone)
+        assert why_live["because"] == why_gone["because"] == "caretaker-held-evidence"
+        assert artifacts.deleted_handoff(corpus, cv, why_live, live) is None
+        said = artifacts.deleted_handoff(corpus, cv, why_gone, gone)
+        assert "has been deleted" in said and gone_turn in said
+        # Only the Caretaker's held-evidence reach is asked; no other reason is.
+        assert artifacts.deleted_handoff(
+            corpus, cv, {**why_gone, "because": "returned-in-conversation"}, gone) is None
+    surface = worker.Surface(corpus.root, corpus=corpus)
+    with pytest.raises(worker.NotPermitted, match="cannot be handed on") as refused:
+        worker._operate(surface, "delegate", {"participant": other,
+            "work": "Build on the deleted evidence", "artifacts": [gone]}, grant)
+    assert gone_turn in str(refused.value)
+    with pytest.raises(worker.NotPermitted, match="cannot be carried by a reply") as refused:
+        worker._operate(surface, "respond", {"parts": [
+            {"type": "text", "text": "The deleted evidence"},
+            {"type": "file", "ref": gone}]}, grant)
+    assert gone_turn in str(refused.value)
+
+
 def test_foreign_corpus_is_denied(identity, tmp_path):
     corpus, cv, grant, _ = identity
     assert not caretaker(corpus, cv, {**grant, "corpus": "foreign-owner-brain"})["caretaker"]

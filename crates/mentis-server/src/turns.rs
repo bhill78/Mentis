@@ -2300,9 +2300,19 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     // A REPLY IS NOT A WAY TO REACH BYTES: an artifact part names only what this execution may
     // read itself (`artifacts.reachable`), in Python's words.
     for r in &artifact_refs {
-        if let Err(why_not) = crate::artifacts::reachable(rec, grant, r)? {
+        let why = match crate::artifacts::reachable(rec, grant, r)? {
+            Ok(why) => why,
+            Err(why_not) => {
+                return Ok(plain_refusal(format!(
+                    "{} is not reachable by this execution ({why_not}), so a reply cannot carry it",
+                    repr(r)?
+                )));
+            }
+        };
+        // Deleted material the Caretaker reads, marked, is not passed on unmarked.
+        if let Some(gone) = crate::artifacts::deleted_handoff(rec, &why, r)? {
             return Ok(plain_refusal(format!(
-                "{} is not reachable by this execution ({why_not}), so a reply cannot carry it",
+                "{} cannot be carried by a reply: {gone}",
                 repr(r)?
             )));
         }
