@@ -190,6 +190,7 @@ fn node_side_with(
         capabilities: Vec::new(),
         jobs,
         binaries_root: None,
+        external_root: None,
         first_redial: first,
         most_redial: first * 4,
         attempts: Default::default(),
@@ -434,6 +435,78 @@ async fn a_job_on_a_paired_node_is_placed_by_the_node_and_said_back() {
         .unwrap_err();
     assert_eq!(none["data"]["mentis/job"], "unplaceable", "{none}");
     assert!(none["message"].as_str().unwrap().contains("--job-root"), "{none}");
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_nodes_external_activity_rides_its_hello_and_carries_no_path() {
+    let front = up("external", true).await;
+    let (id, token) = paired(&front).await;
+    // The machine's exports, as `mentis-server external-export` writes them.
+    let root = front.dir.join("external-exports");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("lanes-v1.json"),
+        json!({"format":1,"schema":"lane-index-v1","producer":"mentis_export_v1","records":[
+            {"id":"coord","branch":null,"head":"de6a506453b242c14a031301a6b5eb68e5b3e64e",
+             "detached":true,"moved_at":1796522974,"last_action":"checkout"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut config = NodeConfig {
+        server: front.origin(),
+        token: token.clone(),
+        mars: fake("mars_node_stand_in.py"),
+        workspaces: vec!["/srv/work".into()],
+        capabilities: Vec::new(),
+        jobs: None,
+        binaries_root: None,
+        external_root: Some(root.clone()),
+        first_redial: Duration::from_millis(50),
+        most_redial: Duration::from_millis(200),
+        attempts: Default::default(),
+        dial_timeout: Duration::from_secs(10),
+        dialled_at: Default::default(),
+    };
+    let (stop, stopped) = watch::channel(false);
+    let side = tokio::spawn(node::serve(config.clone(), stopped));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    eventually("its hello carries its lanes, held whole and validated", || {
+        mars.remote(&id).and_then(|link| link.facts()).is_some_and(|facts| {
+            let lanes = &facts["external"]["sources"][0];
+            lanes["source_id"] == "lanes"
+                && lanes["state"] == "ready"
+                && lanes["records"][0]["id"] == "coord"
+                && facts["external"]["sources"][1]["state"] == "unavailable"
+                && facts["received_at"].is_number()
+        })
+    })
+    .await;
+    let facts = mars.remote(&id).and_then(|link| link.facts()).unwrap();
+    assert!(!facts.to_string().contains("external-exports"), "no path of the node in its facts");
+    let row = json!({"node": id, "machine": facts["label"], "linked": true,
+        "received_at": facts["received_at"], "external": facts["external"]});
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let view = mentis_server::handlers::ops_board::external_view(Some(&[row]), now);
+    assert_eq!(view["machines"][0]["state"], "reported");
+    assert_eq!(view["machines"][0]["freshness"], "fresh");
+    assert_eq!(view["sources"][0]["report"]["records"][0]["head"], "de6a506453b242c14a031301a6b5eb68e5b3e64e");
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    eventually("the link ends with the node", || mars.linked().is_empty()).await;
+
+    // Without --external-root the hello says none is configured: null, not an empty report.
+    config.external_root = None;
+    let (stop, stopped) = watch::channel(false);
+    let side = tokio::spawn(node::serve(config, stopped));
+    eventually("the node links again, saying it has no external root", || {
+        mars.remote(&id)
+            .and_then(|link| link.facts())
+            .is_some_and(|facts| facts.get("external") == Some(&Value::Null))
+    })
+    .await;
     stop.send_replace(true);
     assert_eq!(side.await.unwrap(), Stopped::Asked);
 }
@@ -1189,6 +1262,7 @@ async fn redial_backs_off_doubling_to_its_bound() {
         capabilities: Vec::new(),
         jobs: None,
         binaries_root: None,
+        external_root: None,
         first_redial: Duration::from_millis(100),
         most_redial: Duration::from_millis(400),
         attempts: Default::default(),
@@ -1230,6 +1304,7 @@ async fn a_timed_out_dial_backs_off_as_a_refused_one_does() {
         capabilities: Vec::new(),
         jobs: None,
         binaries_root: None,
+        external_root: None,
         first_redial: Duration::from_millis(100),
         most_redial: Duration::from_millis(400),
         attempts: Default::default(),

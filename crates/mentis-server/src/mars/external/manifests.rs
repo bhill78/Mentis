@@ -1,5 +1,6 @@
 //! Strict dedicated exports only. See docs/external-activity.md for producer contracts.
-//! No discovery, transcript/log/script reads, subprocesses, or native Work writes.
+//! No discovery, transcript/log/script reads, subprocesses, or native Work writes. Lanes
+//! (`git_v1`) come from the dedicated `lanes-v1.json` export too: Git is never executed.
 use super::{
     Budget,
     config::Binding,
@@ -24,6 +25,9 @@ struct Index<T> {
 enum Producer {
     ExternalLauncherV1,
     ReleaseToolV1,
+    /// `mentis-server external-export` (`export.rs`): converts a machine's own lanes, job logs,
+    /// release folders and CLI session files into these exports. Accepted for every schema.
+    MentisExportV1,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +39,7 @@ struct Job {
     duration_ms: Option<u64>,
     checks: Option<Counts>,
     diagnostic: Option<Diagnostic>,
+    updated_at: Option<u64>,
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +70,8 @@ struct Cli {
     runtime: Runtime,
     status: CliStatus,
     process: Option<Reference>,
+    version: Option<String>,
+    updated_at: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +88,17 @@ struct Release {
     id: String,
     commit: String,
     status: ReleaseStatus,
+    updated_at: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lane {
+    id: String,
+    branch: Option<String>,
+    head: Option<String>,
+    detached: bool,
+    moved_at: Option<u64>,
+    last_action: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +117,10 @@ fn parse<T: serde::de::DeserializeOwned>(
     }
     // serde_json's default recursion limit stays enabled. Do not propagate its error text.
     let index: Index<T> = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
-    if index.format != 1 || index.schema != schema || index.producer != producer {
+    if index.format != 1
+        || index.schema != schema
+        || (index.producer != producer && index.producer != Producer::MentisExportV1)
+    {
         return Err(Error::Malformed);
     }
     if index.records.len() > MAX_ROWS {
@@ -186,6 +207,7 @@ fn project_with(
                         duration_ms: j.duration_ms,
                         checks: j.checks,
                         diagnostic: diag,
+                        updated_at: j.updated_at,
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()?)
@@ -193,6 +215,12 @@ fn project_with(
         Adapter::CliIndexV1 => {
             let clis: Vec<Cli> = parse(bytes, "cli-index-v1", Producer::ExternalLauncherV1)?;
             check_ids(clis.iter().map(|j| j.id.as_str()))?;
+            if clis
+                .iter()
+                .any(|c| c.version.as_deref().is_some_and(|v| !safe_version(v)))
+            {
+                return Err(Error::Malformed);
+            }
             Ok(clis
                 .into_iter()
                 .map(|j| {
@@ -210,6 +238,8 @@ fn project_with(
                         runtime: j.runtime,
                         status,
                         process,
+                        version: j.version,
+                        updated_at: j.updated_at,
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()?)
@@ -235,11 +265,37 @@ fn project_with(
                             ReleaseStatus::Installed => Status::Installed,
                         },
                         basis: Basis::ProducerReported,
+                        updated_at: r.updated_at,
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()?)
         }
-        Adapter::GitV1 => Err(Error::Unsupported),
+        Adapter::GitV1 => {
+            let lanes: Vec<Lane> = parse(bytes, "lane-index-v1", Producer::MentisExportV1)?;
+            check_ids(lanes.iter().map(|l| l.id.as_str()))?;
+            if lanes.iter().any(|l| {
+                l.head.as_deref().is_some_and(|h| !commit(h))
+                    || l.branch.as_deref().is_some_and(|b| !safe_branch(b))
+                    || l.last_action.as_deref().is_some_and(|a| !safe_action(a))
+                    || (l.detached && l.branch.is_some())
+            }) {
+                return Err(Error::Malformed);
+            }
+            Ok(lanes
+                .into_iter()
+                .map(|l| {
+                    charge_row()?;
+                    Ok(Record::Git {
+                        id: l.id,
+                        branch: l.branch,
+                        head: l.head,
+                        detached: l.detached,
+                        moved_at: l.moved_at,
+                        last_action: l.last_action,
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?)
+        }
     }
 }
 
@@ -278,9 +334,6 @@ pub fn collect(
     };
     let result = (|| {
         binding.descriptor().validate()?;
-        if binding.adapter == Adapter::GitV1 {
-            return Err(Error::Unsupported);
-        }
         budget.charge(MAX_FILE, 0, Instant::now())?;
         let root = MetadataRoot::open(&binding.root)?;
         let bytes = root.read(binding.adapter)?;

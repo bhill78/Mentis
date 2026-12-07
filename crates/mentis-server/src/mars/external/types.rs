@@ -102,12 +102,17 @@ pub struct Counts {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Record {
+    /// One lane (a Git working tree) as its lane export read it from the lane's own `.git`
+    /// files: no Git command, no working-tree scan, so no dirty count is ever claimed.
     Git {
         id: String,
+        branch: Option<String>,
         head: Option<String>,
         detached: bool,
-        dirty_count: Option<u32>,
-        commit_time: Option<u64>,
+        /// When HEAD last moved (the reflog's last entry), seconds since the epoch.
+        moved_at: Option<u64>,
+        /// That entry's action word only (`commit`, `checkout`, `merge`...), never its message.
+        last_action: Option<String>,
     },
     Job {
         id: String,
@@ -117,18 +122,23 @@ pub enum Record {
         duration_ms: Option<u64>,
         checks: Option<Counts>,
         diagnostic: Option<Diagnostic>,
+        /// The producer's last change of this record, seconds since the epoch.
+        updated_at: Option<u64>,
     },
     Cli {
         id: String,
         runtime: Runtime,
         status: Status,
         process: ProcessState,
+        version: Option<String>,
+        updated_at: Option<u64>,
     },
     Release {
         id: String,
         commit: String,
         status: Status,
         basis: Basis,
+        updated_at: Option<u64>,
     },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -151,8 +161,36 @@ pub enum ProcessState {
     Unsupported,
 }
 
-fn commit(value: &str) -> bool {
+pub fn commit(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+/// A branch name as Git allows it, narrowed: ref characters only, no `..`, at most 200 bytes.
+pub fn safe_branch(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.contains("..")
+        && !value.starts_with(['/', '-', '.'])
+        && !value.ends_with(['/', '.'])
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+}
+/// A runtime's version as it names itself (`2.1.300`), nothing more.
+pub fn safe_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-' | b'_'))
+}
+/// A reflog action word (`commit`, `checkout`, `rebase (finish)`), never a message.
+pub fn safe_action(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || matches!(b, b' ' | b'(' | b')' | b'-' | b'_'))
 }
 impl Record {
     pub fn id(&self) -> &str {
@@ -168,8 +206,16 @@ impl Record {
             return false;
         }
         match self {
-            Self::Git { head, .. } => {
-                adapter == Adapter::GitV1 && head.as_deref().is_none_or(commit)
+            Self::Git {
+                head,
+                branch,
+                last_action,
+                ..
+            } => {
+                adapter == Adapter::GitV1
+                    && head.as_deref().is_none_or(commit)
+                    && branch.as_deref().is_none_or(safe_branch)
+                    && last_action.as_deref().is_none_or(safe_action)
             }
             Self::Job { status, basis, .. } => {
                 adapter == Adapter::JobIndexV1
@@ -184,8 +230,11 @@ impl Record {
                     )
                     && matches!(basis, Basis::ProducerReported | Basis::ProcessObserved)
             }
-            Self::Cli { status, .. } => {
+            Self::Cli {
+                status, version, ..
+            } => {
                 adapter == Adapter::CliIndexV1
+                    && version.as_deref().is_none_or(safe_version)
                     && matches!(
                         status,
                         Status::Unknown

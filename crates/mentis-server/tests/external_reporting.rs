@@ -40,6 +40,7 @@ fn report(sequence: u64) -> Report {
                     errors: 0,
                 }),
                 diagnostic: None,
+                updated_at: None,
             }],
         }],
     }
@@ -238,6 +239,7 @@ fn bad_status_basis_and_completeness_are_rejected() {
         commit: "a".repeat(40),
         status: Status::Serving,
         basis: Basis::ManifestPresent,
+        updated_at: None,
     }];
     assert_eq!(r.validate(), Err(Error::Malformed));
 }
@@ -382,7 +384,7 @@ fn opt_in_config_is_strict_and_local_roots_do_not_serialize() {
             .unwrap()
             .contains("root")
     );
-    assert_eq!(c.sources[0].collection_state(), SourceState::Unsupported);
+    assert_eq!(c.sources[0].collection_state(), SourceState::Ready);
     for field in ["command", "url", "node_id", "token", "glob"] {
         let mut bad = value.clone();
         bad["sources"][0][field] = "SECRET_CANARY".into();
@@ -415,7 +417,8 @@ fn fixed_metadata_read_is_bounded_and_unchanged() {
     std::fs::write(dir.0.join("transcript.json"), "SECRET_CANARY").unwrap();
     let root = paths::MetadataRoot::open(&dir.0).unwrap();
     assert_eq!(root.read(Adapter::JobIndexV1).unwrap(), bytes);
-    assert_eq!(root.read(Adapter::GitV1), Err(Error::Unsupported));
+    // The lanes export is a fixed name like the others; not there, it is unavailable.
+    assert_eq!(root.read(Adapter::GitV1), Err(Error::Unavailable));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     std::fs::write(&path, vec![b'x'; MAX_FILE + 1]).unwrap();
     assert_eq!(root.read(Adapter::JobIndexV1), Err(Error::Limit));

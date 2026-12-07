@@ -6,7 +6,7 @@
  * Ownership: P0 owns this file, OpsPlace and the host wiring. P1 owns the read;
  * P2 derivation; P3 board; P4 filters/inspector; P5 surfaces; P6 monitor;
  * P7 projections; P8 tokens; P9 comparison. Request shared-file changes from P0.
- * No External Coordinator reader is registered while opr-b605f0b16d4d is open.
+ * External Coordinator: the snapshot's `external` (ops_board.rs external_view), per machine.
  *
  * CSS: original .q-* vocabulary, .q-ops-* additions; no .q2-* copied from the
  * prototype (collisions). Scope shared rules to .q-shell; P8 owns ops-tokens.css.
@@ -75,8 +75,8 @@ export interface OpsSnapshot {
     machines_inventory?: { machines: Record<string, unknown>[]; missing_telemetry?: string[] }
     guard?: { paused: boolean; reason?: string }; [key: string]: unknown
   }
-  /** P10 only, after the existing owner decision; absent in P0. */
-  external?: never
+  /** Each machine's external activity (External.tsx); absent from a server that has none. */
+  external?: import('./External').ExternalSnapshot
 }
 export interface OpsProjection {
   id: string; name: string; scheme: 'sdlc' | 'wait_ops' | 'general_ops' | 'mentis_stage' | 'custom'

@@ -55,6 +55,7 @@ const MOST_ANSWER: usize = 16 * 1024;
 const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]... [--capability <name>]...\n\
      \x20   [--job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] [--job-disk-floor-gb N] [--job-repo <name>=<source>]... [--job-env <NAME>=<value>]...]\n\
      \x20   [--binaries-root <dir>]   (take the server's release binaries when they differ; run under `mentis-server node-supervise`)\n\
+     \x20   [--external-root <dir>]   (carry this machine's external-activity exports, read-only: docs/external-activity.md)\n\
      mentis-server node join <code> --token-file <file>\n\
      mentis-server node pair (--brain <brain> | --credential <file>) --origin <http://host:port> [--label <words>]\n\
      mentis-server node revoke (--brain <brain> | --credential <file>) <node-id>";
@@ -231,6 +232,10 @@ pub struct NodeConfig {
     /// Where this node installs its server's release binaries when they differ from its own
     /// (`--binaries-root`, `node_update.rs`); `None`: it takes no update.
     pub binaries_root: Option<PathBuf>,
+    /// This machine's external-activity root (`--external-root`, `external/mod.rs`): its four
+    /// fixed-name exports are read, bounded and read-only, and carried in each hello. `None`:
+    /// the hello says `"external": null` (none configured here).
+    pub external_root: Option<PathBuf>,
     pub first_redial: Duration,
     pub most_redial: Duration,
     /// Dials made so far (each is also logged).
@@ -368,8 +373,19 @@ pub fn capabilities(given: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// This machine's external activity as the hello carries it: the bounded read of its
+/// external-activity root, off the async workers; `null` when it has none.
+pub async fn external_facts(config: &NodeConfig) -> Value {
+    let Some(root) = config.external_root.clone() else {
+        return Value::Null;
+    };
+    tokio::task::spawn_blocking(move || super::external::collect_root_value(&root))
+        .await
+        .unwrap_or_else(|_| json!({"rejected": "unavailable"}))
+}
+
 /// What the node says of itself when it links.
-fn hello(config: &NodeConfig) -> String {
+fn hello(config: &NodeConfig, external: Value) -> String {
     json!({"jsonrpc": "2.0", "method": NODE_METHOD, "params": {
         "label": crate::session_grant::hostname(),
         "flavour": if cfg!(windows) { "windows" } else { "posix" },
@@ -387,6 +403,8 @@ fn hello(config: &NodeConfig) -> String {
         // This machine as measured now (`machine.rs`): re-sent every `machine::REFRESH`.
         "machine": super::machine::measure(&measured_places(config)),
         super::tooling::NODE_DENY_FACT: true,
+        // This machine's external activity (`external/mod.rs`), read again for each hello.
+        "external": external,
     }})
     .to_string()
 }
@@ -440,7 +458,7 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
         return "MARS started without its pipes".into();
     };
     let (reader, mut writer) = stream.into_split();
-    let mut line = hello(config);
+    let mut line = hello(config, external_facts(config).await);
     line.push('\n');
     if writer.write_all(line.as_bytes()).await.is_err() {
         return "the link went before the hello".into();
@@ -464,7 +482,8 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
     let refreshing = tokio::spawn(async move {
         loop {
             tokio::time::sleep(super::machine::REFRESH).await;
-            let mut line = hello(&hello_config).into_bytes();
+            let external = external_facts(&hello_config).await;
+            let mut line = hello(&hello_config, external).into_bytes();
             line.push(b'\n');
             if rehello.send(line).is_err() {
                 break;
@@ -1027,7 +1046,8 @@ pub fn main(args: &[String]) -> ExitCode {
             | "--job-disk-floor-gb"
             | "--job-repo"
             | "--job-env"
-            | "--binaries-root") => match given.next() {
+            | "--binaries-root"
+            | "--external-root") => match given.next() {
                 Some(value) => named.entry(flag).or_default().push(value.clone()),
                 None => return refused(&format!("{flag} needs a value.\n{USAGE}")),
             },
@@ -1129,6 +1149,14 @@ pub fn main(args: &[String]) -> ExitCode {
                     Err(why) => return refused(&why),
                 },
                 binaries_root: one("--binaries-root").map(PathBuf::from),
+                external_root: match one("--external-root").map(PathBuf::from) {
+                    Some(root) if !super::external::paths::valid_root(&root) => {
+                        return refused(
+                            "--external-root is an absolute path of plain directory names",
+                        );
+                    }
+                    root => root,
+                },
                 first_redial: FIRST_REDIAL,
                 most_redial: MOST_REDIAL,
                 attempts: Default::default(),
@@ -1275,6 +1303,7 @@ mod tests {
             capabilities: Vec::new(),
             jobs: None,
             binaries_root: None,
+            external_root: None,
             first_redial: FIRST_REDIAL,
             most_redial: MOST_REDIAL,
             attempts: Default::default(),

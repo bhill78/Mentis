@@ -2,9 +2,7 @@
 #[allow(dead_code)]
 #[path = "../src/mars/external/mod.rs"]
 mod external;
-pub use external::{Budget, config, paths, process, types};
-#[path = "../src/mars/external/manifests.rs"]
-mod manifests;
+pub use external::{Budget, config, manifests, paths, process, types};
 
 use external::{CycleSlot, config::Binding, types::*};
 use manifests::{collect, project};
@@ -515,11 +513,28 @@ fn cycle_row_byte_and_deadline_limits_apply_before_output() {
     }
 }
 #[test]
-fn absent_sources_never_fall_back_and_git_is_unsupported() {
+fn absent_sources_never_fall_back_and_lanes_need_their_export() {
     let f = Fixture::new();
     f.write("RELEASE.json", &release());
-    assert_eq!(f.read(Adapter::ReleaseIndexV1).state, SourceState::Denied);
-    assert_eq!(f.read(Adapter::GitV1).state, SourceState::Unsupported);
+    // Not exported here: unavailable (a fixed name, so no oracle), never an empty success.
+    assert_eq!(
+        f.read(Adapter::ReleaseIndexV1).state,
+        SourceState::Unavailable
+    );
+    std::fs::create_dir_all(f.0.join("lane").join(".git")).unwrap();
+    std::fs::write(
+        f.0.join("lane").join(".git").join("HEAD"),
+        "ref: refs/heads/main
+",
+    )
+    .unwrap();
+    let r = f.read(Adapter::GitV1);
+    assert_eq!(
+        r.state,
+        SourceState::Unavailable,
+        "a Git directory is never read by the collector"
+    );
+    assert!(r.records.is_empty());
 }
 #[test]
 fn hardlinked_or_directory_exports_are_denied() {

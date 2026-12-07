@@ -290,6 +290,13 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
         capacity: Some(
             json!({"capacity":{"codex":{"windows":[{"label":"weekly","used_fraction":0.25}]}}}),
         ),
+        external: Some(vec![
+            json!({"node":"local","machine":"Mentis Server Host","linked":true,"external":null}),
+            json!({"node":"node-a","machine":"Build machine","linked":true,"received_at":1.0e12,
+                "external":{"format":1,"sequence":1,"sources":[{"source_id":"lanes","adapter":"git_v1",
+                "observed_at":1,"state":"ready","truncated":false,"more":null,"records":[{"kind":"git",
+                "id":"coord","branch":null,"head":null,"detached":false,"moved_at":null,"last_action":null}]}]}}),
+        ]),
     };
     let (status, snap) = parsed(answer_with_live(&ctx, &ask("window=all"), live));
     assert_eq!(status, 200);
@@ -303,6 +310,12 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
     );
     let said = snap.to_string();
     assert!(!said.contains("SECRET"), "{said}");
+    // External activity is its own view beside Work, per machine; none is ever a zero.
+    assert_eq!(snap["external"]["state"], "ready");
+    assert_eq!(snap["external"]["machines"][0]["state"], "not_configured");
+    assert_eq!(snap["external"]["machines"][1]["state"], "reported");
+    assert_eq!(snap["external"]["sources"][0]["report"]["records"][0]["id"], "coord");
+    assert_eq!(snap["external"]["sources"][0]["machine"], "Build machine");
     let m = &snap["mentis"]["machines_inventory"]["machines"][1];
     assert_eq!(m["name"], "Build machine");
     assert_eq!(m["allocated"]["slots_used"], 1);

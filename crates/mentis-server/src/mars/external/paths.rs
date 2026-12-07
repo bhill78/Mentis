@@ -1,5 +1,5 @@
 //! Confined fixed-name metadata reads, with handles held across traversal and read.
-//! This does not confine Git subprocesses and is not an arbitrary path-reading API.
+//! It starts no subprocess (Git included) and is not an arbitrary path-reading API.
 use super::types::{Adapter, Error, MAX_FILE};
 #[cfg(windows)]
 use std::path::PathBuf;
@@ -58,7 +58,7 @@ impl MetadataRoot {
             Adapter::JobIndexV1 => "jobs-v1.json",
             Adapter::CliIndexV1 => "cli-v1.json",
             Adapter::ReleaseIndexV1 => "releases-v1.json",
-            Adapter::GitV1 => return Err(Error::Unsupported),
+            Adapter::GitV1 => "lanes-v1.json",
         };
         let mut file = open_leaf(self, name)?;
         let metadata = file.metadata().map_err(|_| Error::Denied)?;
@@ -77,6 +77,16 @@ impl MetadataRoot {
     }
 }
 
+/// A root or export that is not there is `Unavailable` (nothing exported there yet); any other
+/// failure to open is `Denied`. The names are fixed, so this tells nothing of other paths.
+fn missing_or_denied(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Error::Unavailable
+    } else {
+        Error::Denied
+    }
+}
+
 #[cfg(unix)]
 fn open_at(parent: &File, name: &std::ffi::OsStr, directory: bool) -> Result<File, Error> {
     use std::os::{
@@ -91,7 +101,7 @@ fn open_at(parent: &File, name: &std::ffi::OsStr, directory: bool) -> Result<Fil
         | if directory { libc::O_DIRECTORY } else { 0 };
     let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
     if fd < 0 {
-        return Err(Error::Denied);
+        return Err(missing_or_denied(std::io::Error::last_os_error()));
     }
     let file = unsafe { File::from_raw_fd(fd) };
     let m = file.metadata().map_err(|_| Error::Denied)?;
@@ -136,7 +146,7 @@ fn open_windows(path: &Path, directory: bool) -> Result<File, Error> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
-        .map_err(|_| Error::Denied)?;
+        .map_err(missing_or_denied)?;
     let m = file.metadata().map_err(|_| Error::Denied)?;
     if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || (directory && !m.is_dir())

@@ -11,7 +11,7 @@ export interface FiltersProps {
   paused?: boolean
   onOpenSurface?: (surface: OpsSurfaceKey) => void
   activeSurfaces?: OpsSurfaceKey[]
-  /** P10 can supply an honestly observed count when its collector is connected. */
+  /** Lanes received from the machines that reported them (External.tsx); null: none reported. */
   externalLanes?: number | null
 }
 export default function Filters({ snapshot, filters, onFilters, countdown, paused, onOpenSurface, activeSurfaces = [], externalLanes }: FiltersProps) {
@@ -42,7 +42,7 @@ export default function Filters({ snapshot, filters, onFilters, countdown, pause
   return <>
     <div className="q-ops-counts" aria-label="Operations signals">
       {waits.map(([id, label, cls]) => <button type="button" key={id} className={`q-stat-btn ${cls}${filters.waitFilter === id ? ' on' : ''}`} aria-pressed={filters.waitFilter === id} onClick={() => onFilters({ ...filters, waitFilter: filters.waitFilter === id ? '' : id })}><b>{snapshot ? base.filter((i) => i.wait_category === id).length : '—'}</b> {label}</button>)}
-      {jumps.map(([id, label, value, cls]) => <button type="button" key={id} className={`q-stat-btn ${cls}${activeSurfaces.includes(id) ? ' on' : ''}`} aria-pressed={activeSurfaces.includes(id)} disabled={!onOpenSurface} onClick={() => onOpenSurface?.(id)} title={id === 'surface:external' && externalLanes == null ? 'External activity is not connected' : undefined}><b>{value}</b> {label}</button>)}
+      {jumps.map(([id, label, value, cls]) => <button type="button" key={id} className={`q-stat-btn ${cls}${activeSurfaces.includes(id) ? ' on' : ''}`} aria-pressed={activeSurfaces.includes(id)} disabled={!onOpenSurface} onClick={() => onOpenSurface?.(id)} title={id === 'surface:external' && externalLanes == null ? 'No machine has reported lanes' : undefined}><b>{value}</b> {label}</button>)}
     </div>
     <div className="q-ops-filters">
       <input className="q-search" type="search" aria-label="Search Operations" placeholder="Search work…" value={search} onChange={(e) => setSearch(e.target.value)} />

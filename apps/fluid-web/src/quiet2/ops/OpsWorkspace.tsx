@@ -8,6 +8,7 @@ import BoardEditor, { ProjectionSettings } from './BoardEditor'
 import NeedsYou from './NeedsYou'
 import Machines from './Machines'
 import Monitor from './Monitor'
+import External, { ExternalSummary, externalLaneCount } from './External'
 import { OPS_START_LAYOUT, opsConversationLayout, opsOpenSurface, opsSlots, type OpsFilters, type OpsLayout, type OpsPlaceProps, type OpsProjection, type OpsSlot, type OpsSurfaceKey } from './contract'
 import { cloneProjection, defaultProjections, readConfiguration, saveConfiguration, withoutProjection, type OpsConfiguration } from './projections'
 import { filterWorkItems, type Detail } from './filter'
@@ -76,17 +77,17 @@ export default function OpsWorkspace(props: WorkspaceProps) {
       notice={(error || source.error || source.guardReason) && <p className="q-ops-warning" role="alert">{error || source.error || `Auto-refresh paused: ${source.guardReason}`}</p>}
       projections={configuration.boards} onNewProjection={() => setEditor({})}
       instanceControls={connections.controls} instanceSettings={connections.settings}
-      surfaceOwnsHeader={(s) => s.startsWith('board:') || s === 'surface:machines' || s === 'surface:needs_you'}
+      surfaceOwnsHeader={(s) => s.startsWith('board:') || s === 'surface:machines' || s === 'surface:needs_you' || s === 'surface:external'}
       onInspect={setSelected} onRefresh={source.refresh} paused={source.paused} onPause={source.onPause}
-      filterStrip={<Filters snapshot={snapshot} filters={filters} onFilters={setFilters} countdown={source.countdown} paused={source.paused} activeSurfaces={activeSurfaces} onOpenSurface={open} />}
+      filterStrip={<Filters snapshot={snapshot} filters={filters} onFilters={setFilters} countdown={source.countdown} paused={source.paused} activeSurfaces={activeSurfaces} onOpenSurface={open} externalLanes={externalLaneCount(snapshot?.external)} />}
       settings={<><label>Auto-refresh <select aria-label="Auto-refresh interval" value={source.refreshSec} onChange={(e) => source.onRefreshSec(Number(e.target.value))}>{[0, 15, 30, 60, 120].map((s) => <option key={s} value={s}>{s === 0 ? 'Off' : `${s}s`}</option>)}</select></label><ProjectionSettings brainKey={props.brainKey} onApplied={applied} onApply={applyConfiguration} /></>}
-      monitor={<Monitor snapshot={snapshot} onInspect={setSelected} onBack={() => props.onMode('workspace')} onOpenConversation={openConversation} paused={source.paused} onPause={source.onPause} onRefresh={source.refresh} nextRefreshAt={source.nextRefreshAt} shortcutsBlocked={!!selected || !!editor || connections.editing} />}
+      monitor={<Monitor snapshot={snapshot} onInspect={setSelected} onBack={() => props.onMode('workspace')} onOpenConversation={openConversation} paused={source.paused} onPause={source.onPause} onRefresh={source.refresh} nextRefreshAt={source.nextRefreshAt} shortcutsBlocked={!!selected || !!editor || connections.editing} externalActivity={<ExternalSummary external={snapshot?.external} />} />}
       inspector={<><Inspector expectation={selected} snapshot={snapshot} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
       renderSurface={(host) => host.surface.startsWith('board:') ? <Board {...host} items={items} selectedWorkId={selected ?? undefined} onEdit={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })} onClone={(id) => {
         const original = configuration.boards.find((b) => b.id === id)
         if (!original) return
         const board = cloneProjection(original)
         persist({ ...configuration, boards: [...configuration.boards, board], layout: opsOpenSurface(layout, `board:${board.id}`, true) })
-      }} /> : host.surface === 'surface:needs_you' ? <NeedsYou {...host} onOpenInbox={props.onOpenInbox} /> : host.surface === 'surface:machines' ? <Machines {...host} /> : <div className="q-ops-empty">External activity is not connected.</div>} />
+      }} /> : host.surface === 'surface:needs_you' ? <NeedsYou {...host} onOpenInbox={props.onOpenInbox} /> : host.surface === 'surface:machines' ? <Machines {...host} /> : host.surface === 'surface:external' ? <External {...host} external={snapshot?.external} /> : <div className="q-ops-empty">Unknown Operations surface.</div>} />
   </>
 }

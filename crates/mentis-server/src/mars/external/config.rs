@@ -69,8 +69,8 @@ impl Binding {
             adapter: self.adapter,
         }
     }
-    /// No Git adapter is enabled until OS confinement is independently implemented/verified.
+    /// Every adapter reads its dedicated export (`paths.rs`); none runs Git or any subprocess.
     pub fn collection_state(&self) -> SourceState {
-        SourceState::Unsupported
+        SourceState::Ready
     }
 }

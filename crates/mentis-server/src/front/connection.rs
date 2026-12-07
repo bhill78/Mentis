@@ -1382,10 +1382,36 @@ async fn request(
                 let facts = shared.mars.remote(&id).and_then(|link| link.facts()).or(known.facts);
                 serde_json::json!({"node": id, "linked": known.linked, "facts": facts})
             }).collect();
+            // External activity, per machine, as held: this server's own (when configured) and
+            // what each node's last hello carried (`mars/external`). Nothing is read here.
+            let mut external = vec![match &shared.external_local {
+                Some((_, held)) => {
+                    let held = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    serde_json::json!({"node": crate::mars::LOCAL, "machine": "Mentis Server Host",
+                        "linked": true, "received_at": held.as_ref().map(|(at, _)| *at),
+                        "external": held.map(|(_, report)| report)})
+                }
+                None => serde_json::json!({"node": crate::mars::LOCAL,
+                    "machine": "Mentis Server Host", "linked": true, "external": null}),
+            }];
+            for (id, known) in shared.mars.known() {
+                let facts = shared.mars.remote(&id).and_then(|link| link.facts());
+                let mut row = serde_json::json!({"node": id, "linked": known.linked && facts.is_some()});
+                if let Some(facts) = &facts {
+                    row["machine"] = facts["label"].clone();
+                    row["flavour"] = facts["flavour"].clone();
+                    row["received_at"] = facts["received_at"].clone();
+                    if let Some(carried) = facts.get("external") {
+                        row["external"] = carried.clone();
+                    }
+                }
+                external.push(row);
+            }
             Some(handlers::ops_board::LiveSources {
                 server, jobs: Some(super::jobs::view(shared)), execution,
                 capacity: capacity.map(|c| serde_json::json!({"capacity": c.as_ref()})),
                 nodes: Some(nodes),
+                external: Some(external),
             })
         } else { None };
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.

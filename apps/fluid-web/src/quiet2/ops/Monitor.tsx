@@ -118,6 +118,6 @@ export default function Monitor(props: MonitorProps) {
         const alloc = record(m.allocated), meas = record(m.measured)
         return <div className="q-mon-row" key={i}><div className="q-mon-row-title q-ops-row-title"><span>{words(m.name)}</span><span className="mono muted">{words(record(m.connectivity).status)}</span></div><div className="q-mon-row-meta"><span>{alloc.kind === 'job_slots' ? `Alloc: ${numeric(alloc.slots_used)}/${numeric(alloc.slots_total)} slots · ${numeric(alloc.cpus_used)}/${numeric(alloc.cpus_total)}c` : `${numeric(alloc.slots_used)} open runs · ${records(m.local_models).length} Ollama models`}</span><span>{number(meas.ram_pct) !== null ? `Measured: ${meas.ram_pct}% RAM · ${numeric(meas.cpu_pct, '% CPU')}` : 'OS CPU/RAM unreported'}</span></div><Meter value={alloc.kind === 'job_slots' ? alloc.slots_pct : null} /></div>
       })}{!data.machines.length && <div className="q-empty">No machines reported.</div>}</Panel>
-      <Panel title="External Coordinator Activity" external>{props.externalActivity ?? <div className="q-empty">External activity collection is not connected. Native Mentis Work is shown in the other tiles.</div>}</Panel>
+      <Panel title="External Coordinator Activity" external>{props.externalActivity ?? <div className="q-empty">External activity unavailable · no snapshot received. Native Mentis Work is shown in the other tiles.</div>}</Panel>
     </div></div>
 }

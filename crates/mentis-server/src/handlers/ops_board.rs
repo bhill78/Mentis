@@ -36,6 +36,73 @@ pub struct LiveSources {
     pub execution: Option<Value>,
     pub capacity: Option<Value>,
     pub nodes: Option<Vec<Value>>,
+    /// External activity per machine, as held (`mars/external`): [{node, machine, flavour,
+    /// linked, received_at, external}], where `external` is a validated report, `null` (no root
+    /// configured there), `{"rejected": ..}`, or absent (that build carries none). None: unreported.
+    pub external: Option<Vec<Value>>,
+}
+
+/// After how long since it arrived a machine's external report is stale: as its measurement.
+pub const EXTERNAL_STALE_AFTER_S: f64 = 300.0;
+const EXTERNAL_ADAPTERS: [&str; 4] = ["git_v1", "job_index_v1", "cli_index_v1", "release_index_v1"];
+
+/// The External Coordinator view: per machine, whether and how freshly it reported, and each
+/// reported source with its age. Only fields of the validated report pass; absence stays absence.
+pub fn external_view(external: Option<&[Value]>, now: f64) -> Value {
+    let Some(rows) = external else {
+        return json!({"format": 1, "state": "unavailable"});
+    };
+    let mut machines = Vec::new();
+    let mut sources = Vec::new();
+    for row in rows.iter().take(AUX_MOST) {
+        let node = text(&row["node"]);
+        if node.is_empty() {
+            continue;
+        }
+        let machine = row["machine"]
+            .as_str()
+            .filter(|m| !m.is_empty() && m.len() <= 128)
+            .unwrap_or(node);
+        let linked = row["linked"].as_bool() == Some(true);
+        let age = row["received_at"]
+            .as_f64()
+            .map(|at| ((now - at).max(0.0) * 10.0).round() / 10.0);
+        let freshness = match age {
+            Some(a) if a >= EXTERNAL_STALE_AFTER_S => "stale",
+            Some(_) => "fresh",
+            None => "unknown",
+        };
+        let carried = row.get("external");
+        let state = match carried {
+            _ if !linked => "offline",
+            None => "unknown",
+            Some(Value::Null) => "not_configured",
+            Some(v) if v.get("rejected").is_some() => "rejected",
+            Some(v) if v["sources"].is_array() && age.is_some() => "reported",
+            Some(_) => "unknown",
+        };
+        machines.push(json!({"node_id": node, "machine": machine, "flavour": row["flavour"],
+            "linked": linked, "state": state, "age_s": if state == "reported" { json!(age) } else { Value::Null },
+            "freshness": if state == "reported" { freshness } else { "unknown" }}));
+        if state != "reported" {
+            continue;
+        }
+        for source in array(&carried.unwrap()["sources"]).iter().take(16) {
+            if !EXTERNAL_ADAPTERS.contains(&text(&source["adapter"])) {
+                continue;
+            }
+            let label = match text(&source["source_id"]) {
+                "lanes" => "Lanes",
+                "jobs" => "Job logs and scripts",
+                "cli" => "CLI sessions",
+                "releases" => "Releases",
+                _ => "Configured source",
+            };
+            sources.push(json!({"node_id": node, "machine": machine, "label": label,
+                "age_s": age, "freshness": freshness, "report": source}));
+        }
+    }
+    json!({"format": 1, "state": "ready", "machines": machines, "sources": sources})
 }
 
 fn jobs_index(jobs: Option<&Value>) -> Value {
@@ -454,7 +521,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         "Host OS CPU/RAM and per-node measured CPU/RAM/VRAM are unreported. Local model measurements appear only when supplied by native held capacity; no filesystem or host probe is performed.".into(),
         "Security session/device/node credentials are omitted; /api/owner/security is never called or copied.".into(),
         "Snapshot detail is record-only lineage/workflow plus held active executions. Full execution history and decision text are read through native work detail on inspection.".into(),
-        "External Coordinator collection is a separate outstanding port part; native Work does not stand for external activity.".into(),
+        "External Coordinator activity is each machine's own exported metadata (lanes, job logs and scripts, CLI sessions, releases), carried by its node link or read by this server for its own machine; it is never native Work, and a machine without a report shows as such, not as zero.".into(),
         "Work pages are capped at 200, enrichment at 12 items, auxiliary lists at 500, nested arrays at 32, depth at 8, and response at 4 MiB. Counts describe this page unless labelled total.".into(),
     ];
     if live.jobs.is_none()
@@ -704,6 +771,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     {
         warnings.push("Auxiliary metadata is capped at 500 rows; use native conversation/participant lists for the remainder".into());
     }
+    let external = external_view(live.external.as_deref(), now);
     let instance = context
         .brain_key
         .as_ref()
@@ -723,6 +791,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         "evidence_truncated":cut},
         "mentis":{"items":items,"conversations":conversations,"participants":people,"workflows":workflows,"counts":counts,
             "native_counts":work["counts"],"scope":work["scope"],"needs_you_hygiene":hygiene,"guard":guard,
-            "machines_inventory":inventory}}),
+            "machines_inventory":inventory},
+        "external": external}),
     )
 }
