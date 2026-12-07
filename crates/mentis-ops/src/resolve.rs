@@ -96,6 +96,11 @@ pub struct Resolve;
 #[derive(Clone, Debug, Default)]
 pub struct ResolveArgs {
     pub reference: String,
+    /// The caller answers a Turn of a line of work itself (`in_reply_to`, `work`): the Turn is
+    /// said with the markers [`Shape::Turn`] carries for them instead of being forwarded. The
+    /// worker door does (Caretaker C2: native Work-Turn resolve); a caller that leaves this
+    /// `false` is forwarded as before.
+    pub work: bool,
 }
 
 /// `presented`'s `revision`.
@@ -161,6 +166,15 @@ pub enum Shape {
         /// The posts replying to this one, in append order (`threads.replies_of`).
         #[serde(skip_serializing_if = "Vec::is_empty")]
         replies: Vec<String>,
+        /// Present, with [`ResolveArgs::work`], where the post this one replies to may belong to
+        /// work: that post. The door says `in_reply_to` (`threads.work_identity`) in its place,
+        /// or nothing where it recorded and answered no request.
+        #[serde(rename = "in_reply_to", skip_serializing_if = "Option::is_none")]
+        in_reply_to_wanted: Option<String>,
+        /// Present, with [`ResolveArgs::work`], where this post may belong to work. The door says
+        /// `work` (`threads.describe_request` of each request) in its place, or nothing.
+        #[serde(rename = "work", skip_serializing_if = "Option::is_none")]
+        work_wanted: Option<bool>,
     },
     Conversation {
         name: Stored,
@@ -331,7 +345,7 @@ impl ReadOp for Resolve {
         request: &ReadRequest<ResolveArgs>,
     ) -> Result<ReadAnswer<Resolved>, OpError> {
         let as_of = scope.position();
-        let row = read_one(scope, &request.args.reference)?;
+        let row = read_one_with(scope, &request.args.reference, request.args.work)?;
         Ok(ReadAnswer {
             rows: vec![row],
             as_of,
@@ -347,6 +361,14 @@ fn forward(what: &str) -> OpError {
 }
 
 pub(crate) fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpError> {
+    read_one_with(scope, reference, false)
+}
+
+fn read_one_with(
+    scope: &mut dyn ReadScope,
+    reference: &str,
+    work: bool,
+) -> Result<Resolved, OpError> {
     let id = Id(reference.to_owned());
     let mut head = None;
     scope.query(HEAD, &[Param::Text(reference)], &mut |row| {
@@ -409,7 +431,7 @@ pub(crate) fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Res
     let (what, shape) = match kind {
         Some("contribution") => (
             "a Turn".to_owned(),
-            a_turn(scope, &id, &reading, &head, &near)?,
+            a_turn(scope, &id, &reading, &head, &near, work)?,
         ),
         Some("conversation") => (
             "a Conversation".to_owned(),
@@ -597,6 +619,7 @@ fn a_turn(
     reading: &Reading,
     head: &Head,
     near: &[Near],
+    work: bool,
 ) -> Result<Shape, OpError> {
     let body = Object::exactly(&reading.body_json)?;
     let parts = parts_of(&body)?;
@@ -660,16 +683,25 @@ fn a_turn(
         }
         Ok(Flow::Continue)
     })?;
+    let mut in_reply_to_wanted = None;
+    let mut work_wanted = None;
     for post in std::iter::once(&id.0).chain(replies_to.as_ref()) {
         let mut worked = false;
         scope.query(WORKED, &[Param::Text(post)], &mut |_| {
             worked = true;
             Ok(Flow::Stop)
         })?;
-        if worked {
+        if worked && !work {
             return Err(forward(
                 "a Turn of a line of work: the requests it belongs to",
             ));
+        }
+        if worked {
+            if *post == id.0 {
+                work_wanted = Some(true);
+            } else {
+                in_reply_to_wanted = Some(post.clone());
+            }
         }
     }
 
@@ -742,6 +774,8 @@ fn a_turn(
         decision_forms,
         replies_to,
         replies,
+        in_reply_to_wanted,
+        work_wanted,
     })
 }
 

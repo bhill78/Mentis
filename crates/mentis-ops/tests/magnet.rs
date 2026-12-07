@@ -856,6 +856,7 @@ fn agent_read(reader: &dyn RecordReader, id: &str) -> Result<(), OpError> {
             conversation: Some(id.to_owned()),
             turn: None,
             participant: None,
+            ..Default::default()
         },
         cursor: None,
         limit: Some(40),

@@ -198,7 +198,7 @@
   },
   {
    "name": "history",
-   "description": "A Conversation's posts, newest first, when asked for a Conversation alone (view=posts). Otherwise, or with view=acts: operational acts as recorded: who did what, in which Conversation or Turn, on which runtime, under which execution. This is where the answer to 'which runtime or model actually did this work' comes from. Filter by conversation, turn or participant. With `set` (a response set, ent-...) it says instead what was written into that set after `since` -- answers, marked-ready, own words, interpretations and the replies to them -- oldest first, one page at a time: `since` is the `cursor` an earlier read returned (leave it out to read from the start), and `more` says to ask again with since=<cursor>. `set` may also be a decision form (opr-..., as `resolve` on the post that asks it lists it in `decision_forms`): then it says which of its questions were answered or withdrawn after `since`.",
+   "description": "A Conversation's posts, newest first, when asked for a Conversation alone (view=posts). Otherwise, or with view=acts: operational acts as recorded: who did what, in which Conversation or Turn, on which runtime, under which execution. This is where the answer to 'which runtime or model actually did this work' comes from. Filter by conversation, turn or participant; `work` (a request, opr-...) reads that whole line of work -- the request, everything caused by it (delegations, their runs, results, returns, deliveries, claims) and every act of the runs started in it -- and `execution` one run's acts. Pages are stable: `next` names the last item of a page that has more, and `before=<next>` reads the page after it, whatever was recorded since. With `set` (a response set, ent-...) it says instead what was written into that set after `since` -- answers, marked-ready, own words, interpretations and the replies to them -- oldest first, one page at a time: `since` is the `cursor` an earlier read returned (leave it out to read from the start), and `more` says to ask again with since=<cursor>. `set` may also be a decision form (opr-..., as `resolve` on the post that asks it lists it in `decision_forms`): then it says which of its questions were answered or withdrawn after `since`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -210,6 +210,18 @@
      },
      "participant": {
       "type": "string"
+     },
+     "work": {
+      "type": "string",
+      "description": "a request (opr-...): the acts of its whole line of work"
+     },
+     "execution": {
+      "type": "string",
+      "description": "one run's acts, by its execution"
+     },
+     "before": {
+      "type": "string",
+      "description": "the `next` an earlier page returned: the page after it"
      },
      "view": {
       "type": "string",
@@ -3009,7 +3021,7 @@
   },
   {
    "name": "read_artifact",
-   "description": "Get the bytes of an artifact Mentis holds, by its reference (adm-...). The Brain's designated Caretaker, in an authenticated run carrying authorized work, can read held evidence across its owner's Conversations, including internally restricted returns. This read access gives no authority to act in another Conversation or to hand out unrelated work. For other participants, this is one you were offered (what your request was made with or referenced, what earlier runs of this work returned, what work you delegated and waited on returned, what work you declared with await_work returned in this Conversation unless it is restricted), or -- when a person asked for your work -- one held in that Conversation: posted in its Turns or returned there by other agents, unless that work was restricted. Work delegated to you reaches only what it was handed unless its delegation widened it. A Quick Ask, which carries no request, reaches any artifact Mentis holds unless restricted work returned it, and its reads are not recorded. An acquired IMAGE from a Bulk Source collection (an adm- that `sources` lists) is reachable wherever read_source is, and comes back with its collection and key to cite it by; write its adm- reference in what you post and the owner sees the image there. Any other acquired file is read with read_source. Images over 5 MB are supplied to Caretaker as complete original files for local inspection; other callers receive a refusal with the size. Unavailable evidence is refused, with the reason. Find references with resolve on the Turns. The bytes are written into your working directory under .mentis-artifacts/ and the path is returned; an image is also shown to you, and text is included in the answer. The name is metadata; the digest is the identity.",
+   "description": "Get the bytes of an artifact Mentis holds, by its reference (adm-...). The Brain's designated Caretaker, in its own authenticated run of work the owner asked for (directly, or through a line of Caretaker work), can read held evidence across the owner's Conversations, including returns an agent restricted; not returns of work the owner restricted, nor erased material. A Caretaker run another participant asked for reads as an ordinary agent. This read access gives no authority to act in another Conversation or to hand out unrelated work. For other participants, this is one you were offered (what your request was made with or referenced, what earlier runs of this work returned, what work you delegated and waited on returned, what work you declared with await_work returned in this Conversation unless it is restricted), or -- when a person asked for your work -- one held in that Conversation: posted in its Turns or returned there by other agents, unless that work was restricted. Work delegated to you reaches only what it was handed unless its delegation widened it. A Quick Ask, which carries no request, reaches any artifact Mentis holds unless restricted work returned it, and its reads are not recorded. An acquired IMAGE from a Bulk Source collection (an adm- that `sources` lists) is reachable wherever read_source is, and comes back with its collection and key to cite it by; write its adm- reference in what you post and the owner sees the image there. Any other acquired file is read with read_source. Images over 5 MB are supplied to Caretaker as complete original files for local inspection; other callers receive a refusal with the size. Material that came in on a deleted Turn or Conversation is marked `deleted`, however it was reached: mark what uses it. Unavailable evidence is refused, with the reason. Find references with resolve on the Turns. The bytes are written into your working directory under .mentis-artifacts/ and the path is returned; an image is also shown to you, and text is included in the answer. The name is metadata; the digest is the identity.",
    "inputSchema": {
     "type": "object",
     "properties": {

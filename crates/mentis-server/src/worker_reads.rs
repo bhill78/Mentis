@@ -287,6 +287,9 @@ fn history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
         conversation: text(args, "conversation")?.map(str::to_owned),
         turn: text(args, "turn")?.map(str::to_owned),
         participant: text(args, "participant")?.map(str::to_owned),
+        work: text(args, "work")?.map(str::to_owned),
+        execution: text(args, "execution")?.map(str::to_owned),
+        before: text(args, "before")?.map(str::to_owned),
     };
     if since.is_some_and(|since| !since.is_empty()) {
         let mut out = Dict::new();
@@ -317,7 +320,9 @@ fn history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
         || (view.is_empty()
             && filled(&filters.conversation)
             && !filled(&filters.turn)
-            && !filled(&filters.participant))
+            && !filled(&filters.participant)
+            && !filled(&filters.work)
+            && !filled(&filters.execution))
     {
         let Some(conversation) = filters.conversation.as_deref().filter(|c| !c.is_empty()) else {
             return refused("posts are read per Conversation: name `conversation`");
@@ -327,11 +332,15 @@ fn history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
             &mut *scope,
             conversation,
             most.unwrap_or(PAGE) as usize,
+            filters.before.as_deref(),
         )?;
         return Ok(posts.dumps().into_bytes());
     }
     let request = asked(filters, Some(most.unwrap_or(PAGE)), None);
     let row = the_row(run(&History, record, &request)?)?;
+    if row.before_unknown {
+        return refused(BEFORE_UNKNOWN_ACT);
+    }
     let mut acts = Vec::with_capacity(row.acts.len());
     for act in &row.acts {
         let fields = fields_of(act)?;
@@ -351,8 +360,18 @@ fn history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
     out.put("acts", Stored::of(&acts))
         .put("matched", Stored::of(&row.matched))
         .put("not_returned", Stored::of(&row.not_returned));
+    // Stable paging: the page's last act is where the next one starts (`before=<next>`).
+    if row.not_returned > 0
+        && let Some(last) = row.acts.last()
+    {
+        out.say("next", &last.id);
+    }
     out.finish()
 }
+
+/// What `before` naming no act the filters keep is refused with.
+const BEFORE_UNKNOWN_ACT: &str =
+    "`before` names no act these filters keep; read from the newest again";
 
 /// `_deleted_marking`'s `note`, `worker.py:4371`.
 fn deleted_material_note(what: &str, reference: &str) -> String {
@@ -775,6 +794,8 @@ fn resolve(
     let request = asked(
         ResolveArgs {
             reference: reference.to_owned(),
+            // A Turn of a line of work is said here (`work`, `in_reply_to`), not forwarded.
+            work: true,
         },
         None,
         None,
@@ -849,6 +870,28 @@ fn resolve(
                 }
                 out.put(key, Stored::of(&forms));
             }
+            // `threads.work_identity` of the post it replies to, and `describe_request` of each
+            // request this post recorded or answered (Caretaker C2: native Work-Turn resolve,
+            // without the Python compatibility layer). Absent where there is no such request.
+            "in_reply_to" => {
+                let Shape::Turn {
+                    in_reply_to_wanted: Some(target),
+                    ..
+                } = &row.shape
+                else {
+                    return Err(Forward::Case);
+                };
+                let target = target.clone();
+                if let Some(said) = with_rec(record, |rec| crate::resumption::in_reply_to_py(rec, &target))? {
+                    out.put(key, stored_py(&said)?);
+                }
+            }
+            "work" if matches!(row.shape, Shape::Turn { .. }) => {
+                let work = with_rec(record, |rec| crate::resumption::work_py(rec, reference))?;
+                if !work.is_empty() {
+                    out.put(key, stored_py(&Py::List(work))?);
+                }
+            }
             "about" if matches!(row.shape, Shape::Reaction { .. }) => {
                 out.put(key, value.clone()).say("note", REACTION_NOTE);
             }
@@ -886,6 +929,20 @@ fn resolve(
         out.say("standing", standing_sentence(&row, knowing));
     }
     out.finish()
+}
+
+/// One reading of the record through the worker's `Rec`, read-only, for what only it says.
+fn with_rec<T>(
+    record: &dyn RecordReader,
+    read: impl FnOnce(&mut crate::artifacts::Rec<'_, '_>) -> crate::artifacts::R<T>,
+) -> Result<T, Forward> {
+    let mut scope = record.read_scope(ReadClass::Agent).map_err(OpError::from)?;
+    // No held bytes are read: the Brain's directory is not needed.
+    let mut rec = crate::artifacts::Rec::reading(scope.as_mut(), std::path::Path::new("."));
+    read(&mut rec).map_err(|stop| match stop {
+        crate::artifacts::Stop::Forward(_) => Forward::Case,
+        crate::artifacts::Stop::Write(_) => Forward::Unreadable,
+    })
 }
 
 // -- json.dumps -----------------------------------------------------------------------------------

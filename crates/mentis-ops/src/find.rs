@@ -731,6 +731,7 @@ fn resolve_identity(
     let request = ReadRequest {
         args: ResolveArgs {
             reference: needle.to_owned(),
+            ..Default::default()
         },
         cursor: None,
         limit: None,

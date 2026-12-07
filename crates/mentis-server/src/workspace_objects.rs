@@ -34,6 +34,10 @@ const REQUEST_ROUTED: &str = "agent-request-routed";
 const REACH_CONVERSATION: &str = "conversation";
 
 const WITHHELD_REACH: &str = "outside this run's reach";
+/// `_DELETED_REFERENCE`: what a reference the Caretaker is told to a deleted post or Conversation
+/// says beside it.
+const DELETED_REFERENCE: &str = "DELETED MATERIAL: this names a post or Conversation that has been \
+     deleted. Mark any passage that uses it as deleted material.";
 const WITHHELD_TEXT: &str =
     "free text, which may name anything and cannot be judged against this run's reach";
 const UNREADABLE: &str = "the saved workspace cannot be read; it was left as it is";
@@ -784,6 +788,35 @@ impl<'g> Reach<'g> {
         Ok(said)
     }
 
+    /// `why.deleted(kind, ref)`: whether the Caretaker is told this reference although the post or
+    /// Conversation it names now reads as deleted. Ordinary runs are not told deleted posts at all
+    /// (`post`); the Caretaker is, and THE REFERENCE THEN SAYS SO (owner ruling opr-b234b23b6ba5:
+    /// deleted material is always clearly marked; review N4).
+    fn deleted_ref(&mut self, rec: &mut Rec<'_, '_>, kind: &str, r: &str) -> R<bool> {
+        if !self.caretaker {
+            return Ok(false);
+        }
+        let named = match kind {
+            "conversation" | "chat" => Some(r),
+            "magnet" | "other" | "participant" => None,
+            _ => {
+                if let Some(rest) = r.strip_prefix("live:") {
+                    rest.split(':').next()
+                } else if let Some(post) = r.strip_prefix("brain:") {
+                    Some(post)
+                } else if r.starts_with("ent-") {
+                    Some(r)
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(named) = named.filter(|n| !n.is_empty()) else {
+            return Ok(false);
+        };
+        Ok(rec.entry(named)?.is_some() && !artifacts::live(rec, named)?)
+    }
+
     /// `_within_reach`: the reference as this run may be told it, and whether its provenance lost
     /// anything.
     fn within(&mut self, rec: &mut Rec<'_, '_>, o: &Reference) -> R<(Py, bool)> {
@@ -796,6 +829,12 @@ impl<'g> Reach<'g> {
                     ("withheld", Py::Bool(true)),
                     ("reason", Py::str(because)),
                 ])
+            }
+            None if self.deleted_ref(rec, o.source_kind, &o.source_ref)? => {
+                let mut told = o.source();
+                told.set("deleted", Py::Bool(true));
+                told.set("note", Py::str(DELETED_REFERENCE));
+                told
             }
             None => o.source(),
         };
@@ -827,7 +866,13 @@ impl<'g> Reach<'g> {
                 }
             }
         }
-        Ok((Py::Dict(out), lost))
+        let mut told = Py::Dict(out);
+        // The reference itself names a deleted post or Conversation the Caretaker is told: said.
+        if self.deleted_ref(rec, o.kind, &o.r)? {
+            told.set("deleted", Py::Bool(true));
+            told.set("note", Py::str(DELETED_REFERENCE));
+        }
+        Ok((told, lost))
     }
 }
 

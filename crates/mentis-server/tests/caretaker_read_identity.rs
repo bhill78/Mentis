@@ -207,7 +207,8 @@ fn native_and_mirrored_current_identity_resolve_without_operation_escalation() {
             ReadAccess::Caretaker {
                 owner: f.owner.clone(),
                 designation: "ent-designation".into(),
-                participant: PERSON.into()
+                participant: PERSON.into(),
+                origin: REQUEST.into(),
             }
         );
         assert_eq!(
@@ -356,4 +357,106 @@ fn native_grant_lifetime_remains_an_outer_requirement() {
     assert!(table.serve("invalid-or-stolen-claim").is_none());
     prepared.revoke();
     assert!(table.serve(prepared.key()).is_none());
+}
+
+impl Fixture {
+    /// Record `request` (an expectation) and a current run of it by the designated Participant,
+    /// as the dispatcher would start it, and return that run's routing grant.
+    fn run_of(&self, request: ActRecord, execution: &str) -> Grant {
+        let start = ActRecord {
+            id: format!("opr-start-{execution}"),
+            act: "execution-started".into(),
+            at: 9.0,
+            actor: PERSON.into(),
+            conversation: request.conversation.clone(),
+            turn: request.turn.clone(),
+            execution: Some(execution.into()),
+            runtime: Some("fixture-runtime".into()),
+            caused_by: Some(request.id.clone()),
+            detail: Some(dict([(
+                "authority",
+                dict([("scope", Py::str("worker")), ("organising", Py::List(vec![]))]),
+            )])),
+            ..ActRecord::default()
+        };
+        self.act(request);
+        self.act(start.clone());
+        routing(
+            &native_grants::from_start("fixture-corpus", &start, native_grants::Scope::Recorded, vec![])
+                .unwrap(),
+        )
+    }
+
+    fn request(&self, id: &str, actor: &str, caused_by: Option<&str>, execution: Option<&str>) -> ActRecord {
+        ActRecord {
+            id: id.into(),
+            act: "expectation-recorded".into(),
+            actor: actor.into(),
+            conversation: Some(self.conversation.clone()),
+            turn: Some(format!("ent-turn-{id}")),
+            caused_by: caused_by.map(str::to_owned),
+            execution: execution.map(str::to_owned),
+            at: 8.0,
+            ..ActRecord::default()
+        }
+    }
+}
+
+/// N1, the stewardship scope: who asked, up the request lineage, decides; a Persona, a name or a
+/// claim never does.
+#[test]
+fn stewardship_scope_is_the_request_lineage_not_the_persona() {
+    let f = Fixture::new();
+    // A Caretaker line under the owner's request: in scope, and the origin is the owner's request.
+    let line = f.run_of(f.request("opr-line", PERSON, Some(REQUEST), None), "exe-line");
+    assert!(matches!(f.read(&line), ReadAccess::Caretaker { origin, .. } if origin == REQUEST));
+    // Two levels of Caretaker line.
+    let deeper = f.run_of(f.request("opr-deeper", PERSON, Some("opr-line"), None), "exe-deeper");
+    assert!(matches!(f.read(&deeper), ReadAccess::Caretaker { origin, .. } if origin == REQUEST));
+    // Another Participant asks the designated Caretaker, wearing the designated Persona.
+    let mut proxy = f.run_of(f.request("opr-proxy", "ent-other", None, None), "exe-proxy");
+    proxy.persona = Some(PERSONA.into());
+    let got = f.read(&proxy);
+    assert!(matches!(&got, ReadAccess::Ordinary { reason } if reason.contains("another Participant")), "{got:?}");
+    // Another Participant asks under the owner's request: still not the owner's word to the Caretaker.
+    let relay = f.run_of(f.request("opr-relay", "ent-other", Some(REQUEST), None), "exe-relay");
+    assert!(!f.read(&relay).is_caretaker());
+    // A Caretaker line under the proxy request is laundering, and stays out.
+    let laundered =
+        f.run_of(f.request("opr-laundered", PERSON, Some("opr-proxy"), None), "exe-laundered");
+    assert!(!f.read(&laundered).is_caretaker());
+    // Work the Caretaker recorded in its own in-scope run is in scope ...
+    let own = f.run_of(f.request("opr-own", PERSON, None, Some(EXECUTION)), "exe-own");
+    assert!(matches!(f.read(&own), ReadAccess::Caretaker { origin, .. } if origin == REQUEST));
+    // ... in the proxy run, out ...
+    let from_proxy =
+        f.run_of(f.request("opr-from-proxy", PERSON, None, Some("exe-proxy")), "exe-from-proxy");
+    assert!(!f.read(&from_proxy).is_caretaker());
+    // ... in no run, or in a run of another Participant, out.
+    let orphan = f.run_of(f.request("opr-orphan", PERSON, None, None), "exe-orphan");
+    assert!(!f.read(&orphan).is_caretaker());
+    let mut other_start = f.start.clone();
+    other_start.id = "opr-other-start".into();
+    other_start.actor = "ent-other".into();
+    other_start.execution = Some("exe-other".into());
+    f.act(other_start);
+    let foreign = f.run_of(f.request("opr-foreign", PERSON, None, Some("exe-other")), "exe-foreign");
+    assert!(!f.read(&foreign).is_caretaker());
+    // A lineage that leaves the record, or loops, is out (fail closed).
+    let dangling = f.run_of(f.request("opr-dangling", PERSON, Some("opr-nowhere"), None), "exe-d");
+    assert!(!f.read(&dangling).is_caretaker());
+    f.act(f.request("opr-loop-a", PERSON, Some("opr-loop-b"), None));
+    let looped = f.run_of(f.request("opr-loop-b", PERSON, Some("opr-loop-a"), None), "exe-loop");
+    assert!(!f.read(&looped).is_caretaker());
+    // An act between requests (an outcome that recorded discovered work) is walked through.
+    f.act(ActRecord {
+        id: "opr-outcome".into(),
+        act: "outcome-claimed".into(),
+        actor: PERSON.into(),
+        caused_by: Some("opr-line".into()),
+        at: 8.5,
+        ..ActRecord::default()
+    });
+    let found = f.run_of(f.request("opr-found", PERSON, Some("opr-outcome"), None), "exe-found");
+    assert!(matches!(f.read(&found), ReadAccess::Caretaker { origin, .. } if origin == REQUEST));
 }

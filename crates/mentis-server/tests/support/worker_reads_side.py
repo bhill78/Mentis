@@ -44,6 +44,7 @@ def change(brain):
     _posts(corpus, cv, owner)
     _response_sets(corpus, cv, owner)
     _held_files(brain, corpus, cv, owner)
+    _work_lines(corpus, cv, owner)
     corpus.close()
     db = sqlite3.connect(f"{brain}/corpus.db")
     with db:
@@ -172,6 +173,52 @@ def _held_files(brain, corpus, cv, owner):
                               name=None, media_type="text/plain", actor=owner)
 
 
+def _work_lines(corpus, cv, owner):
+    """A line of work as `resolve` and `history` show it natively (Caretaker C2): the owner's
+    request, a delegation to a helper on the builder's Turn, the helper's run, its result Turn,
+    returns and a claim with more evidence than is shown, the owner's replies to the result and to
+    the request, a continuation, and a deleted Turn that answered work."""
+    from mentis.conversation import versions
+    place = cv.open_conversation("R1 work", attributed_to=owner)
+    builder = cv.create_participant("@r1-builder")
+    helper = cv.create_participant("@r1-helper")
+    for who in (owner, builder, helper):
+        cv.join(who, place)
+    asked = cv.say(place, owner, _text("Please build the thing é\nwith care"),
+                   addressed_to=[builder])
+    request = cv.record_act(actor=owner, act="expectation-recorded", conversation=place,
+                            turn=asked, about=[builder], detail={"expects": "result"})
+    handing = cv.say(place, builder, _text("Handing the tests to the helper"), replies_to=asked)
+    child = cv.record_act(actor=builder, act="expectation-recorded", conversation=place,
+                          turn=handing, caused_by=request, about=[helper],
+                          detail={"expects": "result", "reach": "work"})
+    cv.record_act(actor=builder, act="work-delegated", conversation=place, turn=handing,
+                  caused_by=request, about=[child])
+    started = cv.record_act(actor=helper, act="execution-started", conversation=place,
+                            turn=handing, execution="r1-work-run", runtime="r1-runtime",
+                            caused_by=child, detail={"authority": {"scope": "worker"}})
+    result = cv.say(place, helper, _text("Tests written; all pass"), replies_to=handing)
+    cv.record_act(actor=helper, act="result-returned", conversation=place, turn=result,
+                  execution="r1-work-run", runtime="r1-runtime", caused_by=started)
+    for n in range(10):
+        cv.record_act(actor=helper, act="artifact-returned", conversation=place, turn=result,
+                      execution="r1-work-run", caused_by=child, about=[f"adm-r1work{n:04d}"])
+    cv.record_act(actor=helper, act="outcome-claimed", conversation=place, turn=result,
+                  execution="r1-work-run", caused_by=child,
+                  detail={"result": "met", "summary": "tests über all",
+                          "evidence": [f"e{n}" for n in range(8)], "results": ["r1"]})
+    cv.record_act(actor="mentis", act="something-later", conversation=place,
+                  execution="r1-work-run", detail={"n": 1})
+    cv.say(place, owner, _text("Thanks, that result is fine"), replies_to=result)
+    again = cv.say(place, owner, _text("One more thing on the request"), replies_to=asked)
+    cv.record_act(actor=owner, act="expectation-recorded", conversation=place, turn=again,
+                  caused_by=request, about=[builder], detail={"expects": "result"})
+    answered = cv.say(place, builder, _text("Answered, then withdrawn"), replies_to=asked)
+    cv.record_act(actor=builder, act="turn-said", conversation=place, turn=answered,
+                  detail={"answers_request": request})
+    versions.delete(cv, answered, by=builder, because="withdrawn")
+
+
 def posts_id(brain):
     corpus, cv = python_side._open(brain)
     print(next(c["id"] for c in cv.all_conversations() if c["body"]["name"] == "R1 posts"))
@@ -276,6 +323,41 @@ def wire(brain):
               {"conversation": 5}, {"conversation": 0}, {"turn": ["x"]}, {"participant": True},
               {"since": 1}, {"since": 0}, {"set": 5}, {"set": 0}, {"set": True},
               {"since": "x", "limit": 0})
+
+    # -- history work=, execution=, before= (Caretaker C2) -------------------------------------
+    work_place = next(c["id"] for c in cv.all_conversations() if c["body"]["name"] == "R1 work")
+    request = next(a["id"] for a in cv.history(conversation=work_place)
+                   if a["act"] == "expectation-recorded" and not a.get("caused_by"))
+    child = next(a["id"] for a in cv.history(conversation=work_place)
+                 if a["act"] == "expectation-recorded" and a.get("caused_by")
+                 and (a.get("detail") or {}).get("reach"))
+    helper = cv.resolve_participant("@r1-helper")
+    for one in ({"work": request}, {"work": child}, {"execution": "r1-work-run"},
+                {"work": request, "participant": helper}, {"work": request, "turn": turns[0]},
+                {"work": request, "conversation": work_place},
+                {"execution": "r1-work-run", "participant": helper},
+                {"work": "opr-nothing-holds-this"}, {"execution": "nothing"},
+                {"work": "", "execution": ""}, {"before": ""}):
+        answerable("history", one, *[{**one, "limit": n} for n in (1, 3, 40)])
+    for one in ({"work": request}, {"execution": "r1-work-run"}, {"participant": helper}, {},
+                {"conversation": work_place, "view": "acts"}):
+        page = surface.history(**{k: v for k, v in one.items() if k != "view"},
+                               view=one.get("view"), limit=3)
+        while page.get("next"):
+            given = {**one, "limit": 3, "before": page["next"]}
+            answerable("history", given)
+            page = surface.history(**{k: v for k, v in given.items() if k != "view"},
+                                   view=one.get("view"))
+        answerable("history", {**one, "before": "opr-nothing-holds-this"},
+                   {**one, "before": request, "limit": 2})
+    page = surface.history(conversation=work_place, limit=2)
+    while page.get("next"):
+        given = {"conversation": work_place, "limit": 2, "before": page["next"]}
+        answerable("history", given, {**given, "view": "posts"})
+        page = surface.history(**given)
+    answerable("history", {"conversation": work_place, "before": "ent-nothing"},
+               {"conversation": work_place, "before": request})
+    forwarded("history", {"work": 5}, {"execution": True}, {"before": ["x"]})
 
     # -- history set= ---------------------------------------------------------------------------
     for one in [*sets, *forms, "ent-nothing", known, "  ", " " + (forms or [known])[0] + " ", "it's"]:

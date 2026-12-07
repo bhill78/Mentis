@@ -247,6 +247,20 @@ async fn foreign_restricted_and_deleted_evidence_keeps_original_identity_and_aud
             .await;
         assert_eq!(status, 403, "ordinary {name}: {ordinary}");
     }
+    // OWNER-MARKED CONFIDENTIALITY HOLDS (N2): a return of work the owner restricted is refused
+    // to the Caretaker as to anybody outside that line, and says why; nothing is supplied.
+    for token in [&f.caretaker, &f.ordinary] {
+        let (status, got) = f
+            .call(token, "read_artifact", json!({"ref": f.evidence("confidential")}))
+            .await;
+        assert_eq!(status, 403, "confidential: {got}");
+        assert!(got.get("bytes_b64").is_none());
+    }
+    let (_, got) = f
+        .call(&f.caretaker, "read_artifact", json!({"ref": f.evidence("confidential")}))
+        .await;
+    let said = got.to_string();
+    assert!(said.contains("the owner restricted") && said.contains(f.ids["confidential"].as_str().unwrap()), "{said}");
     let audit = f.rows("SELECT detail FROM operational WHERE act='artifact-supplied' ORDER BY seq");
     assert_eq!(audit.len(), supplied);
     for (entry, name) in audit.iter().zip([
@@ -264,6 +278,8 @@ async fn foreign_restricted_and_deleted_evidence_keeps_original_identity_and_aud
         assert_eq!(why["participant"], f.ids["caretaker"]);
         assert_eq!(why["producer"]["act"], f.ids["evidence"][name]["act"]);
         assert_eq!(entry["digest"], f.ids["evidence"][name]["digest"]);
+        // Where the stewardship walk found the owner's word: the request the run carries.
+        assert_eq!(why["stewardship"], f.ids["grants"]["caretaker"]["expectation"]);
         if name == "restricted" {
             assert_eq!(why["restriction"], f.ids["private"]);
             assert_eq!(why["conversation"], f.ids["a"]);
@@ -384,6 +400,11 @@ async fn curated_foreign_references_keep_provenance_without_widening_workspace_s
     );
     assert_eq!(got["objects"][0]["provenance"]["by"], f.ids["ordinary"]);
     assert_eq!(got["objects"][4]["ref"], f.ids["deleted_turn"]);
+    // N4: a reference to a deleted Turn the Caretaker is told says that it was deleted.
+    assert_eq!(got["objects"][4]["deleted"], true, "{got}");
+    assert!(got["objects"][4]["note"].as_str().unwrap().contains("DELETED MATERIAL"));
+    assert!(got["objects"][0].get("deleted").is_none(), "{got}");
+    assert!(got["objects"][0]["provenance"]["source"].get("deleted").is_none(), "{got}");
     assert!(got["objects"][6].get("ref").is_none());
     let (status, ordinary) = f
         .call(

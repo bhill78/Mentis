@@ -155,12 +155,19 @@ fn history_answers_as_python_s_at_every_filter_and_limit() {
             conversation: text("conversation"),
             turn: text("turn"),
             participant: text("participant"),
+            ..Default::default()
         };
         let limit = case["limit"].as_u64().unwrap() as u32;
         let got = page(&History, &reader, &request(args, Some(limit), None))
             .unwrap_or_else(|why| panic!("{case}: {why}"));
         assert_eq!(got.more, None, "this read has no continuation");
-        let want = &case["answer"];
+        let mut want = case["answer"].clone();
+        // `next`, where more is older than the page, is the door's to say: the page's last act.
+        if let Some(next) = want.as_object_mut().unwrap().remove("next") {
+            assert!(want["not_returned"].as_u64() > Some(0), "{}", case["args"]);
+            assert_eq!(want["acts"].as_array().unwrap().last().unwrap()["id"], next);
+        }
+        let want = &want;
         assert_eq!(only(&got), *want, "{}", case["args"]);
         let acts = want["acts"].as_array().unwrap();
         with_acts += usize::from(!acts.is_empty());
@@ -356,6 +363,7 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
     for (reference, want) in asked {
         let args = ResolveArgs {
             reference: reference.clone(),
+            ..Default::default()
         };
         match page(&Resolve, &reader, &request(args, None, None)) {
             Ok(answer) => {
@@ -448,6 +456,7 @@ fn decision_forms_on_a_turn_read_as_python_s() {
         };
         let args = ResolveArgs {
             reference: reference.clone(),
+            ..Default::default()
         };
         let got = page(&Resolve, &reader, &request(args, None, None))
             .unwrap_or_else(|why| panic!("{reference}: {why}"));
@@ -568,6 +577,7 @@ fn each_op_runs_with_no_grant_door_or_route_in_reach_and_answers_every_class_ali
     alike(&Governed, &reader, GovernedArgs::default);
     alike(&Resolve, &reader, || ResolveArgs {
         reference: reference.clone(),
+        ..Default::default()
     });
     let form = answers["set_changes"]
         .as_array()
@@ -709,6 +719,7 @@ fn every_agent_read_keeps_its_budget_warm_after_a_commit_and_cold() {
                         request(
                             ResolveArgs {
                                 reference: reference.clone(),
+                                ..Default::default()
                             },
                             None,
                             None,
@@ -869,6 +880,7 @@ fn on_a_brain_copy_every_read_agrees_or_forwards() {
             conversation: text("conversation"),
             turn: text("turn"),
             participant: text("participant"),
+            ..Default::default()
         };
         let limit = case["limit"].as_u64().unwrap() as u32;
         match page(&History, &reader, &request(args, Some(limit), None)) {
@@ -961,6 +973,7 @@ fn on_a_brain_copy_every_read_agrees_or_forwards() {
     for (reference, want) in answers["resolve"].as_object().unwrap() {
         let args = ResolveArgs {
             reference: reference.clone(),
+            ..Default::default()
         };
         match page(&Resolve, &reader, &request(args, None, None)) {
             Ok(answer) => {
@@ -1045,6 +1058,7 @@ fn on_a_brain_copy_every_read_agrees_or_forwards() {
         references.iter().map(|reference| {
             let args = ResolveArgs {
                 reference: reference.clone(),
+                ..Default::default()
             };
             request(args, None, None)
         }),

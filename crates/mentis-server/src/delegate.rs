@@ -685,7 +685,10 @@ pub(crate) fn delegate(
         return Ok(Answer { status: 200, body });
     }
     let quoted = repr(&target)?;
-    if !crate::session_work::is_kind(rec, &target, "participant")? {
+    // A RENAMED PARTICIPANT'S LATER VERSION IS NOT A PARTICIPANT OF ITS OWN (`cv._is_kind`): it is
+    // that Participant's alias, and acting for it would split one somebody in two.
+    let later_version = !crate::turns::links_from(rec, &target, crate::turns::SUPERSEDES)?.is_empty();
+    if later_version || !crate::session_work::is_kind(rec, &target, "participant")? {
         // A name is not a reference.
         let named: Vec<String> = crate::session_grant::participants(rec)?
             .into_iter()
@@ -704,18 +707,29 @@ pub(crate) fn delegate(
     let Some(them) = rec.entry(&target)? else {
         return fwd("a Participant this can't read");
     };
+    // A RENAMED PARTICIPANT IS DELEGATED TO AS IT NOW READS (TEST 2026-12-07: @Orbit, formerly
+    // @Antigravity, and the other Participants `rename_participants` renamed answered "request
+    // shape is not supported" once the Python door was retired). Python reads two things here:
+    // whether it names CLI sessions from the entry AS STORED (`is_cli_participant` reads
+    // `corpus.read`), and whether it is a person from the Participant AS IT NOW READS
+    // (`all_participants`, which presents a renamed one under its current alias). Both are read
+    // here the same way, so a rename changes neither answer.
     let alias = crate::contribute::alias(rec, &target)?;
-    if them.body.get("alias").and_then(Py::as_str) != Some(alias.as_str()) {
-        return fwd("a renamed Participant, read as its later version");
-    }
-    let about = match them.body.get("about") {
-        None | Some(Py::None) => "",
-        Some(Py::Str(about)) => about.as_str(),
-        Some(_) => return fwd("a Participant described by something that isn't text"),
+    let text_of = |body: &Py, key: &str| -> R<String> {
+        match body.get(key) {
+            None | Some(Py::None) => Ok(String::new()),
+            Some(Py::Str(text)) => Ok(text.clone()),
+            Some(_) => fwd("a Participant described by something that isn't text"),
+        }
     };
+    let stored_about = text_of(&them.body, "about")?;
+    let stored_alias = text_of(&them.body, "alias")?;
+    let presented = rec.presented_body(&target)?.unwrap_or_else(|| them.body.clone());
+    let about = text_of(&presented, "about")?;
+    let about = about.as_str();
     // Not to a CLI-session Participant: it is not an agent Mentis runs.
-    if (about.starts_with(CLI_ABOUT) && them.written_by.as_deref() == Some(CLI_WRITTEN_BY))
-        || alias == SESSION_PARTICIPANT
+    if (stored_about.starts_with(CLI_ABOUT) && them.written_by.as_deref() == Some(CLI_WRITTEN_BY))
+        || stored_alias == SESSION_PARTICIPANT
     {
         let name = if alias.is_empty() { &target } else { &alias };
         return Ok(structured(

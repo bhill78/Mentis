@@ -562,6 +562,10 @@ pub(crate) struct Rec<'t, 's> {
     /// stands, as Python committed it, unless the call is keyed, whose transaction `keyed` rolls
     /// back whole ([`Self::refused`] then).
     pub(crate) raised: bool,
+    /// The Caretaker awareness this call's grant was found to have (`read_access::caretaker`),
+    /// keyed by the grant's identity: read once per call, not once per reference (review N5).
+    /// Cleared with the other readings by [`Self::forget`].
+    pub(crate) read_access: Option<(String, crate::read_access::ReadAccess)>,
     /// What the render engine said of the exact object addresses this job's asking Turns name,
     /// read before the job (`objectref::read_ahead`), never inside it. `None`: nothing was read
     /// ahead, and an object reference on an asking Turn forwards.
@@ -617,6 +621,7 @@ impl<'t, 's> Rec<'t, 's> {
             refused: false,
             raised: false,
             objects: None,
+            read_access: None,
         }
     }
 
@@ -720,6 +725,7 @@ impl<'t, 's> Rec<'t, 's> {
     /// Forget what was read, after the job has written: a level's children (and an id looked up
     /// before it was written) read again from the transaction.
     pub(crate) fn forget(&mut self) {
+        self.read_access = None;
         self.acts.clear();
         self.children.clear();
         self.entries.clear();
@@ -2472,38 +2478,42 @@ pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Resu
     if let Some(acquired) = acquired_reach(rec, r)? {
         return Ok(acquired);
     }
+    // THE CARETAKER'S HELD EVIDENCE (`read_access`'s module comment is the rule). What it does not
+    // admit falls through to the ordinary rules below, so awareness never loses reach an ordinary
+    // run in the same position has (review N3).
+    let mut caretaker_refused: Option<String> = None;
     if let crate::read_access::ReadAccess::Caretaker {
         owner,
         designation,
         participant,
+        origin,
     } = access
     {
-        let state = rec.held(r)?;
-        if !state.is_held() {
-            return Ok(Err(format!("it is {}", state.state())));
+        match caretaker_evidence(rec, r, &owner)? {
+            Ok(made) => {
+                let restriction = restriction_of(rec, made.caused_by.as_deref())?;
+                return Ok(Ok(pyjson::dict([
+                    ("ref", Py::str(r)),
+                    ("because", Py::str("caretaker-held-evidence")),
+                    ("owner", Py::str(owner)),
+                    ("designation", Py::str(designation)),
+                    ("participant", Py::str(participant)),
+                    ("stewardship", Py::str(origin)),
+                    ("conversation", opt(&made.conversation)),
+                    ("turn", opt(&made.turn)),
+                    ("producer", producer(&made, true)),
+                    ("restriction", Py::opt_str(restriction.as_deref())),
+                ])));
+            }
+            Err(why_not) => caretaker_refused = Some(why_not),
         }
-        let Some(made) =
-            producing_act(rec, r)?.filter(|made| made.is(RETURNED) || made.is(SUBMITTED))
-        else {
-            return Ok(Err(
-                "it is not an artifact returned by a run or attached by a person".into(),
-            ));
-        };
-        return Ok(Ok(pyjson::dict([
-            ("ref", Py::str(r)),
-            ("because", Py::str("caretaker-held-evidence")),
-            ("owner", Py::str(owner)),
-            ("designation", Py::str(designation)),
-            ("participant", Py::str(participant)),
-            ("conversation", opt(&made.conversation)),
-            ("turn", opt(&made.turn)),
-            ("producer", producer(&made, true)),
-            (
-                "restriction",
-                Py::opt_str(restriction_of(rec, made.caused_by.as_deref())?.as_deref()),
-            ),
-        ])));
     }
+    let refused = |why_not: String| match &caretaker_refused {
+        // A protection that held against the Caretaker is the one said: the ordinary reason
+        // ("not offered") would hide why its awareness did not reach it.
+        Some(held) => format!("{held}; and {why_not}"),
+        None => why_not,
+    };
     for w in available(rec, grant, Some(r))? {
         if w.get("ref").and_then(Py::as_str) == Some(r) {
             return Ok(Ok(w));
@@ -2512,26 +2522,92 @@ pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Resu
     let exp = grant.expectation.clone().filter(|e| !e.is_empty());
     let (reach, here, because) = reach_of(rec, exp.as_deref())?;
     if reach != Some(REACH_CONVERSATION) {
-        return Ok(Err(format!(
+        return Ok(Err(refused(format!(
             "it was not offered to this execution, and {because}"
-        )));
+        ))));
     }
     if let Some(c) = grant.conversation.as_deref().filter(|c| !c.is_empty())
         && Some(c) != here.as_deref()
     {
-        return Ok(Err(
+        return Ok(Err(refused(
             "the grant and its request name different Conversations".into(),
-        ));
+        )));
     }
     match in_conversation(rec, here.as_deref(), r, exp.as_deref())? {
         Ok(mut got) => {
             got.set("reach", Py::str(because));
             Ok(Ok(got))
         }
-        Err(why_not) => Ok(Err(format!(
+        Err(why_not) => Ok(Err(refused(format!(
             "it was not offered to this execution, and {why_not}"
-        ))),
+        )))),
     }
+}
+
+/// What the Caretaker's awareness reaches of held evidence: the producing act of a held artifact a
+/// run returned or a person attached, in any Conversation, or why not. THE PROTECTIONS THAT STILL
+/// HOLD (owner direction 2026-12-07, N2) -- ordinary Conversation boundaries, offering, and a
+/// restriction an AGENT chose for work it delegated do not:
+///
+/// - erasure and purge: only held material (held, or held with its bytes missing or corrupt,
+///   which `artifact_bytes` then refuses) is reached; purged, never-held and unknown are not;
+/// - owner-marked confidentiality: a return made under work THE OWNER restricted (a
+///   `work-restricted` act the owner recorded on any request of its lineage) is refused; only
+///   that line's own lineage reaches it, by the ordinary rule;
+/// - credentials and connectors: nothing here reads a connector, a credential store or an
+///   acquired observation (`acquired_reach` answers those first, by `read_source`'s contract),
+///   and no credential material is record evidence;
+/// - deleted material is reached, MARKED (`deleted_marking`), and never handed on
+///   (`deleted_handoff`).
+pub(crate) fn caretaker_evidence(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    owner: &str,
+) -> R<Result<Act, String>> {
+    let state = rec.held(r)?;
+    if !state.is_held() {
+        return Ok(Err(format!("it is {}", state.state())));
+    }
+    let Some(made) =
+        producing_act(rec, r)?.filter(|made| made.is(RETURNED) || made.is(SUBMITTED))
+    else {
+        return Ok(Err(
+            "it is not an artifact returned by a run or attached by a person".into(),
+        ));
+    };
+    if let Some(barred) = owner_restricted(rec, made.caused_by.as_deref(), owner)? {
+        return Ok(Err(format!(
+            "it was returned under work the owner restricted ({barred}): the owner's restriction \
+             is confidentiality, which holds against the Caretaker too"
+        )));
+    }
+    Ok(Ok(made))
+}
+
+/// The request of `exp`'s lineage the OWNER restricted (a `work-restricted` act whose actor is the
+/// owner), or `None`. A restriction an agent recorded for work it delegated is reach discipline,
+/// not the owner's confidentiality, and is not this.
+pub(crate) fn owner_restricted(
+    rec: &mut Rec<'_, '_>,
+    exp: Option<&str>,
+    owner: &str,
+) -> R<Option<String>> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut cur = rec.expectation(exp)?;
+    while let Some(c) = cur {
+        if !seen.insert(c.id.clone()) {
+            break;
+        }
+        if rec
+            .children(&c.id)?
+            .iter()
+            .any(|a| a.is(RESTRICTED) && a.actor.as_deref() == Some(owner))
+        {
+            return Ok(Some(c.id));
+        }
+        cur = rec.expectation(c.caused_by.as_deref())?;
+    }
+    Ok(None)
 }
 
 /// `artifacts.reach_of(cv, expectation)["reach"] == "conversation"`: whether this work reaches its
@@ -3004,9 +3080,11 @@ fn read_artifact(
         Ok(got) => got,
         Err(refused) => return Ok(refused),
     };
-    if why.get("because").and_then(Py::as_str) == Some("caretaker-held-evidence")
-        && let Some((deleted, note)) = deleted_marking(rec, &r)?
-    {
+    // DELETED MATERIAL IS ALWAYS MARKED, however it was reached (owner ruling opr-b234b23b6ba5;
+    // TEST 2026-12-07 found an ordinary agent reading a deleted Turn's file the owner named,
+    // unmarked): the Caretaker's held evidence, material the owner named, material it was asked
+    // with or handed, and material held in its Conversation alike.
+    if let Some((deleted, note)) = deleted_marking(rec, &r)? {
         answer.set("deleted", deleted);
         let existing = answer.get("note").and_then(Py::as_str).unwrap_or(NAME_NOTE);
         answer.set("note", Py::str(format!("{existing} {note}")));
