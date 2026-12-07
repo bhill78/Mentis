@@ -8,8 +8,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { parseScopeInput, scopeWords } from '../src/ops/boards'
+import { parseScopeInput, scopeWords, windowSince } from '../src/ops/boards'
 import { filterByScope } from '../src/ops/scope'
+import { workOverviewPath } from '../src/work/api'
 import type { ExecutionState, WorkItem, WorkOverview } from '../src/work/contract'
 
 const executions = (over: Partial<Record<ExecutionState | 'total', number>> = {}) => ({
@@ -69,6 +70,21 @@ test('an id this read did not carry is named, without claiming it is wrong or id
   assert.ok(words.includes('ent-gone'), words)
   assert.ok(words.includes('no open work shown, or not carried'), words)
   assert.ok(words.endsWith('may be incomplete'), words)
+})
+
+/* SERVER-WINDOWED READ WIRING (host seam): the board's window choice becomes
+ * the read's `active_since` through the same pure parts OpsSurface composes
+ * (`windowSince` -> `workOverviewPath`), and 'all' sends no `active_since`
+ * at all, exactly as the prototype's unscoped read. */
+test('the board\'s window is handed to the server read verbatim; all reads unscoped', () => {
+  const now = Date.parse('2026-12-07T12:00:00.000Z')
+  const since = windowSince('48h', now)
+  assert.equal(since, '2026-12-05T12:00:00.000Z')
+  const path = workOverviewPath({ viewer: 'ent-me', activeSince: since })
+  assert.ok(path.includes(`active_since=${encodeURIComponent(since as string)}`), path)
+  assert.equal(windowSince('all', now), null)
+  assert.ok(!workOverviewPath({ viewer: 'ent-me', activeSince: windowSince('all', now) })
+    .includes('active_since'), 'window \'all\' must read unscoped')
 })
 
 test('the source read\'s own truncation is said even when every id matched', () => {

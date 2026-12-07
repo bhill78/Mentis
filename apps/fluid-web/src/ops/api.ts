@@ -31,12 +31,22 @@ export interface OpsRead {
 }
 
 /** A board's work: the whole Brain's, or one conversation's. Needs the
- *  MeProvider above it (the viewer is the owner, as everywhere else). */
-export function useOpsWork(opts: { conversation?: Id | null; on?: boolean } = {}): OpsRead {
+ *  MeProvider above it (the viewer is the owner, as everywhere else).
+ *  `activeSince` windows the read on the SERVER (`/api/work?active_since=`,
+ *  the prototype's default read): the answer then carries its own `scope`
+ *  disclosure, and the board still applies the same keep-rules client-side.
+ *  Left out, the read is unscoped exactly as before (additive, Part B/F/G/H
+ *  callers unchanged). */
+export function useOpsWork(opts: {
+  conversation?: Id | null
+  activeSince?: string | null
+  on?: boolean
+} = {}): OpsRead {
   const { me } = useMe()
   const read = useWorkOverview({
     viewer: me ?? null,
     conversation: opts.conversation ?? null,
+    activeSince: opts.activeSince ?? null,
     on: opts.on,
     runs: false,
     spacing: OPS_SPACING,

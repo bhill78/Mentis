@@ -97,14 +97,6 @@ export interface InspectorProps {
   /** Who is looking; null is nobody, and then no decision is "yours". */
   viewer: Id | null
   onClose: () => void
-  /** ACCEPTED AND NO LONGER OBEYED (owner ent-93530d9fbc43 §2). The shared
-   *  mount passes this, and a blanket full-screen sheet is exactly what the
-   *  owner rejected: the bounded slide-over is the desktop behaviour and the
-   *  reader's Expand control is the only thing that asks for full screen. It
-   *  stays in the contract so the integrator's `Host.tsx` keeps compiling
-   *  unchanged; dropping it there is a one-line seam reported to them, and
-   *  until they do, passing it changes nothing. */
-  sheet?: boolean
   returnFocus?: { current: HTMLElement | null }
 }
 

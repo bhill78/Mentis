@@ -11,7 +11,10 @@
  * ------------------------------------------------------------------------ */
 import { useMemo, useState } from 'react'
 import type { Id } from '../api'
-import { loadBoards, newBoard, parseScopeInput, saveBoards, type BoardDef, type BoardStorage, type LaneBy } from './boards'
+import {
+  loadBoards, newBoard, parseScopeInput, relevanceOf, saveBoards, windowSince,
+  type BoardDef, type BoardStorage, type LaneBy,
+} from './boards'
 import { SCHEMES, SCHEME_IDS, type SchemeId } from './columns'
 import { filterByScope } from './scope'
 import { useOpsWork, type InspectHandler } from './api'
@@ -47,11 +50,21 @@ export default function OpsSurface({ conversation = null, onInspect }: {
   const [selected, setSelected] = useState<Id | null>(null)
   const [adding, setAdding] = useState(false)
 
-  const read = useOpsWork({ conversation })
   const board = useMemo(
     () => boards.find((b) => b.id === active) ?? boards[0],
     [boards, active],
   )
+  /* SERVER-WINDOWED READ (the prototype's own default): the open board's
+     persisted window is also the read's `active_since`, so the server sends
+     the windowed answer (with its `scope` disclosure, which Board draws)
+     instead of the whole Brain's. Keyed to the window CHOICE, not the clock,
+     so the path is stable between renders; the moment captured here is a
+     lower bound — older than the live window ever needs — and the board's
+     own filter still applies the exact window client-side. 'all' reads
+     unscoped, as the prototype then sent no `active_since` at all. */
+  const windowKey = relevanceOf(board).window
+  const since = useMemo(() => windowSince(windowKey), [windowKey])
+  const read = useOpsWork({ conversation, activeSince: since })
   /* Part F applied: one unscoped read, each board narrowing it (scope.ts).
      The filter's gaps (unmatched ids, the read's own truncation) ride along
      for the board to say, never to hide. */
@@ -163,6 +176,7 @@ export default function OpsSurface({ conversation = null, onInspect }: {
         selected={selected}
         onSelect={setSelected}
         onInspect={onInspect}
+        onDefChange={(next) => change(boards.map((b) => (b.id === next.id ? next : b)))}
       />
     </div>
   )

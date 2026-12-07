@@ -59,7 +59,7 @@ export default function OpsHost({ view, onView, onLeave, onOpenConversation }: {
       <div className="ops-host-body" hidden={view !== 'board'}>
         <OpsSurface onInspect={inspector.open} />
         <Inspector expectation={inspector.expectation} origin={inspector.origin}
-          viewer={me ?? null} onClose={inspector.close} sheet />
+          viewer={me ?? null} onClose={inspector.close} />
       </div>
       <div className="ops-host-body" hidden={view !== 'needs'}>
         <NeedsYou onOpen={openItem} />
