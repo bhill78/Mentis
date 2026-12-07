@@ -25,12 +25,12 @@ export function decisionItemsFor(items: readonly NeedsItem[] | null | undefined,
   const want = new Set(decisionIds)
   return items.filter((it) => it.kind === 'decision' && it.asks.some((a) => want.has(a)))
 }
-function useNeedsItemsHere(): NeedsItem[] | null {
+function useNeedsItemsHere(): { items: NeedsItem[] | null; owner: string | null } {
   useEffect(() => store.follow(), [])
   const sub = useCallback((fn: () => void) => store.subscribe('needs-items', fn), [])
   const got = useSyncExternalStore(sub, () => store.needsItems)
   useEffect(() => { void store.loadNeedsItems().catch(() => {}) }, [])
-  return got?.items ?? null
+  return { items: got?.items ?? null, owner: got?.owner ?? null }
 }
 
 export interface InspectorProps {
@@ -113,9 +113,18 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const detached = rows(detail.detached)
   const members = rows(detail.members).filter((m) => m.request !== expectation)
   const openDecisionIds = useMemo(() => decisions.filter((d) => !d.answered && typeof d.expectation === 'string').map((d) => d.expectation as string), [decisions])
-  const needs = useNeedsItemsHere()
+  const { items: needs, owner } = useNeedsItemsHere()
   const yours = useMemo(() => decisionItemsFor(needs, openDecisionIds), [needs, openDecisionIds])
   const answerable = useMemo(() => new Set(yours.flatMap((it) => it.asks)), [yours])
+  /* AN ANSWER GIVEN HERE (or anywhere) takes its question off Needs You: the
+     work detail is read again, so the inspector says what the record now says */
+  const shownAsks = useRef(new Set<string>())
+  useEffect(() => {
+    const gone = [...shownAsks.current].some((a) => !answerable.has(a))
+    shownAsks.current = new Set(answerable)
+    if (gone) retry((n) => n + 1)
+  }, [answerable])
+  const othersOwe = openDecisionIds.filter((id) => !answerable.has(id) && decisions.find((d) => d.expectation === id)?.owed_by !== owner)
   const goDecision = (c: string, post?: string) => { if (props.onGo) { onClose(); props.onGo(c, post) } else { onClose(); onOpenConversation(c, post) } }
   const missing = error ? 'Detail unavailable (read failed)' : loading ? 'Loading detail…' : 'Not recorded'
 
@@ -175,7 +184,7 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
           <h3 className="q-kicker">Open decisions ({openDecisionIds.length}){yours.length > 0 && ` · ${yours.reduce((n, it) => n + Math.max(1, it.asks.length), 0)} for you`}</h3>
           {yours.length > 0 && <ul className="q2-gdock-list q-insp-inbox"><Inbox items={yours} go={goDecision} readOnly={READ_ONLY} listed={needs !== null} /></ul>}
           {needs === null && openDecisionIds.length > 0 && <p className="q-insp-muted" role="status">Reading what needs you…</p>}
-          {needs !== null && openDecisionIds.some((id) => !answerable.has(id)) && <p className="q-insp-muted">{openDecisionIds.filter((id) => !answerable.has(id)).length} open decision(s) here are owed by someone else; they are listed below.</p>}
+          {needs !== null && othersOwe.length > 0 && <p className="q-insp-muted">{othersOwe.length} open decision(s) here are owed by someone else; they are listed below.</p>}
         </section>}
         <section className="q-insp-section"><h3 className="q-kicker">Saved Board Projections ({boards.length})</h3><div className="q-insp-chips">{boards.length ? boards.map((b) => <button type="button" className="q-proj-chip" key={b.id} disabled={!props.onOpenProjection} onClick={() => { onClose(); props.onOpenProjection?.(b.id) }}>{b.name}</button>) : <span className="q-insp-muted">Not matched by any saved projection</span>}</div></section>
         <section className="q-insp-section"><h3 className="q-kicker">Operational Status</h3><dl className="q-kv">
