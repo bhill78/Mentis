@@ -44,6 +44,9 @@ pub struct LiveSources {
 
 /// After how long since it arrived a machine's external report is stale: as its measurement.
 pub const EXTERNAL_STALE_AFTER_S: f64 = 300.0;
+/// The most bytes of external sources one snapshot carries, within the snapshot's own budget;
+/// past it, further sources are left out and the view says so (`truncated`, `omitted_sources`).
+pub const EXTERNAL_MOST: usize = 1024 * 1024;
 const EXTERNAL_ADAPTERS: [&str; 4] = ["git_v1", "job_index_v1", "cli_index_v1", "release_index_v1"];
 
 /// The External Coordinator view: per machine, whether and how freshly it reported, and each
@@ -54,6 +57,7 @@ pub fn external_view(external: Option<&[Value]>, now: f64) -> Value {
     };
     let mut machines = Vec::new();
     let mut sources = Vec::new();
+    let (mut carried_bytes, mut omitted) = (0usize, 0usize);
     for row in rows.iter().take(AUX_MOST) {
         let node = text(&row["node"]);
         if node.is_empty() {
@@ -98,11 +102,38 @@ pub fn external_view(external: Option<&[Value]>, now: f64) -> Value {
                 "releases" => "Releases",
                 _ => "Configured source",
             };
+            // How old the data is: the hello's age plus the export's own age when it was read
+            // (both on the reporting machine's clock). A stopped producer's export goes stale
+            // however often its node says hello.
+            let data_age = match (age, source["export_age_s"].as_u64()) {
+                (Some(a), Some(e)) => Some(a + e as f64),
+                (Some(a), None) => Some(a),
+                _ => None,
+            };
+            let data_freshness = match data_age {
+                Some(a) if a >= EXTERNAL_STALE_AFTER_S => "stale",
+                Some(_) => "fresh",
+                None => "unknown",
+            };
+            let size = serde_json::to_vec(source).map_or(usize::MAX, |b| b.len());
+            if carried_bytes.saturating_add(size) > EXTERNAL_MOST {
+                omitted += 1;
+                continue;
+            }
+            carried_bytes += size;
+            // The machine is as fresh as its oldest exported data.
+            if let (Some(m), Some(a)) = (machines.last_mut(), data_age)
+                && m["age_s"].as_f64().is_none_or(|old| a > old)
+            {
+                m["age_s"] = json!(a);
+                m["freshness"] = json!(data_freshness);
+            }
             sources.push(json!({"node_id": node, "machine": machine, "label": label,
-                "age_s": age, "freshness": freshness, "report": source}));
+                "age_s": data_age, "freshness": data_freshness, "report": source}));
         }
     }
-    json!({"format": 1, "state": "ready", "machines": machines, "sources": sources})
+    json!({"format": 1, "state": "ready", "machines": machines, "sources": sources,
+        "truncated": omitted > 0, "omitted_sources": omitted})
 }
 
 fn jobs_index(jobs: Option<&Value>) -> Value {

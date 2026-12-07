@@ -27,6 +27,7 @@ fn report(sequence: u64) -> Report {
             state: SourceState::Ready,
             truncated: false,
             more: None,
+            export_age_s: None,
             records: vec![Record::Job {
                 id: "build-1".into(),
                 status: Status::Succeeded,

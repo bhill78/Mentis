@@ -68,11 +68,11 @@ check(externalFreshness({ ...git, freshness: 'stale', age_s: 0 }).startsWith('St
 check(externalFreshness({ ...git, age_s: null }) === 'Freshness unavailable', 'missing age cannot establish freshness')
 for (const n of [null, undefined, NaN, Infinity, -1]) check(externalAge(n) === 'Age unavailable', 'invalid age remains unknown')
 for (const [n, word] of [[0, '0s old'], [60, '1m old'], [3600, '1h old'], [86400, '1d old']] as const) check(externalAge(n) === word, 'receipt age units')
-for (const [at, word] of [[NOW, 'just now'], [NOW - 90, '1m ago'], [NOW - 7200, '2h ago'], [NOW - 3 * 86400, '3d ago'], [null, '—'], [-5, '—']] as const) check(externalAgo(at, NOW) === word, `relative time ${word}`)
+for (const [at, word] of [[NOW + 3600, 'time ahead of this clock'], [NOW, 'just now'], [NOW - 90, '1m ago'], [NOW - 7200, '2h ago'], [NOW - 3 * 86400, '3d ago'], [null, '—'], [-5, '—']] as const) check(externalAgo(at, NOW) === word, `relative time ${word}`)
 const truncated = structuredClone(git); truncated.report.truncated = true; truncated.report.state = 'truncated'; truncated.report.more = null
 check(render({ format: 1, state: 'ready', sources: [truncated] }).includes('additional count unknown'), 'truncation never invents a total')
 truncated.report.more = 7
-check(render({ format: 1, state: 'ready', sources: [truncated] }).includes('7 more'), 'known truncation count shown')
+check(render({ format: 1, state: 'ready', sources: [truncated] }).includes('Truncated · 1 of 8 · 7 more'), 'known truncation shows N of M')
 // The original shows 20 lanes, newest first; the rest are disclosed, never dropped silently.
 truncated.report.records = Array.from({ length: 23 }, (_, i) => lane(`lane-${i}`, 1700000000 + i))
 const bounded = render({ format: 1, state: 'ready', sources: [truncated] })
@@ -112,4 +112,6 @@ check(renderToStaticMarkup(createElement(Filters, { snapshot, filters: { search:
 const place = renderToStaticMarkup(createElement(OpsPlace, { brainKey: 'ext-unit', brand: 'Mentis', mode: 'workspace', onMode() {}, onExit() {}, conversation: () => 'Conversation', onOpenConversation() {}, layout: opsPreset('full_kanban'), onLayout() {} }))
 check(/aria-label="External Coordinator"(?![^>]*disabled)/.test(place) && !place.includes('pending owner decision'), 'the rail place opens External')
 check(/<button class="q-gdock-btn">External<\/button>/.test(place), 'the dock button opens External')
+check(render({ ...fixture, truncated: true, omitted_sources: 2 }).includes('2 external source report(s) left out'), 'a snapshot that left sources out says so')
+check(externalFreshness({ ...git, freshness: 'unknown', age_s: null }) === 'Freshness unavailable', 'unknown data age is never fresh')
 console.log(`ops_external_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)

@@ -7,8 +7,8 @@ folders. It is the port of the Antigravity original's `collect_external_coordina
 observations never become Work, never create Work and never stand in for native records.
 
 ## How it is collected (2026-12-07)
-
-It uses the established bounded node-collection approach: the same path and the same
+It uses the established bounded node-collection approach: the same path as a node's machine
+measurement (`mars/machine.rs`), with freshness measured on the exported data itself (below).
 freshness rules as a node's machine measurement (`mars/machine.rs`).
 
 1. **Producer (separate process, per machine).** `mentis-server external-export` reads the
@@ -21,9 +21,13 @@ freshness rules as a node's machine measurement (`mars/machine.rs`).
    reads the four exports through the bounded, no-follow, size-capped readers
    (`mars/external/paths.rs`, `manifests.rs`) within one cycle budget, and makes one validated
    report (`external::collect_root`).
-3. **Carriage.** A node puts that report in the hello it already re-sends every 60 s over its
-   existing link (`"external"` in `_mentis/node`). No new listener, method, port or credential.
-   A node with no root says `"external": null`; a node of an earlier build carries no key.
+3. **Carriage.** A node reads its root in the background, each read bounded (12 s; a read still
+   blocked after that is reported `{"rejected": "timeout"}` and no second read starts until it
+   ends), and puts the latest report in the hello it already re-sends every 60 s over its existing
+   link (`"external"` in `_mentis/node`). The first hello of a link waits at most 2 s for the first
+   read; an optional observation never gates the link. No new listener, method, port or
+   credential. A node with no root says `"external": null`; before its first read, and from a node
+   of an earlier build, the key is absent ("unknown").
 4. **Server.** On each hello the server keeps the report only if it validates whole and fits
    256 KiB (`external::admit`), else `{"rejected": ...}`; never part of one. It keeps the time it
    arrived. The server's own machine is read by a background task of the front, off the async
@@ -31,8 +35,12 @@ freshness rules as a node's machine measurement (`mars/machine.rs`).
 5. **View.** `GET /fluid/api/operations/board` (behind its existing owner door) carries
    `external` (`handlers/ops_board.rs::external_view`): per machine a `state` —
    `reported`, `not_configured`, `unknown` (that build reports none, or none arrived),
-   `offline` (not linked; nothing held), `rejected` — with its age and freshness (`fresh` under
-   300 s since arrival, else `stale`); and each reported source with the same age. Nothing is
+   `offline` (not linked; nothing held), `rejected` — and each reported source with the age of
+   its **data**: the hello's age plus the export's own age when the node read it (its producer's
+   `written_at`, else the file's modification time; both on the node's clock). `fresh` under
+   300 s, else `stale`; a machine is as fresh as its oldest source. A stopped producer therefore
+   shows stale however often its node says hello. Sources past 1 MiB in one snapshot are left out
+   and the view says how many (`truncated`, `omitted_sources`). Nothing is
    read at request time. `External.tsx` shows the machines, then lanes, job logs and scripts,
    CLI sessions and releases, each row naming its machine; the signal strip, rail place, dock
    button and Monitor tile open or summarise it. A machine that did not report is shown as
@@ -63,16 +71,33 @@ CLI session's working directory, name/title, host domain and socket path.
 
 ## What each export holds
 
-`external-export` reads all sources read-only and bounded, never following a link, and skips
-(counts, never rewrites) names that are not safe ids:
+`external-export` reads all sources read-only and bounded. Every file is opened beneath its
+configured source root without following a link at **any** component (`paths::open_beneath`:
+POSIX `openat` with `O_NOFOLLOW|O_NONBLOCK` from `/` step by step; Windows reparse points refused
+at each step with ancestor handles held) and must be a regular, singly linked file; a directory
+is checked the same way before it is listed, and only names, kinds and times are taken from a
+listing (a swap between that check and the listing can change only names and times). The
+configured root's own path must contain no link. Names that are not safe ids are left out and
+counted, never rewritten.
+
+Each export carries its own standing: `written_at` (seconds), `source_state` (`ready`, or
+`unavailable`/`denied` when the source directory is missing or unreadable — then with no
+records, read back as that state, never as an empty success), and `truncated`/`more` when its
+caps (or unsafe names, unreadable entries, folders naming no commit) left entries out; `more` is
+absent when that count is unknown (a listing cap of 4096 entries, a partly unreadable source).
+The collector carries these as the source's `truncated`/`more` (the UI says "N of M") and its
+`export_age_s`. One export that cannot be written (a leftover temporary, a rename refused) does
+not stop the others; a temporary an interrupted run left behind is removed after 10 minutes.
 
 - **Lanes** (`--lanes <dir>`): each subdirectory with a `.git` *directory* (a worktree's `.git`
   file is not followed), at most 128: `.git/HEAD` (at most 256 bytes) for the branch or the
   detached commit, and the last 4 KiB of `.git/logs/HEAD` for the commit HEAD moved to, when,
   and the action word. No Git command runs; the working tree is never listed (no dirty count).
 - **Jobs** (`--job-root <dir>`, repeatable): names and modification times of the newest 12
-  `logs/*.log` and 8 `*.sh` directly in it, as the original. Nothing is opened, so status is
-  `unknown` (a node job's outcome is Mentis's own record, `front/jobs.rs`).
+  `logs/*.log` and 8 `*.sh` directly in it (the original took only `opr-*.log` and
+  `laptop-job-*.sh`). Nothing is opened, so status is `unknown` (a node job's outcome is Mentis's
+  own record, `front/jobs.rs`). A missing `logs` folder is no jobs yet; a job root that cannot be
+  read makes the export `unavailable` when it is the only one, else partial.
 - **Releases** (`--releases <dir>`): the newest 8 folders, with only the commit from
   `RELEASE.json` (`source.commit`) or `bin/FRONT-PROVENANCE.json` (`commit`); a folder naming
   no commit is skipped. Status `built`, producer-reported; never `serving`.
@@ -187,7 +212,12 @@ every schema; `external_launcher_v1` for jobs and CLI, `release_tool_v1` for rel
     },
     "index": {
       "type":"object","additionalProperties":false,"required":["format","schema","producer","records"],
-      "properties":{"format":{"const":1},"producer":{"enum":["mentis_export_v1","external_launcher_v1","release_tool_v1"]},
+      "properties":{"format":{"const":1},"schema":{"type":"string"},
+        "producer":{"enum":["mentis_export_v1","external_launcher_v1","release_tool_v1"]},
+        "written_at":{"$ref":"#/$defs/time"},
+        "source_state":{"enum":[null,"ready","unavailable","denied"]},
+        "truncated":{"type":["boolean","null"]},
+        "more":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/u32"}]},
         "records":{"type":"array","maxItems":256}}
     },
     "lanes": {"allOf":[{"$ref":"#/$defs/index"}],"properties":{"schema":{"const":"lane-index-v1"},"producer":{"const":"mentis_export_v1"},"records":{"items":{"$ref":"#/$defs/lane"}}}},
@@ -202,7 +232,8 @@ Fixed filenames per adapter: `git_v1` → `lanes-v1.json`, `job_index_v1` → `j
 `cli_index_v1` → `cli-v1.json`, `release_index_v1` → `releases-v1.json`. No filename,
 arbitrary JSON selector, command, URL, glob, environment discovery or fallback path is accepted.
 
-Additional semantic constraints: ids must be unique within each file. A detached lane has no
+Additional semantic constraints: ids must be unique within each file. A `source_state` other
+than `ready` carries no records and is not `truncated`; a nonzero `more` needs `truncated`. A detached lane has no
 branch. A succeeded job cannot have a nonzero exit code or nonzero failed/error count. Producers
 may supply only `exit_failure` and `checks_failed` diagnostics; process diagnostics are
 collector-owned. Unknown fields/versions, duplicate JSON fields, malformed numbers and recursive
@@ -212,7 +243,7 @@ logged. Safe opaque ids must never encode credentials, free text, session titles
 Example `lanes-v1.json`:
 
 ```json
-{"format":1,"schema":"lane-index-v1","producer":"mentis_export_v1","records":[{"id":"coord","branch":null,"head":"de6a506453b242c14a031301a6b5eb68e5b3e64e","detached":true,"moved_at":1796522974,"last_action":"checkout"}]}
+{"format":1,"schema":"lane-index-v1","producer":"mentis_export_v1","written_at":1796600000,"source_state":"ready","truncated":false,"more":null,"records":[{"id":"coord","branch":null,"head":"de6a506453b242c14a031301a6b5eb68e5b3e64e","detached":true,"moved_at":1796522974,"last_action":"checkout"}]}
 ```
 
 ## Evidence and bounds
@@ -242,7 +273,9 @@ lanes come only from the lanes export, and nothing runs Git.
 
 ## Verification
 
-- Rust: `cargo test -p mentis-server --test external_collection --test external_metadata
+- Rust: `cargo test -p mentis-server --test external_collection` (incl. a missing source never an
+  empty success, a stopped producer stale, links inside a source not followed, a blocked read
+  bounded, one failed export not stopping the others), `--test external_metadata
   --test external_reporting --test ops_board_reads`, and in `--test exec_nodes`
   `a_nodes_external_activity_rides_its_hello_and_carries_no_path` (a real node linked to a
   front: the hello carries the report, no path, and `null` without a root).

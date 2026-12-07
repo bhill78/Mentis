@@ -5,10 +5,11 @@
 //! (`mentis-server node --external-root <dir>`, or `MENTIS_EXTERNAL_ROOT` for the server's own
 //! machine). [`collect_root`] reads the four fixed-name exports there (`lanes-v1.json`,
 //! `jobs-v1.json`, `cli-v1.json`, `releases-v1.json`) through the bounded, no-follow,
-//! size-capped readers below, within one [`Budget`], and makes one [`Report`]. A node carries it
+//! size-capped readers below, within one [`Budget`], and makes one [`Report`], each source with its
+//! export's own age. A node reads it in the background ([`bounded_read`]) and carries the latest
 //! in the hello it already re-sends every `machine::REFRESH` over its existing link (no new
 //! listener, method or credential); the server keeps it with the time it arrived and says how
-//! old it is (`fresh`/`stale`, or `unknown` when none came). Nothing here writes: the exports are
+//! old the data is (hello age plus export age: `fresh`/`stale`, or `unknown`). Nothing here writes: the exports are
 //! written by their producer (`export.rs`, `mentis-server external-export`), a separate process.
 //!
 //! The rest of this module is the EC1 foundation (a separate `_mentis/external` frame with a
@@ -394,6 +395,44 @@ pub fn root_bindings(root: &Path) -> Vec<Binding> {
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// The longest one collection is waited for before it is reported `{"rejected": "timeout"}`:
+/// the cycle's cooperative deadline and a margin (a blocked filesystem call is not preemptible).
+pub const READ_LIMIT: Duration = Duration::from_secs(12);
+
+/// One bounded read off the async workers: `read`'s value, `{"rejected": "timeout"}` when it
+/// takes longer than `limit`, or `{"rejected": "busy"}` while an earlier read that timed out is
+/// still blocked (so a hung mount never piles up threads). Used by a node and by the server for
+/// its own machine; neither waits on it for anything else.
+pub async fn bounded_read<F>(
+    in_flight: &Arc<AtomicBool>,
+    limit: Duration,
+    read: F,
+) -> serde_json::Value
+where
+    F: FnOnce() -> serde_json::Value + Send + 'static,
+{
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return serde_json::json!({"rejected": "busy"});
+    }
+    let flag = in_flight.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let value = read();
+        flag.store(false, Ordering::Release);
+        value
+    });
+    match tokio::time::timeout(limit, task).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(_)) => {
+            in_flight.store(false, Ordering::Release);
+            serde_json::json!({"rejected": "unavailable"})
+        }
+        Err(_) => serde_json::json!({"rejected": "timeout"}),
+    }
+}
 
 /// One bounded, read-only collection of `root`'s four exports, as one validated report. The order
 /// of the sources is fixed and the budget is shared: past it, later sources say `truncated` or

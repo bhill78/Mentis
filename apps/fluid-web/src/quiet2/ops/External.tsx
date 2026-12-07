@@ -22,15 +22,15 @@ export type ExternalRecord =
   | { kind: 'release'; id: string; commit: string; status: ExternalStatus; basis: ExternalBasis; updated_at?: number | null }
 export interface ExternalSource {
   node_id: string; machine?: string; label: string; age_s: number | null
-  freshness: 'fresh' | 'stale' | 'offline'
-  report: { source_id: string; adapter: ExternalAdapter; observed_at: number | null; state: ExternalState; truncated: boolean; more: number | null; records: ExternalRecord[] }
+  freshness: 'fresh' | 'stale' | 'offline' | 'unknown'
+  report: { source_id: string; adapter: ExternalAdapter; observed_at: number | null; state: ExternalState; truncated: boolean; more: number | null; export_age_s?: number | null; records: ExternalRecord[] }
 }
 /** reported: a report arrived; not_configured: no external-activity root there; unknown: that
  * build carries none or none came; offline: not linked; rejected: a report that did not validate. */
 export type ExternalMachineState = 'reported' | 'not_configured' | 'unknown' | 'offline' | 'rejected'
 export interface ExternalMachine { node_id: string; machine: string; flavour?: string | null; linked: boolean; state: ExternalMachineState; age_s: number | null; freshness: 'fresh' | 'stale' | 'unknown' }
 /** authorization_required carries no source labels, counts or records. */
-export type ExternalSnapshot = { format: 1; state: 'ready'; sources: ExternalSource[]; machines?: ExternalMachine[] }
+export type ExternalSnapshot = { format: 1; state: 'ready'; sources: ExternalSource[]; machines?: ExternalMachine[]; truncated?: boolean; omitted_sources?: number }
   | { format: 1; state: 'authorization_required' | 'unavailable'; sources?: never; machines?: never }
 export type ExternalProps = Pick<OpsSurfaceHostProps, 'slot' | 'totalPanes' | 'side' | 'onRecede' | 'onClose'> & {
   external?: ExternalSnapshot | null
@@ -65,11 +65,13 @@ export function externalAge(seconds: number | null | undefined): string {
 /** The original's relative "updated" words: `5m ago`, `1d ago`. */
 export function externalAgo(at: number | null | undefined, now_s: number): string {
   if (!numeric(at) || !Number.isFinite(now_s)) return '—'
+  if (at! - now_s > 60) return 'time ahead of this clock'
   const n = Math.max(0, Math.floor(now_s - at!))
   return n < 60 ? 'just now' : n < 3600 ? `${Math.floor(n / 60)}m ago` : n < 86400 ? `${Math.floor(n / 3600)}h ago` : `${Math.floor(n / 86400)}d ago`
 }
 export function externalFreshness(source: ExternalSource, elapsed = 0): string {
   if (source.freshness === 'offline') return 'Offline · held observation'
+  if (source.freshness === 'unknown') return 'Freshness unavailable'
   if (!numeric(source.age_s)) return 'Freshness unavailable'
   return source.freshness === 'stale' || source.age_s! + (numeric(elapsed) ? elapsed : 0) >= 300 ? 'Stale · held observation' : 'Fresh'
 }
@@ -100,7 +102,7 @@ function Sources({ sources, elapsed }: { sources: ExternalSource[]; elapsed: num
     <strong>{machineName(s)}</strong> <span className="mono muted">{externalLabel(s.label)}</span>
     <span className="q-ext-state">{stateWords[s.report.state] ?? 'Unavailable'}</span>
     {canShow(s) && <span>{externalFreshness(s, elapsed)} · {externalAge(sourceAge(s, elapsed))}</span>}
-    {s.report.truncated && <strong className="q-ext-warning">Truncated · {canShow(s) ? s.report.records.length : 0} received · {numeric(s.report.more) ? `${s.report.more} more` : 'additional count unknown'}</strong>}
+    {s.report.truncated && <strong className="q-ext-warning">Truncated · {canShow(s) ? s.report.records.length : 0}{numeric(s.report.more) ? ` of ${(canShow(s) ? s.report.records.length : 0) + s.report.more!} · ${s.report.more} more` : ' received · additional count unknown'}</strong>}
   </div>)}</div>
 }
 function Metadata({ source, elapsed, children }: { source: ExternalSource; elapsed: number; children?: ReactNode }) {
@@ -143,6 +145,7 @@ export default function External({ external, elapsedSinceRead_s = 0, now_s, ...h
       <p className="q-ext-note">External activity is separate from native Mentis Work. Each machine's own lanes, job logs and scripts, CLI sessions and releases are exported there as metadata only, read bounded and read-only, and carried by its node link. Paths, credentials, log text and session contents are excluded. Reported status and observed process state are shown separately.</p>
       {!ready ? <div className="q-ext-card q-ext-boundary" role="status">{external?.format === 1 && external.state === 'authorization_required' ? 'Access denied · owner authorization is required to view external activity.' : 'External activity unavailable · no snapshot received.'}</div> : <>
         <Machines machines={machines} elapsed={elapsed} />
+        {ready && external.truncated && <p className="q-ext-warning" role="status">{numeric(external.omitted_sources) ? external.omitted_sources : 'Some'} external source report(s) left out of this snapshot to keep it within its size bound.</p>}
         <article className="q-ext-card"><div className="q-ext-card-head"><strong>Coordinator &amp; Development Lanes</strong><span className="q-count">{received(git, 'git')}</span></div><Sources sources={git} elapsed={elapsed} />
           <div className="q-ext-table-scroll"><table className="q-table"><thead><tr><th>Lane</th><th>HEAD</th><th>Updated</th><th>Last event</th></tr></thead><tbody><Records sources={git} kind="git" limit={20}>{(r, s, i) => r.kind === 'git' && <tr key={i}><td className="mono"><strong>{id(r.id)}</strong>{r.id === 'coord' && <span className="q-pill q-pill-ext">coord</span>}{r.detached ? <span className="q-pill q-pill-ext">detached</span> : branch(r.branch) && <div className="muted">{branch(r.branch)}</div>}<div className="muted">{machineName(s)}</div></td><td className="mono">{head(r.head)}</td><td title={timestamp(r.moved_at)}>{externalAgo(r.moved_at, now)}</td><td><span className="muted">{action(r.last_action) ?? '—'}</span><Metadata source={s} elapsed={elapsed}><dt>HEAD moved</dt><dd>{timestamp(r.moved_at)}</dd><dt>Working tree</dt><dd>Not listed · no dirty count claimed</dd></Metadata></td></tr>}</Records></tbody></table></div>
         </article>

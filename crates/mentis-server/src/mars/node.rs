@@ -373,20 +373,49 @@ pub fn capabilities(given: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// This machine's external activity as the hello carries it: the bounded read of its
-/// external-activity root, off the async workers; `null` when it has none.
-pub async fn external_facts(config: &NodeConfig) -> Value {
-    let Some(root) = config.external_root.clone() else {
-        return Value::Null;
-    };
-    tokio::task::spawn_blocking(move || super::external::collect_root_value(&root))
-        .await
-        .unwrap_or_else(|_| json!({"rejected": "unavailable"}))
+/// How long the first hello of a link waits for this machine's first external-activity read.
+const EXTERNAL_FIRST_WAIT: Duration = Duration::from_secs(2);
+
+/// The latest external-activity read of this node's root, refreshed in the background
+/// (`external_refresher`): `None` until the first read is done.
+pub type ExternalHeld = watch::Receiver<Option<Value>>;
+
+/// Read this machine's external-activity root now and every `machine::REFRESH`, each read bounded
+/// (`external::bounded_read`), into `held`. The hello never waits on it beyond
+/// [`EXTERNAL_FIRST_WAIT`]: an optional observation never gates the link.
+pub fn external_refresher(
+    root: PathBuf,
+    held: watch::Sender<Option<Value>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        loop {
+            let at = root.clone();
+            let read =
+                super::external::bounded_read(&busy, super::external::READ_LIMIT, move || {
+                    super::external::collect_root_value(&at)
+                })
+                .await;
+            if held.send(Some(read)).is_err() {
+                break;
+            }
+            tokio::time::sleep(super::machine::REFRESH).await;
+        }
+    })
+}
+
+/// What a hello carries as `external`: `null` with no root; the latest read; or nothing (the key
+/// left out, "unknown" on the server) while the first read has not finished.
+fn external_now(config: &NodeConfig, held: &ExternalHeld) -> Option<Value> {
+    if config.external_root.is_none() {
+        return Some(Value::Null);
+    }
+    held.borrow().clone()
 }
 
 /// What the node says of itself when it links.
-fn hello(config: &NodeConfig, external: Value) -> String {
-    json!({"jsonrpc": "2.0", "method": NODE_METHOD, "params": {
+fn hello(config: &NodeConfig, external: Option<Value>) -> String {
+    let mut line = json!({"jsonrpc": "2.0", "method": NODE_METHOD, "params": {
         "label": crate::session_grant::hostname(),
         "flavour": if cfg!(windows) { "windows" } else { "posix" },
         "workspaces": config.workspaces,
@@ -403,10 +432,12 @@ fn hello(config: &NodeConfig, external: Value) -> String {
         // This machine as measured now (`machine.rs`): re-sent every `machine::REFRESH`.
         "machine": super::machine::measure(&measured_places(config)),
         super::tooling::NODE_DENY_FACT: true,
-        // This machine's external activity (`external/mod.rs`), read again for each hello.
-        "external": external,
-    }})
-    .to_string()
+    }});
+    // This machine's external activity (`external/mod.rs`), as last read in the background.
+    if let Some(external) = external {
+        line["params"]["external"] = external;
+    }
+    line.to_string()
 }
 
 /// Where this node's free disk space is measured: its workspaces and its job root.
@@ -425,7 +456,12 @@ fn measured_places(config: &NodeConfig) -> Vec<(String, PathBuf)> {
 
 /// One link: `mars stdio` for it, the hello, and bytes both ways until either end goes. Says how it
 /// ended.
-async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carried {
+async fn carry(
+    stream: TcpStream,
+    already: Vec<u8>,
+    config: &NodeConfig,
+    mut external: ExternalHeld,
+) -> Carried {
     let Some((program, args)) = config.mars.split_first() else {
         return "no MARS command".into();
     };
@@ -458,7 +494,10 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
         return "MARS started without its pipes".into();
     };
     let (reader, mut writer) = stream.into_split();
-    let mut line = hello(config, external_facts(config).await);
+    if config.external_root.is_some() {
+        let _ = tokio::time::timeout(EXTERNAL_FIRST_WAIT, external.wait_for(Option::is_some)).await;
+    }
+    let mut line = hello(config, external_now(config, &external));
     line.push('\n');
     if writer.write_all(line.as_bytes()).await.is_err() {
         return "the link went before the hello".into();
@@ -482,8 +521,8 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Carr
     let refreshing = tokio::spawn(async move {
         loop {
             tokio::time::sleep(super::machine::REFRESH).await;
-            let external = external_facts(&hello_config).await;
-            let mut line = hello(&hello_config, external).into_bytes();
+            let mut line =
+                hello(&hello_config, external_now(&hello_config, &external)).into_bytes();
             line.push(b'\n');
             if rehello.send(line).is_err() {
                 break;
@@ -875,6 +914,22 @@ impl Denied {
 
 /// Dial, carry, and redial as [`Backoff`] says, until `stop` is set or the token is refused.
 pub async fn serve(config: NodeConfig, mut stop: watch::Receiver<bool>) -> Stopped {
+    // This machine's external activity, read in the background for as long as `serve` runs.
+    struct Abort(Option<tokio::task::JoinHandle<()>>);
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            if let Some(task) = &self.0 {
+                task.abort();
+            }
+        }
+    }
+    let (held_external, external) = watch::channel(None);
+    let _refresher = Abort(
+        config
+            .external_root
+            .clone()
+            .map(|root| external_refresher(root, held_external)),
+    );
     let mut backoff = Backoff::new(config.first_redial, config.most_redial);
     let mut attempt: u64 = 0;
     loop {
@@ -900,7 +955,7 @@ pub async fn serve(config: NodeConfig, mut stop: watch::Receiver<bool>) -> Stopp
                 ));
                 backoff.reset();
                 let ended = tokio::select! {
-                    ended = carry(stream, already, &config) => ended,
+                    ended = carry(stream, already, &config, external.clone()) => ended,
                     _ = stop.wait_for(|stop| *stop) => "the node was told to stop".into(),
                 };
                 say(&format!("node: the link ended: {}", ended.how));
@@ -1310,7 +1365,7 @@ mod tests {
             dial_timeout: Duration::from_secs(DIAL_S),
             dialled_at: Default::default(),
         };
-        let ended = carry(stream, Vec::new(), &config).await;
+        let ended = carry(stream, Vec::new(), &config, watch::channel(None).1).await;
         assert_eq!(ended.how, super::super::NO_LOCAL_MARS);
         assert!(ended.updated.is_none());
     }

@@ -1387,9 +1387,14 @@ async fn request(
             let mut external = vec![match &shared.external_local {
                 Some((_, held)) => {
                     let held = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                    serde_json::json!({"node": crate::mars::LOCAL, "machine": "Mentis Server Host",
-                        "linked": true, "received_at": held.as_ref().map(|(at, _)| *at),
-                        "external": held.map(|(_, report)| report)})
+                    // Before its first read the key is left out: "unknown", not "not configured".
+                    let mut row = serde_json::json!({"node": crate::mars::LOCAL,
+                        "machine": "Mentis Server Host", "linked": true});
+                    if let Some((at, report)) = held {
+                        row["received_at"] = serde_json::json!(at);
+                        row["external"] = report;
+                    }
+                    row
                 }
                 None => serde_json::json!({"node": crate::mars::LOCAL,
                     "machine": "Mentis Server Host", "linked": true, "external": null}),

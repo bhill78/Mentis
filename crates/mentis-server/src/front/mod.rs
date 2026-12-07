@@ -803,7 +803,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             }
             Some(_) => {
                 say(&format!(
-                    "external activity: {EXTERNAL_ROOT_ENV} is not an absolute path of plain                      directory names; not read"
+                    "external activity: {EXTERNAL_ROOT_ENV} is not an absolute path of plain directory names; not read"
                 ));
                 None
             }
@@ -897,13 +897,15 @@ pub const EXTERNAL_ROOT_ENV: &str = "MENTIS_EXTERNAL_ROOT";
 fn spawn_external_local(shared: Arc<Shared>) -> Option<tokio::task::JoinHandle<()>> {
     let (root, held) = shared.external_local.clone()?;
     Some(tokio::spawn(async move {
+        let busy = Arc::new(AtomicBool::new(false));
         loop {
             let at_root = root.clone();
-            let read = tokio::task::spawn_blocking(move || {
-                crate::mars::external::collect_root_value(&at_root)
-            })
-            .await
-            .unwrap_or_else(|_| serde_json::json!({"rejected": "unavailable"}));
+            let read = crate::mars::external::bounded_read(
+                &busy,
+                crate::mars::external::READ_LIMIT,
+                move || crate::mars::external::collect_root_value(&at_root),
+            )
+            .await;
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64());

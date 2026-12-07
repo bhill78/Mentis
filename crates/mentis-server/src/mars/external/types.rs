@@ -274,6 +274,10 @@ pub struct SourceReport {
     pub state: SourceState,
     pub truncated: bool,
     pub more: Option<u32>,
+    /// How old the export was when read (seconds, the collecting machine's clock): its
+    /// producer's `written_at` or the file's modification time. `None`: no export was read.
+    #[serde(default)]
+    pub export_age_s: Option<u64>,
     pub records: Vec<Record>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

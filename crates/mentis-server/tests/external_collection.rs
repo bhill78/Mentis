@@ -147,7 +147,10 @@ fn records(report: &Report, source: &str) -> Vec<Record> {
         .iter()
         .find(|s| s.source_id == source)
         .unwrap();
-    assert_eq!(s.state, SourceState::Ready, "{source}: {s:?}");
+    assert!(
+        matches!(s.state, SourceState::Ready | SourceState::Truncated),
+        "{source}: {s:?}"
+    );
     s.records.clone()
 }
 
@@ -167,15 +170,21 @@ fn the_export_carries_the_originals_facts_and_nothing_of_their_contents() {
         .map(|d| listing(&f.0.join(d)))
         .collect();
     assert_eq!(before, after, "the producer only reads its sources");
+    let summary: Vec<_> = written
+        .exports
+        .iter()
+        .map(|e| (e.file, e.source_state, e.rows, e.omitted))
+        .collect();
     assert_eq!(
-        written.exports,
+        summary,
         [
-            ("lanes-v1.json", 3, 1),
-            ("jobs-v1.json", 2, 1),
-            ("cli-v1.json", 2, 0),
-            ("releases-v1.json", 2, 1)
+            ("lanes-v1.json", "ready", 3, 1),
+            ("jobs-v1.json", "ready", 2, 1),
+            ("cli-v1.json", "ready", 2, 0),
+            ("releases-v1.json", "ready", 2, 1)
         ]
     );
+    assert!(written.failed.is_empty());
     let mut names: Vec<_> = std::fs::read_dir(&to)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -194,6 +203,25 @@ fn the_export_carries_the_originals_facts_and_nothing_of_their_contents() {
 
     let report = collect_root(&to);
     report.validate().unwrap();
+    // What a cap or an unsafe name left out is said, with how many: never a complete-looking list.
+    let standing = |id: &str| {
+        let s = report.sources.iter().find(|s| s.source_id == id).unwrap();
+        (
+            s.state,
+            s.truncated,
+            s.more,
+            s.export_age_s.is_some_and(|a| a < 60),
+        )
+    };
+    assert_eq!(
+        standing("lanes"),
+        (SourceState::Truncated, true, Some(1), true)
+    );
+    assert_eq!(standing("cli"), (SourceState::Ready, false, None, true));
+    assert_eq!(
+        standing("releases"),
+        (SourceState::Truncated, true, Some(1), true)
+    );
     let said = serde_json::to_string(&report).unwrap();
     for canary in [
         "CANARY",
@@ -324,8 +352,16 @@ fn only_the_configured_sources_are_exported_and_the_rest_stay_unavailable() {
             .unwrap()
             .state
     };
-    assert_eq!(state("jobs"), SourceState::Ready);
-    assert_eq!(state("releases"), SourceState::Ready);
+    assert_eq!(
+        state("jobs"),
+        SourceState::Truncated,
+        "an unsafe name was left out"
+    );
+    assert_eq!(
+        state("releases"),
+        SourceState::Truncated,
+        "a folder naming no commit was left out"
+    );
     assert_eq!(
         state("lanes"),
         SourceState::Unavailable,
@@ -348,11 +384,21 @@ fn a_producer_that_writes_more_than_the_reader_takes_is_cut_to_fit() {
     let rows: Vec<Value> = (0..400)
         .map(|n| json!({"id": format!("opr-{n:012}"), "status": "unknown", "updated_at": 1}))
         .collect();
-    let bytes = export::render(Adapter::JobIndexV1, rows).unwrap();
+    let gathered = export::Gathered {
+        rows,
+        ..export::Gathered::default()
+    };
+    let bytes = export::render(Adapter::JobIndexV1, gathered, 7).unwrap();
     assert!(bytes.len() <= MAX_FILE);
     let back: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(back["records"].as_array().unwrap().len(), MAX_ROWS);
     assert_eq!(back["producer"], "mentis_export_v1");
+    assert_eq!(back["written_at"], 7);
+    assert_eq!(
+        (back["truncated"].clone(), back["more"].clone()),
+        (json!(true), json!(400 - MAX_ROWS)),
+        "the cut says how much it left out"
+    );
 }
 
 #[test]
@@ -461,4 +507,261 @@ fn the_operations_view_says_per_machine_how_each_reported() {
         external_view(None, now),
         json!({"format":1,"state":"unavailable"})
     );
+}
+
+/// F1: a configured source that is not there (a stopped WSL distro, a typo, a cleaned folder) is
+/// exported as `unavailable` with no records, and read back as unavailable: never "0 · Reported".
+#[test]
+fn a_missing_source_is_unavailable_never_an_empty_success() {
+    let f = Fixture::new("missing");
+    let gone = f.0.join("not-there");
+    let sources = Sources {
+        lanes: Some(gone.join("lanes")),
+        job_roots: vec![gone.join("jobs")],
+        releases: Some(gone.join("releases")),
+        claude_sessions: Some(gone.join("sessions")),
+    };
+    let to = f.0.join("export");
+    std::fs::create_dir_all(&to).unwrap();
+    let written = export::run(&sources, &to).unwrap();
+    assert_eq!(written.exports.len(), 4);
+    assert!(
+        written
+            .exports
+            .iter()
+            .all(|e| e.source_state == "unavailable" && e.rows == 0),
+        "{written:?}"
+    );
+    let report = collect_root(&to);
+    report.validate().unwrap();
+    for s in &report.sources {
+        assert_eq!(s.state, SourceState::Unavailable, "{}", s.source_id);
+        assert!(s.records.is_empty());
+        assert!(s.export_age_s.is_some(), "the export itself was read");
+    }
+    let view = external_view(
+        Some(&[json!({"node":"n","linked":true,"received_at":2e9,"external":report})]),
+        2e9,
+    );
+    for s in view["sources"].as_array().unwrap() {
+        assert_eq!(s["report"]["state"], "unavailable");
+        assert!(s["report"]["records"].as_array().unwrap().is_empty());
+    }
+    // One job root of two missing: the export is partial, with an unknown remainder.
+    let mut partial = machine(&f);
+    partial.job_roots.push(gone.join("jobs"));
+    export::run(&partial, &to).unwrap();
+    let jobs = collect_root(&to)
+        .sources
+        .into_iter()
+        .find(|s| s.source_id == "jobs")
+        .unwrap();
+    assert_eq!(
+        (jobs.state, jobs.truncated, jobs.more),
+        (SourceState::Truncated, true, None)
+    );
+    assert_eq!(jobs.records.len(), 2);
+}
+
+/// F2: freshness is the data's, not the hello's. An export its producer stopped writing goes
+/// stale however recently its node said hello; without `written_at`, the file's time counts.
+#[test]
+fn a_stopped_producer_shows_stale_however_fresh_the_hello() {
+    let f = Fixture::new("stale");
+    let to = f.0.join("export");
+    std::fs::create_dir_all(&to).unwrap();
+    let old = 1_000_000_000u64;
+    std::fs::write(
+        to.join("lanes-v1.json"),
+        json!({"format":1,"schema":"lane-index-v1","producer":"mentis_export_v1","written_at":old,
+            "source_state":"ready","truncated":false,"more":null,
+            "records":[{"id":"coord","branch":null,"head":A,"detached":true,"moved_at":1,"last_action":"checkout"}]})
+        .to_string(),
+    )
+    .unwrap();
+    // A producer that writes no `written_at`: the file's own modification time counts.
+    let jobs = to.join("jobs-v1.json");
+    std::fs::write(
+        &jobs,
+        json!({"format":1,"schema":"job-index-v1","producer":"external_launcher_v1","records":[]})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&jobs)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    let report = collect_root(&to);
+    let age = |id: &str| {
+        report
+            .sources
+            .iter()
+            .find(|s| s.source_id == id)
+            .unwrap()
+            .export_age_s
+            .unwrap()
+    };
+    assert!(age("lanes") > 700_000_000);
+    assert!((3590..3700).contains(&age("jobs")), "{}", age("jobs"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let view = external_view(
+        Some(&[
+            json!({"node":"n","machine":"Legion","linked":true,"received_at":now,
+            "external":serde_json::to_value(&report).unwrap()}),
+        ]),
+        now,
+    );
+    let lanes = view["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["label"] == "Lanes")
+        .unwrap();
+    assert_eq!(lanes["freshness"], "stale", "{lanes}");
+    assert!(lanes["age_s"].as_f64().unwrap() > 700_000_000.0);
+    let jobs = view["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["label"] == "Job logs and scripts")
+        .unwrap();
+    assert_eq!(jobs["freshness"], "stale");
+    assert_eq!(
+        view["machines"][0]["freshness"], "stale",
+        "the machine is as fresh as its oldest data"
+    );
+}
+
+/// Make `link` point at the directory `target` without copying it: a junction on Windows, a
+/// symbolic link elsewhere.
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let made = std::process::Command::new("cmd.exe")
+            .creation_flags(0x0800_0000)
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// F3: no link is followed at any component beneath a source root: a lane's `.git/logs` or a
+/// release's `bin` that is a junction/link is not read through.
+#[test]
+fn links_inside_a_source_are_never_followed() {
+    let f = Fixture::new("links");
+    let elsewhere = f.0.join("elsewhere");
+    write(
+        &elsewhere.join("HEAD"),
+        &format!("{A} {C} x <y> 1796599999 +0000\tcommit: ELSEWHERE_CANARY\n"),
+    );
+    write(
+        &elsewhere.join("FRONT-PROVENANCE.json"),
+        &json!({"commit": C}).to_string(),
+    );
+    let lanes = f.0.join("lanes");
+    write(&lanes.join("lane/.git/HEAD"), "ref: refs/heads/main\n");
+    link_dir(&elsewhere, &lanes.join("lane").join(".git").join("logs"));
+    let releases = f.0.join("releases");
+    std::fs::create_dir_all(releases.join("rel-1")).unwrap();
+    link_dir(&elsewhere, &releases.join("rel-1").join("bin"));
+    let to = f.0.join("export");
+    std::fs::create_dir_all(&to).unwrap();
+    let sources = Sources {
+        lanes: Some(lanes),
+        releases: Some(releases),
+        ..Sources::default()
+    };
+    export::run(&sources, &to).unwrap();
+    let report = collect_root(&to);
+    let said = serde_json::to_string(&report).unwrap();
+    assert!(!said.contains(C), "nothing read through a link: {said}");
+    let lane = records(&report, "lanes");
+    assert_eq!(
+        lane,
+        [Record::Git {
+            id: "lane".into(),
+            branch: Some("main".into()),
+            head: None,
+            detached: false,
+            moved_at: None,
+            last_action: None
+        }]
+    );
+    let releases = report
+        .sources
+        .iter()
+        .find(|s| s.source_id == "releases")
+        .unwrap();
+    assert!(
+        releases.records.is_empty() && releases.more == Some(1),
+        "{releases:?}"
+    );
+}
+
+/// F4: a read that blocks (a hung mount) is reported `timeout` within its limit, and no second
+/// read is started while it is still blocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_read_never_holds_up_its_caller() {
+    let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let began = std::time::Instant::now();
+    let slow = external::bounded_read(&busy, std::time::Duration::from_millis(200), || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        json!({"format": 1})
+    })
+    .await;
+    assert_eq!(slow, json!({"rejected": "timeout"}));
+    assert!(began.elapsed() < std::time::Duration::from_millis(1000));
+    let again =
+        external::bounded_read(&busy, std::time::Duration::from_millis(200), || json!(1)).await;
+    assert_eq!(
+        again,
+        json!({"rejected": "busy"}),
+        "no pile-up on a hung read"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    let after = external::bounded_read(&busy, std::time::Duration::from_secs(5), || json!(2)).await;
+    assert_eq!(
+        after,
+        json!(2),
+        "once the blocked read ends, reading resumes"
+    );
+}
+
+/// F6: one export that cannot be written does not stop the others.
+#[test]
+fn one_export_that_cannot_be_written_leaves_the_others_written() {
+    let f = Fixture::new("one-fails");
+    let to = f.0.join("export");
+    std::fs::create_dir_all(to.join("jobs-v1.json")).unwrap();
+    let written = export::run(&machine(&f), &to).unwrap();
+    assert_eq!(
+        written
+            .failed
+            .iter()
+            .map(|(file, _)| *file)
+            .collect::<Vec<_>>(),
+        ["jobs-v1.json"]
+    );
+    assert_eq!(written.exports.len(), 3);
+    for name in ["lanes-v1.json", "cli-v1.json", "releases-v1.json"] {
+        assert!(to.join(name).is_file(), "{name}");
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(&to)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
