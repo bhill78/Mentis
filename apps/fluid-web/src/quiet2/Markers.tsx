@@ -21,7 +21,7 @@
  * settled semantics. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MarkerItem } from './sample'
-import { BrainGlyph, SourcesGlyph, SpaceGlyph } from '../surfaces/PlaceIcons'
+import { BrainGlyph, SourcesGlyph, SpaceGlyph, OperationsGlyph } from '../surfaces/PlaceIcons'
 
 /** Four discrete lengths, the longest about 30px. */
 export const LENGTHS = [8, 14, 22, 30] as const
@@ -76,7 +76,7 @@ export interface CardControl { close: (refocus: boolean) => void; hold: (held: b
 /** how long a card of its own waits after the pointer leaves before closing */
 const LEAVE_MS = 160
 
-export default function Markers({ label, items, current, side, onPick, onBeside, onLatest, onMore, moreOpen, onBrain, brainLabel, brainOn, onSources, sourcesOn, onSpace, spaceOn, onMagnets, onNew, newLabel, prefix = '', card: renderCard, cardWidth, openSignal = 0 }: {
+export default function Markers({ label, items, current, side, onPick, onBeside, onLatest, onMore, moreOpen, onBrain, brainLabel, brainOn, onSources, sourcesOn, onSpace, spaceOn, onOperations, operationsOn, onMagnets, onNew, newLabel, prefix = '', card: renderCard, cardWidth, openSignal = 0 }: {
   label: string
   items: MarkerItem[]
   current: string | null
@@ -110,6 +110,8 @@ export default function Markers({ label, items, current, side, onPick, onBeside,
    *  the other two already stand in, not a fourth kind of navigation. */
   onSpace?: () => void
   spaceOn?: boolean
+  onOperations?: () => void
+  operationsOn?: boolean
   onMagnets?: () => void
   /** THE + ABOVE THE RAIL: starts a new item (a conversation), the way the
    *  full list's New does; absent where nothing may be written */
@@ -211,8 +213,11 @@ export default function Markers({ label, items, current, side, onPick, onBeside,
           above the dashes and outside their list, so they stay where they are
           however many conversations there are. The dashes are conversations
           only. On a phone the top line carries both instead (brain.css). */}
-      {(onBrain || onSources || onSpace) && (
+      {(onBrain || onSources || onSpace || onOperations) && (
         <div className="q2-rail-places" role="group" aria-label="Brain, Sources and the 3D Brain">
+          {onOperations && <button type="button" className={'q2-rail-brain q-rail-operations' + (operationsOn ? ' on' : '')} title="Operations" aria-label="Operations"
+            onMouseEnter={() => { setOpen(false); setHot(null) }} onFocus={(e) => { e.stopPropagation(); setOpen(false); setHot(null) }}
+            onClick={() => { setOpen(false); setHot(null); onOperations() }}><OperationsGlyph /></button>}
           {onBrain && (
           <button className={'q2-rail-brain' + (brainOn ? ' on' : '')} title={brainLabel} aria-label={brainLabel}
             onMouseEnter={() => { setOpen(false); setHot(null) }}

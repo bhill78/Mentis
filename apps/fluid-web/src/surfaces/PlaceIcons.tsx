@@ -24,6 +24,14 @@ const box = (size: number) => ({
   'aria-hidden': true as const,
 })
 
+/** Antigravity's board: three columns with cards. */
+export const OperationsGlyph = ({ size = 16 }: { size?: number }) => (
+  <svg {...box(size)} strokeLinejoin="round">
+    <rect x="1.5" y="2" width="13" height="12" rx="1" />
+    <path d="M6 2v12M10 2v12M3 5h1.5M3 8h1.5M7.2 5h1.5M11.2 5h1.5M11.2 8h1.5M11.2 11h1.5" />
+  </svg>
+)
+
 /** the Brain this page serves */
 export const BrainGlyph = ({ size = 16 }: { size?: number }) => (
   <svg {...box(size)}>

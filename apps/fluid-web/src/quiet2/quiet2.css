@@ -852,3 +852,446 @@ body.q2-resizing { cursor: col-resize; user-select: none; }
 .q2-anchored-mark { color: var(--accent-ink); }
 .q2-anchored-words { flex: 1; min-width: 0; font-style: italic; color: var(--text); }
 
+
+
+/* P0: shell geometry lifted from Antigravity, scoped to its full viewport stage.
+   P8 owns the shared surface token layer. The existing workspace stays mounted. */
+.q-operations-on > .q2-top, .q-operations-on > .q2-markers { visibility: hidden; }
+.q-operations-on .q2-work-row { visibility: hidden; }
+.q-shell { position: fixed; inset: 0; z-index: 40; background: var(--surface); color: var(--text); font: 400 13px/1.45 var(--font); --radius: 4px; --radius-lg: 8px; --type-body: 400 13px/1.45 var(--font); }
+.q-shell, .q-shell * { box-sizing: border-box; }
+.q-shell button, .q-shell input, .q-shell select { font: inherit; }
+.q-shell button:disabled, .q-shell input:disabled, .q-shell select:disabled { opacity: .5; cursor: default; }
+.q-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.q-shell .q-top { padding: 0 14px; }
+.q-shell .q-top-left { flex-shrink: 1; }
+.q-shell .q-ops-bar { gap: 12px; }
+.q-shell .q-ops-bar input { margin-left: auto; width: 210px; }
+.q-shell .q-edge { position: static; flex: 0 0 34px; margin: 12px 0; }
+.q-shell .q-ops-empty { padding: 28px; color: var(--text-faint); }
+.q-shell .q-ops-warning { padding: 8px 14px; margin: 0; background: var(--attention-soft); }
+.q-shell .q-ops-settings { position: absolute; top: 48px; right: 14px; z-index: 60; width: 360px; max-height: calc(100vh - 60px); overflow-y: auto; padding: 14px; border: 1px solid var(--line); background: var(--surface-raised); box-shadow: var(--shadow-pop); }
+.q-shell .q-ops-settings label { display: flex; justify-content: space-between; margin: 8px 0; }
+.q-shell .q-mc-head, .q-shell .q-mc-row { justify-content: space-between; }
+.q-shell .q-link-btn { color: var(--accent-ink); text-align: left; }
+.q-shell .q-pane-body > .q2-conv-head, .q-shell .q-pane-body > .q2-stream { padding: 16px 24px; }
+.q-shell .q-pane-body:has(> .q2-stream) { overflow-y: auto; }
+.q-shell .q-pane-body .q2-stream { flex: 1 0 auto; }
+.q-shell .q-divider:focus-visible::before { background: var(--accent); width: 3px; }
+.q-top-operations { display: inline-flex; }
+@media (max-width: 1100px) { .q-shell .q-top { height: auto; min-height: 48px; flex-wrap: wrap; padding-block: 5px; } .q-shell .q-ops-bar { overflow-x: auto; } }
+@media (prefers-reduced-motion: reduce) { .q-shell * { transition: none; } }
+
+.q-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  position: relative;
+}
+.q-shell .q-top {
+  flex: none;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  z-index: 25;
+}
+.q-shell .q-top-left, .q-shell .q-top-right, .q-shell .q-top-center {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.q-shell .q-top-center, .q-shell .q-top-right { flex-shrink: 0; }
+.q-shell .q-top-active {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 165px;
+}
+.q-shell .q-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.q-shell .q-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--wash);
+  flex-shrink: 0;
+}
+.q-shell .q-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font: 500 12px/1 var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.q-shell .q-seg button:hover { color: var(--text); }
+.q-shell .q-seg button[aria-checked="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-lift);
+}
+.q-shell .q-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-dim);
+  font: 500 12px/1 var(--font);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.q-shell .q-btn:hover { background: var(--wash); color: var(--text); border-color: var(--line-strong); }
+.q-shell .q-link-btn {
+  border: 0;
+  background: transparent;
+  color: var(--accent-ink);
+  font: 500 11.5px/1 var(--font);
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.q-shell .q-link-btn:hover { text-decoration: underline; }
+.q-shell .q-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  color: var(--text);
+  font: 500 12px/1 var(--font);
+  cursor: pointer;
+  outline: none;
+}
+.q-shell .q-select:hover { border-color: var(--line-strong); }
+.q-shell .q-ops-bar {
+  flex: none;
+  min-height: 36px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 14px;
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--line);
+}
+.q-shell .q-work {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+.q-shell .q-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+  background: var(--surface);
+}
+.q-shell .q-markers {
+  flex: none;
+  width: 44px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0 12px;
+  gap: 4px;
+  z-index: 20;
+  user-select: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.q-shell .q-markers::-webkit-scrollbar { display: none; }
+.q-shell .q-markers-left { border-right: 1px solid var(--line); }
+.q-shell .q-markers-right { border-left: 1px solid var(--line); }
+.q-shell .q-rail-places {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  width: 30px;
+}
+.q-shell .q-place-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.q-shell .q-place-btn:hover { background: var(--wash); color: var(--text); }
+.q-shell .q-place-btn.on { background: var(--accent-soft); color: var(--accent-ink); }
+.q-shell .q-place-btn.receded { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent-ink); }
+.q-shell .q-rail-kicker {
+  font: 600 8.5px/1 var(--font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  margin: 2px 0 3px;
+}
+.q-shell .q-rail-new, .q-shell .q-rail-more {
+  width: 28px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.q-shell .q-rail-new:hover, .q-shell .q-rail-more:hover { background: var(--wash); color: var(--text); }
+.q-shell .q-marker {
+  width: 44px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.q-shell .q-markers-left .q-marker { justify-content: flex-start; }
+.q-shell .q-markers-right .q-marker { justify-content: flex-end; }
+.q-shell .q-bar {
+  display: block;
+  border-radius: 99px;
+  background: var(--line-strong);
+  transition: background 0.12s, transform 0.12s, width 0.12s;
+}
+.q-shell .q-marker:hover .q-bar { background: var(--text-dim); }
+.q-shell .q-marker.current .q-bar { background: var(--accent); }
+.q-shell .q-marker-card {
+  position: fixed;
+  width: 326px;
+  max-height: min(74vh, 560px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+  z-index: 55;
+  overflow: hidden;
+}
+.q-shell .q-mc-head {
+  flex: none;
+  padding: 9px 12px 8px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.q-shell .q-mc-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px 6px;
+}
+.q-shell .q-mc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+.q-shell .q-mc-row:hover { background: var(--wash); }
+.q-shell .q-mc-row.current {
+  background: var(--accent-wash);
+  border-left-color: var(--accent);
+}
+.q-shell .q-edge {
+  flex: none;
+  width: 34px;
+  border: 0;
+  background: var(--surface-sunken);
+  color: var(--text-dim);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 4px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.q-shell .q-edge-left { border-right: 1px solid var(--line); }
+.q-shell .q-edge-right { border-left: 1px solid var(--line); }
+.q-shell .q-edge:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.q-shell .q-gdock {
+  position: fixed;
+  right: 56px;
+  bottom: 12px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+}
+.q-shell .q-gdock-btn {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  height: 26px;
+  padding: 0 9px;
+  font: 500 11.5px/1 var(--font);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.q-shell .q-gdock-btn:hover { background: var(--wash); color: var(--text); }
+.q-shell .q-gdock-btn.on { background: var(--accent-soft); color: var(--accent-ink); }
+.q-shell .q-gdock-btn b { font-family: var(--mono); font-size: 11px; }
+.q-shell .q-panes {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.q-shell .q-pane {
+  min-width: 260px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+}
+.q-shell .q-pane.is-conv-pane {
+  background: var(--surface);
+}
+.q-shell .q-pane-head {
+  flex: none;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.q-shell .q-pane-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.q-shell .q-pane-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-shell .q-pane-kind {
+  font: 600 9.5px/1 var(--font);
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--text-faint);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.q-shell .q-pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.q-shell .q-pane-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.q-shell .q-divider {
+  flex: none;
+  width: 9px;
+  margin: 0 -4px;
+  position: relative;
+  z-index: 6;
+  cursor: col-resize;
+}
+.q-shell .q-divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: var(--line);
+  transition: background 0.14s, width 0.14s, left 0.14s;
+}
+.q-shell .q-divider:hover::before, .q-shell .q-divider.dragging::before {
+  left: 3px;
+  width: 3px;
+  background: var(--accent);
+}
+
+/* The application stage covers the native header too: the prototype's root
+   was relative only because it was the entire document. */
+.q-shell { position: fixed; inset: 0; }
+.q-shell .q-ops-bar input { height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font: 400 12px/1 var(--font); }
+.q-shell .q-ops-bar > span { font: 500 11.5px/1.2 var(--font); }
+.q-shell .q-edge { position: static; flex: 0 0 34px; margin: 12px 0; writing-mode: vertical-rl; }
+.q-shell .q-divider { touch-action: none; }
+@media (max-width: 1100px) { .q-shell .q-top { height: auto; min-height: 48px; flex-wrap: wrap; padding-block: 5px; } }

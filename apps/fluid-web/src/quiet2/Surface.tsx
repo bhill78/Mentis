@@ -108,6 +108,16 @@ function ConversationView({ conversation, working, onPosted, replyTo, setReplyTo
 
 const useContextPage = () => useContext(PageContext)!
 
+/** Operations keeps the native conversation and its working composer. The
+ * standalone stage owns its pane header, so it needs no document-view wrapper. */
+export function OpsConversation({ conversation, working, onPosted, place }: {
+  conversation: Id; working: Working[]; onPosted: (root: Id | null) => void; place: string
+}) {
+  const [replyTo, setReplyTo] = useState<PostT | null>(null)
+  return <LeavingPlace.Provider value={place}><ConversationView conversation={conversation} working={working}
+    onPosted={onPosted} replyTo={replyTo} setReplyTo={setReplyTo} /></LeavingPlace.Provider>
+}
+
 export function SurfacePane({ n, view: first, onClose, page, onPosted, working, place }: {
   n: number; view: SurfaceView; onClose: () => void; page: PostPage
   onPosted: (root: Id | null) => void; working: Working[]

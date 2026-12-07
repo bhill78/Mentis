@@ -37,6 +37,7 @@
  * when the reader changes it. */
 import { BRAIN } from './live'
 import type { GalleryLayout, PdfFit, PdfMode } from './viewer/types'
+import { OPS_START_LAYOUT, opsStorageKey, type OpsLayout, type OpsSurfaceKey } from './ops/contract'
 
 export type Arrangement = 'one' | 'two' | 'three'
 export type Side = 'left' | 'right'
@@ -123,4 +124,35 @@ export function readWorkspace(): Workspace {
 }
 export function saveWorkspace(change: Partial<Workspace>) {
   write(workspaceKey(), { ...readWorkspace(), ...change })
+}
+
+/** Operations keeps the prototype's percentage keys in its own sibling store.
+ * Invalid storage is reported, and never overwritten by automatic persistence. */
+export function readOpsLayout(brain: string): { layout: OpsLayout; error: string | null } {
+  const initial = () => structuredClone(OPS_START_LAYOUT)
+  try {
+    const raw = localStorage.getItem(`${opsStorageKey(brain)}:layout:v1`)
+    if (raw === null) return { layout: initial(), error: null }
+    const v = JSON.parse(raw) as OpsLayout
+    const surface = (s: unknown): s is OpsSurfaceKey => typeof s === 'string' &&
+      (/^board:[a-zA-Z0-9_-]+$/.test(s) || ['conv', 'surface:needs_you', 'surface:machines', 'surface:external'].includes(s))
+    if (!v || !['one', 'two', 'three'].includes(v.arr) || !['left', 'right'].includes(v.side) ||
+      ![null, 'primary', 's1', 's2'].includes(v.recededSlot) || !surface(v.primary) ||
+      !surface(v.surfaces?.s1) || !surface(v.surfaces?.s2) || !v.paneSizes || !v.paneListViewOverride ||
+      typeof v.paneSizes !== 'object' || Array.isArray(v.paneSizes) ||
+      typeof v.paneListViewOverride !== 'object' || Array.isArray(v.paneListViewOverride)) throw new Error('invalid layout')
+    for (const [k, a] of Object.entries(v.paneSizes)) {
+      if (!/^(one|two|three):(left|right):[0-3]$/.test(k) || !Array.isArray(a) || a.length < 1 || a.length > 3 ||
+        !a.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0) || Math.abs(a.reduce((x, y) => x + y, 0) - 100) > .1) throw new Error('invalid pane sizes')
+    }
+    for (const [k, b] of Object.entries(v.paneListViewOverride)) if (!['primary', 's1', 's2'].includes(k) || typeof b !== 'boolean') throw new Error('invalid density')
+    return { layout: v, error: null }
+  } catch {
+    return { layout: initial(), error: 'The saved Operations layout could not be read. It has been preserved; layout changes in this session will not overwrite it.' }
+  }
+}
+export function saveOpsLayout(brain: string, layout: OpsLayout): string | null {
+  if (readOpsLayout(brain).error) return 'The saved Operations layout is invalid and has been preserved.'
+  try { localStorage.setItem(`${opsStorageKey(brain)}:layout:v1`, JSON.stringify(layout)); return null }
+  catch { return 'The browser could not save the Operations layout.' }
 }

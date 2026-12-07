@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { BrainGlyph, GovernanceGlyph, SourcesGlyph, SpaceGlyph } from './PlaceIcons'
+import { BrainGlyph, GovernanceGlyph, SourcesGlyph, SpaceGlyph, OperationsGlyph } from './PlaceIcons'
 
 /* ------------------------------------------------------------------------ *
  * THE TITLE IS THE BRAIN'S DOOR (UI polish 2, #8).
@@ -65,6 +65,8 @@ export interface BrandMenuProps {
   onSpace?: () => void
   /** standing in the 3D Brain now */
   atSpace?: boolean
+  onOperations?: () => void
+  atOperations?: boolean
   /** the other interface over the same Brain (shellSwitch.ts): Classic
    *  offers Fluid, Fluid offers Classic, each at the Conversation open now */
   switchTo?: { name: 'Fluid' | 'Classic'; run: () => void }
@@ -95,6 +97,8 @@ export default function BrandMenu({
   atSources,
   onSpace,
   atSpace,
+  onOperations,
+  atOperations,
   switchTo,
   clickOnly = false,
   onSecurity,
@@ -145,6 +149,7 @@ export default function BrandMenu({
     {
       title: 'This Brain',
       rows: [
+        ...(onOperations ? [{ key: 'operations', name: 'Operations', sub: 'work, conversations, resources and saved projections', run: onOperations, current: !!atOperations, icon: <OperationsGlyph size={18} /> }] : []),
         ...(onBrainHome
           ? [{
               key: 'home',

@@ -38,6 +38,7 @@ import type { ResultIntent } from './results/history'
 import type { SourceMainState } from './sources/SourceMain'
 import type { SpaceIntent } from './space/history'
 import type { MagnetIntent } from './magnets/navigation'
+import type { OpsIntent } from './ops/contract'
 
 /** WHAT TAKES THE CENTRE COLUMN, as an entry of the browser's own history
  *  (centreHistory.ts): a Brain record or the pages reached from it, a source
@@ -47,14 +48,14 @@ import type { MagnetIntent } from './magnets/navigation'
  *  centre; a result in a working column never comes here). Each is intent: ids
  *  and keys, never a record, a graph, a read, bytes or an address. `null` is
  *  the conversation itself. */
-export type CentreAt = { brain?: BrainMainState; source?: SourceMainState; sources?: 'all'; space?: SpaceIntent; magnet?: MagnetIntent; result?: ResultIntent } | null
+export type CentreAt = { brain?: BrainMainState; source?: SourceMainState; sources?: 'all'; space?: SpaceIntent; magnet?: MagnetIntent; result?: ResultIntent; operations?: OpsIntent } | null
 
 /** ONE ENTRY OF THE HISTORY: the conversation shown, and what is over it. */
 export interface Place { c: string | null; at: CentreAt }
 
 /** The query names Quiet Chat writes for a place. Every other name in the
  *  address (a layout or content override given for this load) is left as it is. */
-export const PLACE_NAMES = ['c', 'at', 'record', 'sources', 'file', 'space', 'magnet'] as const
+export const PLACE_NAMES = ['c', 'at', 'record', 'sources', 'file', 'space', 'magnet', 'operations', 'mode'] as const
 
 /** What an address asks for, as far as the address alone can say. */
 export type Asked =
@@ -64,6 +65,7 @@ export type Asked =
   | { what: 'source'; col: string; file: SourcesRoute | null }
   | { what: 'add-source'; connector: string | null }
   | { what: 'space' }
+  | { what: 'operations'; mode: OpsIntent['mode'] }
   /** it names something this page cannot open; `words` says what, plainly */
   | { what: 'nothing'; words: string }
 
@@ -129,6 +131,7 @@ function readPlace(q: URLSearchParams, c: string | null, at: string | null): Add
     /* an observation on its own does not say which source it is of */
     return { c, at, asked: { what: 'sources' }, note: NO_SOURCE_NAMED }
   }
+  if ((q.has('operations') && q.get('operations') !== '0') || q.get('mode') === 'monitor') return { c, at, asked: { what: 'operations', mode: q.get('mode') === 'monitor' ? 'monitor' : 'workspace' } }
   if (q.has('space') && q.get('space') !== '0') return { c, at, asked: { what: 'space' } }
   if (q.has('magnet')) return { c, at, asked: { what: 'conversation' }, note: 'The local Magnet view expired on reload. The conversation is shown; use Open existing Magnet to open a new view.' }
   return { c, at, asked: { what: 'conversation' } }
@@ -140,6 +143,7 @@ function readPlace(q: URLSearchParams, c: string | null, at: string | null): Add
  *  does that, then puts its entry in this place). */
 export function centreFor(asked: Asked): CentreAt {
   switch (asked.what) {
+    case 'operations': return { operations: { mode: asked.mode } }
     case 'record': return { brain: { stack: [{ page: 'record', entry: asked.entry }], origin: { from: 'link' } } }
     case 'sources': return { sources: 'all' }
     case 'source': return { source: { view: { page: 'source', col: asked.col }, reading: asked.file } }
@@ -154,6 +158,7 @@ export function centreFor(asked: Asked): CentreAt {
  *  as the conversation it is over, which is where a refresh then lands. */
 export function askedOf(at: CentreAt): Asked {
   if (!at) return { what: 'conversation' }
+  if (at.operations) return { what: 'operations', mode: at.operations.mode }
   if (at.brain) {
     const top = at.brain.stack[at.brain.stack.length - 1]
     return top && top.page === 'record' ? { what: 'record', entry: top.entry } : { what: 'conversation' }
@@ -197,7 +202,8 @@ export function addressOf(now: { pathname: string; search: string; hash: string 
   if (to.c) q.set('c', to.c)
   if (to.c && loaded.at && loaded.c === to.c) q.set('at', loaded.at)
   const a = askedOf(to.at)
-  if (a.what === 'record') q.set('record', a.entry)
+  if (a.what === 'operations') { q.set('operations', '1'); if (a.mode === 'monitor') q.set('mode', 'monitor') }
+  else if (a.what === 'record') q.set('record', a.entry)
   else if (a.what === 'sources') q.set('sources', 'all')
   else if (a.what === 'add-source') q.set('sources', writeRoute(a.connector ? { at: 'flow', connector: a.connector } : { at: 'add' }))
   else if (a.what === 'source') {
@@ -219,7 +225,7 @@ export function placeOf(held: unknown, c: string | null): Place {
   if (held && typeof held === 'object') {
     const h = held as Record<string, unknown>
     if ('c' in h && 'at' in h) return { c: typeof h.c === 'string' ? h.c : null, at: (h.at ?? null) as CentreAt }
-    if ('brain' in h || 'source' in h || 'space' in h || 'magnet' in h || 'result' in h) return { c, at: held as CentreAt }
+    if ('brain' in h || 'source' in h || 'space' in h || 'magnet' in h || 'result' in h || 'operations' in h) return { c, at: held as CentreAt }
   }
   return { c, at: null }
 }

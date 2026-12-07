@@ -31,7 +31,9 @@ import { Layer } from '../fluid/frame/layer'
 import { Avatar } from '../fluid/identity/Who'
 import { brainIdentity, newOp, store, type Conversation } from '../fluid/store'
 import BrandMenu from '../surfaces/BrandMenu'
-import { BrainGlyph, SourcesGlyph, SpaceGlyph } from '../surfaces/PlaceIcons'
+import { BrainGlyph, SourcesGlyph, SpaceGlyph, OperationsGlyph } from '../surfaces/PlaceIcons'
+import OpsPlace from './ops/OpsPlace'
+import type { OpsIntent } from './ops/contract'
 import Dock from './Dock'
 import Viewer, { type ViewerActions } from './viewer/Viewer'
 import { closeViewer, inColumn, maximised, moveViewer, openViewer, parkViewer, returnViewer, settleColumns, spaceViewer, useViewerLayout, type OpenViewer } from './viewer/viewers'
@@ -110,7 +112,7 @@ import { BRAIN, BRAIN_ERROR, READ_ONLY, brainNow, loadBrain, switchBrain } from 
 import { MOVED_WORDS, RELOAD_WORDS, useBrainMoved } from '../brainBinding'
 import { guardReload } from './reloadGuard'
 import { useWorking, workingIn } from './presence'
-import { SurfacePane } from './Surface'
+import { SurfacePane, OpsConversation } from './Surface'
 import { FoldedWork, ReplyFold, ThreadView } from './Thread'
 import { readPrefs, readWorkspace, savePrefs, saveWorkspace, type Arrangement, type Measure, type Side } from './prefs'
 
@@ -724,6 +726,7 @@ function Quiet2Page() {
      history, in place, not something opened afterwards on top of it. */
   const [firstAt] = useState<CentreAt>(() => (pick('content', ['sample', 'real', 'long'], 'real') !== 'sample' ? centreFor(opened.asked) : null))
   const [brainMain, setBrainMain] = useState<BrainMainState | null>(firstAt?.brain ?? null)
+  const [operations, setOperations] = useState<OpsIntent | null>(firstAt?.operations ?? null)
   /* AN ADDRESS THAT NAMES SOMETHING THIS BRAIN DOES NOT HOLD: said, above the
      conversation that is shown instead, until the reader goes somewhere. */
   const [unread, setUnread] = useState<string | null>(opened.asked.what === 'nothing' ? opened.asked.words : null)
@@ -822,6 +825,7 @@ function Quiet2Page() {
     if (results.current) { if (results.current.applyCentre(to)) return } else centreAt.current = to
     setUnread(null)
     const visible = to?.magnet ? magnetRef.current.apply(to.magnet) : (magnetRef.current.apply(undefined), to)
+    setOperations(visible?.operations ?? null)
     if (!keepBrainCard.current) setBrainOpen(false)
     /* THE SOURCES BROWSER IS AN ENTRY: open exactly where the entry says, and
        read again as it opens, since a run started elsewhere is announced by
@@ -903,6 +907,7 @@ function Quiet2Page() {
   /** somewhere else in the centre column, or out of it: asked about first */
   const goCentre = (to: CentreAt, then?: () => void) =>
     guarded(() => centre.go(to, then))
+  const openOperations = () => goCentre({ operations: { mode: 'workspace' } })
   /** EVERY PLACE A TRANSITION ACTUALLY DISPLACES, asked in turn, and the move
    *  committed only once they all permit leaving (addendum §3, "One guarded
    *  commit per transition"). Any Stay leaves everything exactly as it is,
@@ -2721,7 +2726,7 @@ function Quiet2Page() {
     <div className={`q2 fx q2-arr-${arr} q2-side-${side} q2-measure-${measure} q2-topbar-${topBar}` + (receded ? ' q2-is-receded' : '') + (maxNow || choosing ? ' q2-modal' : '')
       /* A BROWSER CARD IS OPEN OVER THE PAGE: the Conversations rail stays
          above its veil, so a conversation can always be pressed (quiet2.css) */
-      + (brainOpen || sourcesOpen ? ' q2-browsing' : '')}
+      + (brainOpen || sourcesOpen ? ' q2-browsing' : '') + (operations ? ' q-operations-on' : '')}
       style={{ ['--q2-measure' as string]: MEASURES[measure].px + 'px', ...surfaceVars }}>
       <header className="q2-top">
         {/* THE LOGO IS THE BRAIN'S MENU (Fluid's own component), opened by
@@ -2735,6 +2740,7 @@ function Quiet2Page() {
                navigation. Opening it again focuses or brings back the one
                graph (addendum §3). */
             onSpace={isReal ? () => openSpace() : undefined} atSpace={graphShown}
+            onOperations={isReal ? openOperations : undefined} atOperations={!!operations}
             onSecurity={isReal && securityShown ? () => setSecurityOpen(true) : undefined}
             /* the development Brain is a copy that keeps DAY-TO-DAY's own name:
                on the development server the logo says which one this is */
@@ -2762,6 +2768,7 @@ function Quiet2Page() {
           </button>
         )}
         <BrainState />
+        {isReal && <button type="button" className="q2-top-brain q-top-operations" aria-label="Operations" title="Operations" onClick={openOperations}><OperationsGlyph size={18} /></button>}
         {isReal && <button type="button" data-open-magnet className="q2-top-magnets q2-link-quiet" onClick={() => setMagnetSignal((n) => n + 1)}>Magnets</button>}
         <span className="q2-top-gap" />
       </header>
@@ -2781,6 +2788,7 @@ function Quiet2Page() {
             /* THE 3D BRAIN BESIDE THEM (owner ent-46aecf919fe8): the same one
                graph the Brain menu opens -- opening it again focuses it. */
             onSpace={isReal ? () => openSpace() : undefined} spaceOn={graphShown}
+            onOperations={isReal ? openOperations : undefined} operationsOn={!!operations}
             onMagnets={isReal ? () => setMagnetSignal((n) => n + 1) : undefined}
             onNew={newFromRail} newLabel="New conversation"
             onPick={pickConversation} />
@@ -2789,9 +2797,9 @@ function Quiet2Page() {
         </>
       )}
       <div className="q2-work">
-        <div className="q2-work-row" inert={!!maxNow || !!choosing || !!danger}>
+        <div className="q2-work-row" inert={!!operations || !!maxNow || !!choosing || !!danger}>
         <Panes panes={panes} sizes={paneSizes} setSizes={(s) => setSizesAll((all) => ({ ...all, [key]: s }))} onSettled={() => saveWorkspace({ sizes: sizesRef.current })}
-          render={(p) => p === 'conv' ? conversation
+          render={(p) => p === 'conv' ? (operations ? null : conversation)
             : inColumn(p) ? (inColumn(p)!.place === 'max'
                 ? <div className="q2-viewer-away"><div><b>{inColumn(p)!.title}</b>is shown maximised.<br />
                     <button className="q2-link-quiet" onClick={() => moveViewer(inColumn(p)!.id, p)}>Restore it here</button></div></div>
@@ -2813,7 +2821,7 @@ function Quiet2Page() {
         {/* THE 3D BRAIN HAS ITS OWN FULL-SCREEN STAGE, on the canvas the reader
             is already on (owner ent-46aecf919fe8); every other kind of content
             is a document in the viewer frame, maximised over the page. */}
-        {maxNow && (presentationOf(maxNow.content.kind) === 'space-stage'
+        {!operations && maxNow && (presentationOf(maxNow.content.kind) === 'space-stage'
           ? <SpaceStage key={maxNow.id} sessionId={(maxNow.state as SpaceState).sessionId} onClose={closeSpace} openedBy={openedBy} />
           : presentationOf(maxNow.content.kind) === 'magnet-stage' ? null : <MaxLayer key={maxNow.id} id={maxNow.id} actions={actionsFor(maxNow)} />)}
         <MagnetHost brainKey={magnetKey} conversation={realId} signal={magnetSignal} capture={captureMagnetOrigin} notice={setNotice}
@@ -2915,8 +2923,16 @@ function Quiet2Page() {
       )}
       {/* a selected passage: react, comment, deep dive, send to an agent */}
       <SelectionToolbar />
-      <GlobalDock settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
-        onOpenRecord={recordFromDock} onOpenFile={fileFromDock} />
+      {!operations && <GlobalDock settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
+        onOpenRecord={recordFromDock} onOpenFile={fileFromDock} />}
+      {operations && <OpsPlace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode}
+        onMode={(mode) => centre.replace({ operations: { mode } })}
+        onExit={() => guarded(() => centre.back(null))}
+        onLeaveConversation={(commit) => guarded(commit)}
+        onOpenConversation={(c, post, beside) => { if (beside) besideFromDock?.(c, post); else openFromDock(c, post) }}
+        brand={<BrandMenu clickOnly name={brain.name} atBrain={false} atOperations onOperations={openOperations}
+          onSpace={isReal ? () => openSpace() : undefined} onSecurity={securityShown ? () => setSecurityOpen(true) : undefined} />}
+        conversation={() => realId ? <OpsConversation key={realId} conversation={realId} working={working} onPosted={onPosted} place={CENTRE} /> : <p className="q-ops-empty">Choose a conversation from this Brain.</p>} />}
       {notice && <p className="q2-notice" role="status">{notice}</p>}
       <LookMaker />
       <Toasts />

@@ -95,6 +95,10 @@
   --live: #2f6b96;
   --live-soft: #e2ebf3;
   --ok: #41693f;
+  --ok-soft: #e5efe4;
+  --fail-soft: #f5e4e3;
+  --ext: #6b4f9e;
+  --ext-soft: #eeeaf5;
   --fail: #93302d;
 
   /* participant colours — identity only, never status */
@@ -236,6 +240,10 @@
     --live: #78b6ea;
     --live-soft: #16242f;
     --ok: #8cc08c;
+  --ok-soft: #1b2a1c;
+  --fail-soft: #2f1b1b;
+  --ext: #b39ae0;
+  --ext-soft: #241f30;
     --fail: #e58585;
 
     --who-1: #b39ae0;
@@ -286,6 +294,10 @@
   --live: #78b6ea;
   --live-soft: #16242f;
   --ok: #8cc08c;
+  --ok-soft: #1b2a1c;
+  --fail-soft: #2f1b1b;
+  --ext: #b39ae0;
+  --ext-soft: #241f30;
   --fail: #e58585;
 
   --who-1: #b39ae0;
