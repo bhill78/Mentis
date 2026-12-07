@@ -132,14 +132,16 @@ const convName = (id: Id | null | undefined, given?: string | null) =>
 
 /* -- icons (stroke, currentColor) ----------------------------------------- */
 
-const ICON: Record<Open | 'more', React.ReactNode> = {
+const ICON: Record<Open | 'more' | 'ops', React.ReactNode> = {
+  /* Operations: a board of columns */
+  ops: <><rect x="2" y="2.5" width="3.4" height="11" rx="1" /><rect x="6.3" y="2.5" width="3.4" height="7" rx="1" /><rect x="10.6" y="2.5" width="3.4" height="9" rx="1" /></>,
   activity: <><path d="M4 9.5a4 4 0 0 1 8 0V12l1.2 1.6H2.8L4 12z" /><path d="M6.6 15.2a1.5 1.5 0 0 0 2.8 0" /></>,
   search: <><circle cx="7" cy="7" r="4.4" /><path d="M10.3 10.3L14 14" /></>,
   saved: <><path d="M4.5 2.5h7v11L8 11l-3.5 2.5z" /></>,
   settings: <><circle cx="8" cy="8" r="2.2" /><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M3.5 12.5l1.4-1.4M11.1 4.9l1.4-1.4" /></>,
   more: <><circle cx="3.2" cy="8" r="1.1" /><circle cx="8" cy="8" r="1.1" /><circle cx="12.8" cy="8" r="1.1" /></>,
 }
-const Icon = ({ name }: { name: Open | 'more' }) => (
+const Icon = ({ name }: { name: Open | 'more' | 'ops' }) => (
   <svg className="q2-gdock-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"
     fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">{ICON[name]}</svg>
 )
@@ -943,7 +945,7 @@ export function DockPanelBody({ panel, onOpenConversation, onOpenBeside = null, 
 
 /* -- the dock --------------------------------------------------------------- */
 
-export default function GlobalDock({ settings, onOpenInSurface, onOpenConversation, onOpenBeside, onOpenRecord, onOpenFile }: {
+export default function GlobalDock({ settings, onOpenInSurface, onOpenConversation, onOpenBeside, onOpenRecord, onOpenFile, onOpenOps }: {
   settings: React.ReactNode
   onOpenInSurface: ((panel: DockPanel) => void) | null
   onOpenConversation: (conversation: string, post?: string, number?: number) => void
@@ -953,6 +955,10 @@ export default function GlobalDock({ settings, onOpenInSurface, onOpenConversati
   onOpenRecord?: OpenRecord
   /** a held file a Needs you item names, in the page's viewer */
   onOpenFile?: OpenFile
+  /** OPERATIONS (the Work board) in the centre: the rail's Ops access.
+   *  Not a panel of this dock — the page owns the move — so nothing here
+   *  opens, closes or remembers it; null where the page cannot show it. */
+  onOpenOps?: (() => void) | null
 }) {
   const [open, setOpen] = useState<Open | null>(null)
   const [tab, setTab] = useState<ActivityTab>('needs')
@@ -1079,6 +1085,15 @@ export default function GlobalDock({ settings, onOpenInSurface, onOpenConversati
         </div>
       )}
       <div className="q2-gdock-pill" role="toolbar" aria-label="Mentis">
+        {/* OPERATIONS, above the dock's own entries (owner, Ops design: the
+            right rail provides Operations access; the left stays with
+            conversations). It takes the centre, so the open panel closes. */}
+        {onOpenOps && (
+          <button type="button" className="q2-gdock-btn" aria-label="Operations" title="Operations"
+            onClick={() => { close(false); onOpenOps() }}>
+            <Icon name="ops" />
+          </button>
+        )}
         {btn('activity', activityLabel, needCount ? <span className="q2-gdock-badge">{needCount > 99 ? '99+' : needCount}</span> : null)}
         {expanded && <>
           {btn('search', 'Search Mentis')}

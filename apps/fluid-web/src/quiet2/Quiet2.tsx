@@ -76,7 +76,8 @@ import { read as readJson, useApi } from '../api'
 import SourcesBrowser from './sources/SourcesBrowser'
 import type { How } from './centreHistory'
 import { usePlaces } from './places'
-import { NO_SPACE, NO_SUCH_RECORD, NO_SUCH_SOURCE, addressOf, centreFor, readAddress, type CentreAt } from './address'
+import { NO_SPACE, NO_SUCH_RECORD, NO_SUCH_SOURCE, addressOf, centreFor, readAddress, type CentreAt, type OpsView } from './address'
+import OpsHost from '../ops/Host'
 import { CENTRE, guardPlaces, leaving, unfinished, type Ask, type Place } from './leaving'
 import SourceMain, { type SourceMainState, type SourceMainView } from './sources/SourceMain'
 import { chipAsk, keepsSetup } from './sources/moving'
@@ -749,6 +750,12 @@ function Quiet2Page() {
      when the reader says to go anyway. Only ever asked, never refused. */
   const [leave, setLeave] = useState<{ ask: Ask; go: () => void; stay?: () => void } | null>(null)
   const [sourceMain, setSourceMain] = useState<SourceMainState | null>(firstAt?.source ?? null)
+  /* OPERATIONS IN THE CENTRE (ops/Host): which surface the entry names, and
+     whether Operations has been opened at all this page — once it has, its
+     host stays mounted (hidden) so the board's selection, scrolls and an
+     open inspector survive navigating away and back. */
+  const [opsMain, setOpsMain] = useState<OpsView | null>(firstAt?.ops ?? null)
+  const [opsEver, setOpsEver] = useState(!!firstAt?.ops)
   const [sourceLast, setSourceLast] = useState<Id | null>(firstAt?.source?.view.page === 'source' ? firstAt.source.view.col : null)
   const [sourcesWanted, setSourcesWanted] = useState(!!firstAt?.source || !!firstAt?.sources)
   const sourcesRead = useApi<SourcesAnswer>(isReal && sourcesWanted ? '/api/sources' : null)
@@ -836,6 +843,8 @@ function Quiet2Page() {
     const fromSpace = spaceRef.current.apply(to?.magnet ? undefined : visible?.space, how)
     setBrainMain(visible?.brain ?? fromSpace ?? null)
     setSourceMain(visible?.source ?? null)
+    setOpsMain(visible?.ops ?? null)
+    if (visible?.ops) setOpsEver(true)
     if (to?.source) { setSourcesWanted(true); if (to.source.view.page === 'source') setSourceLast(to.source.view.col) }
     /* THE BROWSER'S OWN BACK, out of a source or a record opened from its
        browser: the browser card again, as the page's Back gives it */
@@ -2213,7 +2222,7 @@ function Quiet2Page() {
        to it is still going somewhere, so the centre lets go of it first and
        the post is shown once it has. */
     if (here) {
-      if (brainMain || sourceMain || brainOpen || sourcesOpen) {
+      if (brainMain || sourceMain || opsMain || brainOpen || sourcesOpen) {
         pick(post ? () => showPost(conversation, post, done, may) : () => done?.('completed'))
         return
       }
@@ -2715,6 +2724,23 @@ function Quiet2Page() {
     else commit()
   }
 
+  /* THE OPERATIONS COLUMN (ops/Host; address.ts `ops`): rendered from its
+     first opening and KEPT MOUNTED — hidden by style, which no stylesheet
+     overrides — while anything else holds the centre, so the board's
+     selection, column scrolls and an open inspector survive the way there
+     and back (owner: preserve selection, filters and scroll while navigating
+     between surfaces). Defined here, after `openFromDock`, which it hands to
+     the host for a Needs You item's or an inspected card's conversation. */
+  const opsStage = opsEver ? (
+    <div className="q2-col q2-col-ops" style={opsMain ? undefined : { display: 'none' }}>
+      {opsMain ? saidLine : null}
+      <OpsHost view={opsMain ?? 'board'}
+        onView={(v) => goCentre({ ops: v })}
+        onLeave={() => goCentre(null)}
+        onOpenConversation={openFromDock} />
+    </div>
+  ) : null
+
   return (
     <PageContext.Provider value={page}>
     <SpaceHostContext.Provider value={spaceHost}>
@@ -2791,7 +2817,7 @@ function Quiet2Page() {
       <div className="q2-work">
         <div className="q2-work-row" inert={!!maxNow || !!choosing || !!danger}>
         <Panes panes={panes} sizes={paneSizes} setSizes={(s) => setSizesAll((all) => ({ ...all, [key]: s }))} onSettled={() => saveWorkspace({ sizes: sizesRef.current })}
-          render={(p) => p === 'conv' ? conversation
+          render={(p) => p === 'conv' ? <>{opsStage}{opsMain ? null : conversation}</>
             : inColumn(p) ? (inColumn(p)!.place === 'max'
                 ? <div className="q2-viewer-away"><div><b>{inColumn(p)!.title}</b>is shown maximised.<br />
                     <button className="q2-link-quiet" onClick={() => moveViewer(inColumn(p)!.id, p)}>Restore it here</button></div></div>
@@ -2916,7 +2942,11 @@ function Quiet2Page() {
       {/* a selected passage: react, comment, deep dive, send to an agent */}
       <SelectionToolbar />
       <GlobalDock settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
-        onOpenRecord={recordFromDock} onOpenFile={fileFromDock} />
+        onOpenRecord={recordFromDock} onOpenFile={fileFromDock}
+        /* OPERATIONS from the rail: the Work board takes the centre as an
+           entry (address.ts `ops`); pressing it where it already is adds
+           nothing. Real Brain only: the sample has no Work to project. */
+        onOpenOps={isReal ? () => { if (!opsMain) goCentre({ ops: 'board' }) } : null} />
       {notice && <p className="q2-notice" role="status">{notice}</p>}
       <LookMaker />
       <Toasts />

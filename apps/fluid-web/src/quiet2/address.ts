@@ -19,6 +19,8 @@
  *   ?c=…&sources=<source>&file=<path>  a held file read in place over it
  *   ?c=…&sources=add[/<kind>]          Add a source
  *   ?c=…&space=1                       the 3D Brain
+ *   ?c=…&ops=board                     the Operations board, over that conversation
+ *   ?c=…&ops=needs                     Operations' Needs You triage
  *
  * `sources` and `file` are written in the grammar Manage Sources already has
  * for its places (`surfaces/sources/route.ts`), not a second one. None of the
@@ -39,22 +41,28 @@ import type { SourceMainState } from './sources/SourceMain'
 import type { SpaceIntent } from './space/history'
 import type { MagnetIntent } from './magnets/navigation'
 
+/** Which Operations surface is in the centre: the Work board, or the Needs
+ *  You triage. View state inside each (which board, the selected card) is the
+ *  surface's own and never an entry here. */
+export type OpsView = 'board' | 'needs'
+
 /** WHAT TAKES THE CENTRE COLUMN, as an entry of the browser's own history
  *  (centreHistory.ts): a Brain record or the pages reached from it, a source
  *  or Add a source, the Sources browser over the conversation, the 3D Brain
- *  and what is being read FROM it, a MAGNET, and a RESULT read over the
- *  conversation (`results/history.ts`: a maximised viewer, which displaces the
- *  centre; a result in a working column never comes here). Each is intent: ids
- *  and keys, never a record, a graph, a read, bytes or an address. `null` is
- *  the conversation itself. */
-export type CentreAt = { brain?: BrainMainState; source?: SourceMainState; sources?: 'all'; space?: SpaceIntent; magnet?: MagnetIntent; result?: ResultIntent } | null
+ *  and what is being read FROM it, a MAGNET, an OPERATIONS surface (the Work
+ *  board or Needs You triage, read-only projections of the same records), and
+ *  a RESULT read over the conversation (`results/history.ts`: a maximised
+ *  viewer, which displaces the centre; a result in a working column never
+ *  comes here). Each is intent: ids and keys, never a record, a graph, a
+ *  read, bytes or an address. `null` is the conversation itself. */
+export type CentreAt = { brain?: BrainMainState; source?: SourceMainState; sources?: 'all'; space?: SpaceIntent; magnet?: MagnetIntent; result?: ResultIntent; ops?: OpsView } | null
 
 /** ONE ENTRY OF THE HISTORY: the conversation shown, and what is over it. */
 export interface Place { c: string | null; at: CentreAt }
 
 /** The query names Quiet Chat writes for a place. Every other name in the
  *  address (a layout or content override given for this load) is left as it is. */
-export const PLACE_NAMES = ['c', 'at', 'record', 'sources', 'file', 'space', 'magnet'] as const
+export const PLACE_NAMES = ['c', 'at', 'record', 'sources', 'file', 'space', 'magnet', 'ops'] as const
 
 /** What an address asks for, as far as the address alone can say. */
 export type Asked =
@@ -64,6 +72,7 @@ export type Asked =
   | { what: 'source'; col: string; file: SourcesRoute | null }
   | { what: 'add-source'; connector: string | null }
   | { what: 'space' }
+  | { what: 'ops'; view: OpsView }
   /** it names something this page cannot open; `words` says what, plainly */
   | { what: 'nothing'; words: string }
 
@@ -129,6 +138,11 @@ function readPlace(q: URLSearchParams, c: string | null, at: string | null): Add
     /* an observation on its own does not say which source it is of */
     return { c, at, asked: { what: 'sources' }, note: NO_SOURCE_NAMED }
   }
+  const ops = q.get('ops')
+  /* OPERATIONS: the Work board, or its Needs You triage. A view name that is
+     not one is the board (the address is put right as the first entry is
+     made, as everywhere else here). */
+  if (ops !== null) return { c, at, asked: { what: 'ops', view: ops === 'needs' ? 'needs' : 'board' } }
   if (q.has('space') && q.get('space') !== '0') return { c, at, asked: { what: 'space' } }
   if (q.has('magnet')) return { c, at, asked: { what: 'conversation' }, note: 'The local Magnet view expired on reload. The conversation is shown; use Open existing Magnet to open a new view.' }
   return { c, at, asked: { what: 'conversation' } }
@@ -144,6 +158,7 @@ export function centreFor(asked: Asked): CentreAt {
     case 'sources': return { sources: 'all' }
     case 'source': return { source: { view: { page: 'source', col: asked.col }, reading: asked.file } }
     case 'add-source': return { source: { view: { page: 'add', connector: asked.connector }, reading: null } }
+    case 'ops': return { ops: asked.view }
     default: return null
   }
 }
@@ -163,6 +178,7 @@ export function askedOf(at: CentreAt): Asked {
     return v.page === 'add' ? { what: 'add-source', connector: v.connector } : { what: 'source', col: v.col, file: at.source.reading }
   }
   if (at.sources) return { what: 'sources' }
+  if (at.ops) return { what: 'ops', view: at.ops }
   /* A RESULT HAS NO ADDRESS OF ITS OWN, and is not given one: held bytes are
      not a page, and an address that named one would offer a reader a link that
      opens a file they may no longer be able to read. It is addressed as the
@@ -203,7 +219,8 @@ export function addressOf(now: { pathname: string; search: string; hash: string 
   else if (a.what === 'source') {
     q.set('sources', writeRoute({ at: 'collection', col: a.col, tab: 'overview' }))
     if (a.file) q.set('file', writeRoute(a.file))
-  } else if (a.what === 'space' || (spaceOwed && !to.at)) q.set('space', '1')
+  } else if (a.what === 'ops') q.set('ops', a.view)
+  else if (a.what === 'space' || (spaceOwed && !to.at)) q.set('space', '1')
   if (to.at?.magnet) q.set('magnet', to.at.magnet.magnetId)
   for (const [k, v] of was) if (!(PLACE_NAMES as readonly string[]).includes(k)) q.append(k, v)
   const sameConversation = !was.get('c') || was.get('c') === to.c
@@ -219,7 +236,7 @@ export function placeOf(held: unknown, c: string | null): Place {
   if (held && typeof held === 'object') {
     const h = held as Record<string, unknown>
     if ('c' in h && 'at' in h) return { c: typeof h.c === 'string' ? h.c : null, at: (h.at ?? null) as CentreAt }
-    if ('brain' in h || 'source' in h || 'space' in h || 'magnet' in h || 'result' in h) return { c, at: held as CentreAt }
+    if ('brain' in h || 'source' in h || 'space' in h || 'magnet' in h || 'result' in h || 'ops' in h) return { c, at: held as CentreAt }
   }
   return { c, at: null }
 }

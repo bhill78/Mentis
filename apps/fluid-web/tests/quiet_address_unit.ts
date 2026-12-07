@@ -36,6 +36,13 @@ const NONE = { c: null, at: null }
   eq(readAddress('?sources=ent-cccccc&file=ent-cccccc%2Fo%2Fnotes%2Fa.md').asked,
     { what: 'source', col: 'ent-cccccc', file: { at: 'object', col: 'ent-cccccc', key: 'notes/a.md' } }, 'a held file read in place over its source')
   ok(isEntryId('ent-0e43bf39866b') && !isEntryId('ent-') && !isEntryId('../x'), 'an entry id is an entry id')
+  /* OPERATIONS: the Work board and the Needs You triage (ops/Host) */
+  eq(readAddress('?ops=board').asked, { what: 'ops', view: 'board' }, 'the Operations board')
+  eq(readAddress('?c=ent-aaaaaa&ops=needs'), { c: 'ent-aaaaaa', at: null, asked: { what: 'ops', view: 'needs' } }, 'Needs You triage, over its conversation')
+  eq(readAddress('?ops=').asked, { what: 'ops', view: 'board' }, 'nothing after it is the board')
+  eq(readAddress('?ops=junk').asked, { what: 'ops', view: 'board' }, 'a view that is not one is the board')
+  eq(centreFor({ what: 'ops', view: 'needs' }), { ops: 'needs' }, 'what the page opens on')
+  eq(askedOf({ ops: 'board' }), { what: 'ops', view: 'board' }, 'and the address of that entry')
 }
 
 /* -- WHAT CANNOT BE TAKEN AS WRITTEN IS SAID, AND THE ADDRESS IS PUT RIGHT
@@ -58,6 +65,8 @@ const NONE = { c: null, at: null }
   eq(lands(`?sources=${src}%2Fo%2Fa.md`), { address: `/?sources=${src}&file=${src}%2Fo%2Fa.md`, note: null }, 'a file written the short way is written the long way')
   eq(lands('?c=ent-aaaaaa&record=nonsense'), { address: '/?c=ent-aaaaaa', note: NO_SUCH_RECORD }, 'a record that is not an id')
   eq(lands('?space=yes'), { address: '/?space=1', note: null }, 'the 3D Brain is written one way')
+  eq(lands('?ops=junk'), { address: '/?ops=board', note: null }, 'an Operations view that is not one is written as the board shown')
+  eq(lands('?c=ent-aaaaaa&ops=needs'), { address: '/?c=ent-aaaaaa&ops=needs', note: null }, 'Needs You triage is written whole')
   eq(lands('?c=ent-aaaaaa&record=ent-bbbbbb&sources=all&space=1'), { address: '/?c=ent-aaaaaa&record=ent-bbbbbb', note: null }, 'one place, and only its names')
   /* A FILE THAT BELONGS TO NOTHING SHOWN is said, never dropped in silence (re-review) */
   eq(lands('?c=ent-aaaaaa&file=ent-cccccc%2Fo%2Fa.md'), { address: '/?c=ent-aaaaaa', note: NO_FILE_SOURCE }, 'a file on its own')
@@ -152,6 +161,7 @@ const NONE = { c: null, at: null }
     { source: { view: { page: 'source', col: 'ent-cccccc' }, reading: { at: 'object', col: 'ent-cccccc', key: 't/s/w.md' } } },
     { source: { view: { page: 'source', col: 'ent-cccccc' }, reading: { at: 'observation', ref: 'adm-1' } } },
     { source: { view: { page: 'add', connector: null }, reading: null } }, { source: { view: { page: 'add', connector: 'git' }, reading: null } },
+    { ops: 'board' }, { ops: 'needs' },
     graphIntent(bk, sid)]
   for (const pathname of ['/', '/quiet2']) for (const over of overs) for (const c of [null, 'ent-aaaaaa']) {
     const address = addressOf({ pathname, search: '', hash: '' }, { c, at: over }, NONE)
@@ -170,6 +180,7 @@ const NONE = { c: null, at: null }
   eq(placeOf(null, 'ent-aaaaaa'), { c: 'ent-aaaaaa', at: null }, 'the conversation, as it was')
   eq(placeOf(record('ent-bbbbbb'), 'ent-aaaaaa'), { c: 'ent-aaaaaa', at: record('ent-bbbbbb') }, 'an older entry is the centre it was, over the conversation shown')
   eq(placeOf({ c: 'ent-eeeeee', at: null }, 'ent-aaaaaa'), { c: 'ent-eeeeee', at: null }, 'a place is itself')
+  eq(placeOf({ ops: 'needs' }, 'ent-aaaaaa'), { c: 'ent-aaaaaa', at: { ops: 'needs' } }, 'an Operations entry is the centre it was')
   eq(placeOf({ c: 7, at: null }, 'ent-aaaaaa'), { c: null, at: null }, 'and nothing odd is taken for a conversation')
   eq(placeOf('junk', null), { c: null, at: null }, 'anything else is the conversation')
 }

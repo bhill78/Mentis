@@ -1,0 +1,53 @@
+/* OPS HOST (integration). The one centre column holding the Ops surfaces:
+   the same theme variables as ops.css, nothing of its own invented. The host
+   fills the centre pane; each surface keeps its own internal scrolling. */
+
+.ops-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.ops-host-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-host-back { flex: none; }
+
+.ops-host-name {
+  font: var(--type-control, inherit);
+  font-weight: 600;
+  margin: 0;
+}
+
+.ops-host-tabs { display: inline-flex; gap: 4px; }
+
+.ops-host-tab {
+  font: var(--type-control, inherit);
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill, 999px);
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.ops-host-tab:hover { color: var(--text); background: var(--wash); }
+
+.ops-host-tab.on {
+  color: var(--accent-ink, var(--text));
+  background: var(--accent-wash, var(--wash-strong));
+  border-color: var(--line);
+}
+
+/* a hidden surface keeps its state; only the shown one takes the room */
+.ops-host-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.ops-host-body[hidden] { display: none; }
+.ops-host-body > .ops-surface, .ops-host-body > .ops-board { flex: 1; min-height: 0; }
