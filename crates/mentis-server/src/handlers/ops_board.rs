@@ -157,14 +157,16 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
             "runtime_catalogue_reported":live.execution.is_some(),"capacity_reported":live.capacity.is_some()}})
 }
 
-/// Open groups: work that still needs someone. Every one in the window is applicable to a board.
-pub const OPEN_GROUPS: [&str; 3] = ["needs_you", "in_flight", "unknown"];
+/// Groups every board needs whole: work that still needs someone, and work returned without a
+/// met outcome (the original classifies these as Verification, Blocked or Ended, so they carry
+/// review and blocker signals). Only `completed` is history and paged.
+pub const OPEN_GROUPS: [&str; 4] = ["needs_you", "in_flight", "returned", "unknown"];
 /// How many open items one snapshot carries. Beyond it the remainder is declared, never dropped
 /// silently (`pagination.open_omitted` and a warning).
 pub const OPEN_MOST: usize = 500;
 
 /// D1: the board read pages HISTORY only. The first page carries every open item in the window
-/// (up to [`OPEN_MOST`], the rest declared) plus `limit` completed/returned items from `offset`;
+/// (up to [`OPEN_MOST`], the rest declared) plus `limit` completed items from `offset`;
 /// later pages carry history only. The native order (needs you first) is kept.
 pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Value) {
     let is_open = |v: &Value| OPEN_GROUPS.contains(&text(&v["group"]));
@@ -559,7 +561,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         "Security session/device/node credentials are omitted; /api/owner/security is never called or copied.".into(),
         "Snapshot detail is record-only lineage/workflow plus held active executions. Full execution history and decision text are read through native work detail on inspection.".into(),
         "External Coordinator collection is a separate outstanding port part; native Work does not stand for external activity.".into(),
-        format!("Every open Work item in the window is included (up to {OPEN_MOST}; any beyond are counted as omitted). Only completed/returned history is paged (up to 200 per page). Enrichment covers 12 items, auxiliary lists 500, nested arrays 32, depth 8, and the response 4 MiB."),
+        format!("Every open Work item in the window is included (up to {OPEN_MOST}; any beyond are counted as omitted). Only completed history is paged (up to 200 per page). Enrichment covers 12 items, auxiliary lists 500, nested arrays 32, depth 8, and the response 4 MiB."),
     ];
     if live.jobs.is_none()
         || live.nodes.is_none()
@@ -765,16 +767,25 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         // shows as unknown, never as "no named workflow".
         let names = match detail.as_ref().map(|d| d["workflow_names"].clone()) {
             Some(names) if names.is_array() => names,
-            _ => match wf_scope
-                .as_mut()
-                .map(|scope| workflow_names(context, scope.as_mut(), &id))
-            {
-                Some(Ok(names)) => json!(names),
-                _ => {
-                    workflows_unread += 1;
-                    Value::Null
+            _ => {
+                let mut read = wf_scope
+                    .as_mut()
+                    .map(|scope| workflow_names(context, scope.as_mut(), &id));
+                if !matches!(read, Some(Ok(_))) {
+                    // A read scope is bounded; a long snapshot reopens one and asks again once.
+                    wf_scope = context.record.read_scope(ReadClass::Foreground).ok();
+                    read = wf_scope
+                        .as_mut()
+                        .map(|scope| workflow_names(context, scope.as_mut(), &id));
                 }
-            },
+                match read {
+                    Some(Ok(names)) => json!(names),
+                    _ => {
+                        workflows_unread += 1;
+                        Value::Null
+                    }
+                }
+            }
         };
         item["open_decisions"] = json!(open_decisions);
         for n in array(&names).iter().filter_map(Value::as_str) {

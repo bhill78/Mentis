@@ -188,6 +188,12 @@ fn native_work_paginates_and_detail_budget_does_not_drop_work() {
     assert_eq!(page["history_total"], 0);
     assert_eq!(first["mentis"]["items"].as_array().unwrap().len(), 20);
     assert!(page["next_offset"].is_null());
+    // D3: the live runs the Machines view counts are in the snapshot for the Monitor.
+    assert!(
+        first["mentis"]["working"]["open"].is_array(),
+        "{}",
+        first["mentis"]["working"]
+    );
     assert_eq!(page["has_more"], false);
     let (_, all) = get(&ctx, "window=all&limit=200");
     assert_eq!(all["mentis"]["items"].as_array().unwrap().len(), 20);
@@ -323,20 +329,15 @@ fn every_open_item_is_on_the_first_page_and_only_history_is_paged() {
         .iter()
         .map(|i| i["group"].as_str().unwrap())
         .collect();
-    let first_history = groups
-        .iter()
-        .position(|g| ["completed", "returned"].contains(g))
-        .unwrap();
+    let first_history = groups.iter().position(|g| *g == "completed").unwrap();
     assert!(
         groups[..first_history]
             .iter()
-            .all(|g| ["needs_you", "in_flight", "unknown"].contains(g)),
+            .all(|g| ["needs_you", "in_flight", "returned", "unknown"].contains(g)),
         "{groups:?}"
     );
     assert!(
-        groups[first_history..]
-            .iter()
-            .all(|g| ["completed", "returned"].contains(g)),
+        groups[first_history..].iter().all(|g| *g == "completed"),
         "{groups:?}"
     );
     // Later pages carry history only, never an open item again, and never repeat history.
@@ -421,10 +422,12 @@ fn page_work_bounds_open_items_explicitly_and_never_silently() {
         .collect();
     all.extend((0..5).map(|i| json!({"expectation":format!("done-{i}"),"group":"completed"})));
     all.push(json!({"expectation":"unknown-0","group":"unknown"}));
+    // Returned work carries review and blocker signals: never paged away.
+    all.push(json!({"expectation":"returned-0","group":"returned"}));
     let (items, page) = page_work(&all, 0, 2);
-    assert_eq!(page["open_total"], OPEN_MOST + 4);
+    assert_eq!(page["open_total"], OPEN_MOST + 5);
     assert_eq!(page["open_returned"], OPEN_MOST);
-    assert_eq!(page["open_omitted"], 4, "the remainder is declared");
+    assert_eq!(page["open_omitted"], 5, "the remainder is declared");
     assert_eq!(page["history_total"], 5);
     assert_eq!(items.len(), OPEN_MOST + 2);
     let (later, page) = page_work(&all, 4, 2);

@@ -70,7 +70,7 @@ export function historyWords(snapshot: OpsSnapshot | null): string | null {
   const p = pagination(snapshot)
   if (!p || typeof p.history_total !== 'number' || typeof p.history_returned !== 'number') return null
   if (p.history_returned >= p.history_total) return null
-  return `Completed/returned: newest ${p.history_returned} of ${p.history_total} in this window`
+  return `Completed: newest ${p.history_returned} of ${p.history_total} in this window`
 }
 /** Open Work the snapshot could not carry (beyond its bound). Never silent. */
 export function openOmittedWords(snapshot: OpsSnapshot | null): string | null {

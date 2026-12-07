@@ -8,7 +8,7 @@ import Filters from '../src/quiet2/ops/Filters'
 import type { OpsFilters, OpsProjection, OpsSnapshot, OpsWorkItem } from '../src/quiet2/ops/contract'
 import { filterWorkItems } from '../src/quiet2/ops/filter'
 import { itemMatchesBoard } from '../src/quiet2/ops/columns'
-import { defaultProjections } from '../src/quiet2/ops/projections'
+import { defaultProjections, isProjection, newProjection } from '../src/quiet2/ops/projections'
 import { boardDisclosure, emptyBoardWords, hiddenWords, historyWords, openOmittedWords, opsFreshness, readFailureWords, shownByMembership } from '../src/quiet2/ops/notes'
 import { OpsPoller, OpsReadError, type PollerState } from '../src/quiet2/ops/poller'
 import { loadOpsSnapshot } from '../src/quiet2/ops/source'
@@ -79,7 +79,7 @@ eq(renderToStaticMarkup(createElement(Board, props(s1, filters({ hideLoadHarness
 
 // ---- D1 / S8 / W7: a truncated read is stated as N of M; open Work beyond the bound is declared ----
 const paged = snap([item('opr-open', { group: 'needs_you' }), item('opr-done', { group: 'completed', column: 'completed', wait_category: 'completed_ended' })], { pagination: { open_total: 47, open_returned: 47, open_omitted: 0, history_total: 150, history_returned: 60, offset: 0 } })
-eq(historyWords(paged), 'Completed/returned: newest 60 of 150 in this window')
+eq(historyWords(paged), 'Completed: newest 60 of 150 in this window')
 html = renderToStaticMarkup(createElement(Board, props(paged, filters(), board())))
 has(html, 'data-history-page')
 has(html, 'newest 60 of 150')
@@ -234,5 +234,11 @@ eq(railConversations(convs, true).map((c) => c.id), ['c-new', 'c-old', 'c-quiet'
 eq(railConversations(convs, false).map((c) => c.id), ['c-lh', 'c-new', 'c-old', 'c-quiet'])
 eq(railConversations(Array.from({ length: 40 }, (_, i) => ({ id: `c${i}`, name: `C${i}` })), true).length, 10, 'at most 10 conversations without Work')
 ok(markerWidth(0) < markerWidth(1) && markerWidth(1) < markerWidth(9) && markerWidth(10_000) === 30, 'bars encode count, bounded')
+
+// ---- B6 / S6: a new projection never reuses an id; a scope never holds the same conversation twice ----
+const fresh = Array.from({ length: 50 }, () => newProjection().id)
+eq(new Set(fresh).size, fresh.length, 'new projection ids are unique')
+eq(isProjection({ ...newProjection(), name: 'Scoped', conversations: ['ent-a', 'ent-a'] }), false, 'duplicate conversation ids rejected')
+eq(isProjection({ ...newProjection(), name: 'Scoped', conversations: ['ent-a', 'ent-b'] }), true)
 
 console.log(`ops_correctness_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)
