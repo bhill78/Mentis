@@ -107,6 +107,18 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The pinned Fluid build with its `render-check.js`, as the other native Turn-write tests use
+/// (`delegate_front.rs`, `native_respond_end.rs`). The native Turn writes read the render bundle
+/// before their job and forward without it (`front::door::turn_answer`), so a working tree's own
+/// `apps/fluid-web/dist`, an untracked build output, must not decide whether the door answers.
+fn dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c")
+        .join("apps")
+        .join("fluid-web")
+        .join("dist")
+}
+
 fn fixture(root: &Path, mode: &str, args: &[&str], address: Option<SocketAddr>) -> Value {
     let mut command = Command::new(std::env::var_os("MENTIS_PARITY_PYTHON").unwrap());
     command
@@ -326,7 +338,7 @@ async fn selected_foreign_and_restricted_evidence_reaches_only_its_work_line() {
             host: "127.0.0.1".into(),
             port: 0,
             upstream: upstream_at,
-            dist: repo_root().join("apps/fluid-web/dist"),
+            dist: dist(),
             route_table: None,
             secret: SECRET.into(),
             drain_limit: Duration::from_secs(2),

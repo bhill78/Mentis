@@ -26,8 +26,13 @@ fn trace_dir() -> &'static Path {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ops-board-trace");
         std::fs::create_dir_all(&dir).unwrap();
         // SAFETY: set once, before any connection of this binary is opened (every test starts
-        // in `fixture`, which comes here first).
-        unsafe { std::env::set_var("WORKLOAD_TRACE_DIR", &dir) };
+        // in `fixture`, which comes here first). Statements are kept whole, as
+        // `door_query_plans.rs` keeps them: the bench's 400-character cut leaves the Operations
+        // snapshot's longer queries unplannable ("incomplete input").
+        unsafe {
+            std::env::set_var("WORKLOAD_TRACE_DIR", &dir);
+            std::env::set_var("WORKLOAD_TRACE_WHOLE", "1");
+        }
         dir
     })
 }
