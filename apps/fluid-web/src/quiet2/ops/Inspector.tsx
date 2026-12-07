@@ -1,0 +1,172 @@
+/** Slide-over port of Antigravity app.js renderInspector. */
+import { useEffect, useId, useRef, useState } from 'react'
+import { CLIENT_HEADERS } from '../../api'
+import { fluidFetch } from '../../fluid/http'
+import { useLayer } from '../../fluid/frame/layer'
+import type { OpsProjection, OpsSnapshot, OpsSurfaceHostProps, OpsWorkItem } from './contract'
+import { detailSummary, matchesProjection, mergedDetail, object, rows, strings, words, type Detail } from './filter'
+import './inspector.css'
+
+export interface InspectorProps {
+  expectation: string | null
+  snapshot: OpsSnapshot | null
+  projections?: OpsProjection[]
+  onClose: () => void
+  onOpenConversation: OpsSurfaceHostProps['onOpenConversation']
+  onOpenProjection?: (id: string) => void
+  /** Integrator may retain enrichment for board search without replacing it
+   * with the next slim snapshot. Full data is cached separately in this drawer. */
+  onDetail?: (expectation: string, summary: Detail) => void
+  loadDetail?: (expectation: string, signal: AbortSignal) => Promise<unknown>
+  monitor?: boolean
+}
+
+export async function loadWorkDetail(expectation: string, signal: AbortSignal): Promise<unknown> {
+  const res = await fluidFetch(`/api/work/${encodeURIComponent(expectation)}`, { headers: CLIENT_HEADERS, signal, cache: 'no-store' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const data: unknown = await res.json()
+  if (!data || typeof data !== 'object' || Array.isArray(data) || object(data).error) throw new Error(words(object(data).error, 'Invalid work-detail response'))
+  return data
+}
+
+export function formatDuration(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  const s = Math.max(0, Math.round(value)), m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24)
+  if (s < 60) return `${s}s`
+  if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
+  if (h < 48) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`
+  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`
+}
+export function formatRelative(value: unknown, now = Date.now()): string {
+  const iso = typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) && !/(Z|[+-]\d\d:\d\d)$/i.test(value) ? `${value}Z` : value
+  const ms = typeof iso === 'number' ? iso * (iso > 1e12 ? 1 : 1000) : typeof iso === 'string' ? Date.parse(iso) : NaN
+  if (!Number.isFinite(ms)) return words(value)
+  const s = Math.round((now - ms) / 1000)
+  if (s < 0) return `in ${formatDuration(-s)}`
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`
+}
+const tokens = (v: unknown) => typeof v !== 'number' ? '—' : v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : String(v)
+const alias = (v: unknown) => '@' + words(v, '?').replace(/^@/, '')
+
+export default function Inspector(props: InspectorProps) {
+  // Per mounted Operations place and Brain, never a module-global cross-Brain cache.
+  const cache = useRef(new Map<string, unknown>())
+  const key = `${props.snapshot?.meta.brain_id ?? ''}:${props.expectation ?? ''}`
+  return props.expectation ? <OpenInspector key={key} {...props} expectation={props.expectation} cache={cache.current} cacheKey={key} /> : null
+}
+
+function OpenInspector(props: InspectorProps & { expectation: string; cache: Map<string, unknown>; cacheKey: string }) {
+  const { expectation, snapshot, onClose, onOpenConversation, cache, cacheKey } = props
+  const [full, setFull] = useState<unknown>(() => cache.get(cacheKey))
+  const [loading, setLoading] = useState(!cache.has(cacheKey))
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, retry] = useState(0)
+  const [jsonUrl, setJsonUrl] = useState<string | null>(null)
+  const id = useId()
+  const close = useRef(onClose); close.current = onClose
+  const onDetail = useRef(props.onDetail); onDetail.current = props.onDetail
+  const item = snapshot?.mentis.items.find((i) => i.expectation === expectation)
+  const fallback: OpsWorkItem = { expectation, title: words(object(full).title, 'Work item outside current window'), column: '', column_reason: '', wait_category: '', wait_label: 'Unknown', stage: '', state_duration: null, is_stale_work: false }
+  const work = item ?? fallback
+  const detail = mergedDetail(work, full)
+  const origin = { ...object(object(full).origin), ...work.origin }
+  const conv = typeof origin.conversation === 'string' ? origin.conversation : null
+  const turn = typeof origin.turn === 'string' ? origin.turn : undefined
+  const boards = (props.projections ?? []).filter((b) => matchesProjection({ ...work, detail }, b))
+  const timing = object(detail.timing)
+  const ex = typeof timing.execution_s === 'number' ? timing.execution_s : null
+  const wait = typeof timing.waiting_s === 'number' ? timing.waiting_s : null
+  const timed = ex != null && wait != null && ex >= 0 && wait >= 0 && ex + wait > 0
+  const execPct = timed ? Math.max(ex > 0 ? 3 : 0, Math.min(100, Math.round(ex / (ex + wait) * 100))) : 0
+  const machines = rows(detail.machines)
+  const models = rows(detail.models)
+  const executions = rows(detail.executions_list)
+  const decisions = rows(detail.decisions)
+  const detached = rows(detail.detached)
+  const members = rows(detail.members).filter((m) => m.request !== expectation)
+  const missing = error ? 'Detail unavailable (read failed)' : loading ? 'Loading detail…' : 'Not recorded'
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    const timer = setTimeout(() => controller.abort(), 20_000)
+    setLoading(true); setError(null)
+    ;(props.loadDetail ?? loadWorkDetail)(expectation, controller.signal).then((data) => {
+      if (!active) return
+      cache.set(cacheKey, data); setFull(data)
+      onDetail.current?.(expectation, detailSummary(data))
+    }).catch((err: unknown) => {
+      if (active) setError(controller.signal.aborted ? 'Work-detail request timed out.' : err instanceof Error ? err.message : String(err))
+    }).finally(() => { clearTimeout(timer); if (active) setLoading(false) })
+    return () => { active = false; clearTimeout(timer); controller.abort() }
+  }, [expectation, cache, cacheKey, attempt, props.loadDetail])
+
+  useEffect(() => {
+    if (full === undefined) return
+    const url = URL.createObjectURL(new Blob([JSON.stringify(full, null, 2)], { type: 'application/json' }))
+    setJsonUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [full])
+
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const focus = requestAnimationFrame(() => document.getElementById(id)?.querySelector<HTMLButtonElement>('[data-inspector-close]')?.focus())
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close.current(); return }
+      if (event.key !== 'Tab') return
+      const pane = document.getElementById(id)
+      const buttons = pane ? [...pane.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input,select,[tabindex="0"]')].filter((e) => e.getClientRects().length) : []
+      const first = buttons[0], last = buttons[buttons.length - 1]
+      if (event.shiftKey && (document.activeElement === first || !pane?.contains(document.activeElement))) { event.preventDefault(); last?.focus() }
+      else if (!event.shiftKey && (document.activeElement === last || !pane?.contains(document.activeElement))) { event.preventDefault(); first?.focus() }
+    }
+    window.addEventListener('keydown', keyboard, true)
+    return () => { cancelAnimationFrame(focus); window.removeEventListener('keydown', keyboard, true); if (opener?.isConnected) opener.focus() }
+  }, [id])
+
+  const navigate = (beside: boolean, post?: string) => { if (conv) { onClose(); onOpenConversation(conv, post, beside) } }
+  useLayer(<div className="q-shell q-ops-inspector-layer">
+    <aside id={id} className="q-inspector" data-monitor={props.monitor || undefined} role="dialog" aria-modal="false" aria-labelledby={`${id}-title`}>
+      <header className="q-inspector-head"><div><span className="q-kicker">Native Mentis Work · {work.instance_name ?? snapshot?.meta.instance_name ?? 'Mentis'} · {expectation}</span><h2 id={`${id}-title`}>{work.title}</h2></div><button type="button" className="q-btn" aria-label="Close inspector" data-inspector-close onClick={onClose}>×</button></header>
+      <div className="q-inspector-body" aria-busy={loading}>
+        {!item && <p className="q-insp-muted">Work item outside current window. Expand the time window to include it on the board.</p>}
+        {loading && <p className="q-insp-muted" role="status">Loading /api/work/{expectation}…</p>}
+        {error && <div className="q-insp-error" role="alert">Could not load work detail: {error}{full !== undefined && <p>Showing previously loaded detail.</p>}<button type="button" className="q-btn" onClick={() => retry((n) => n + 1)}>Retry detail</button></div>}
+        <div className="q-insp-actions">
+          <button type="button" className="q-btn q-btn-accent" disabled={!conv} onClick={() => navigate(true)}>Open Conversation beside</button>
+          <button type="button" className="q-btn" disabled={!conv || !turn} onClick={() => navigate(false, turn)}>Work Turn ↗</button>
+          <button type="button" className="q-btn" disabled={!conv} onClick={() => navigate(false)}>Mentis Conv ↗</button>
+          {jsonUrl ? <a className="q-btn" href={jsonUrl} target="_blank" rel="noopener">JSON ↗</a> : <button type="button" className="q-btn" disabled>JSON ↗</button>}
+        </div>
+        <section className="q-insp-section"><h3 className="q-kicker">Saved Board Projections ({boards.length})</h3><div className="q-insp-chips">{boards.length ? boards.map((b) => <button type="button" className="q-proj-chip" key={b.id} disabled={!props.onOpenProjection} onClick={() => { onClose(); props.onOpenProjection?.(b.id) }}>{b.name}</button>) : <span className="q-insp-muted">Not matched by any saved projection</span>}</div></section>
+        <section className="q-insp-section"><h3 className="q-kicker">Operational Status</h3><dl className="q-kv">
+          <dt>Wait state</dt><dd><strong>{work.wait_label}</strong>{work.waiting_for && ` — ${work.waiting_for}`}</dd>
+          <dt>State duration</dt><dd className="q-insp-mono">{work.state_duration ? `${formatDuration(work.state_duration.seconds)} (${work.state_duration.basis ?? 'basis not recorded'})` : 'Not recorded'}</dd>
+          <dt>Mentis record</dt><dd className="q-insp-mono">group={work.group ?? '—'} · stage={work.stage || '—'} · state={work.state ?? '—'}</dd>
+          <dt>Conversation</dt><dd>{words(origin.conversation_name, snapshot?.mentis.conversations.find((c) => c.id === conv)?.name ?? '—')}</dd>
+          <dt>Workflow</dt><dd>{strings(detail.workflow_names).join(', ') || work.workflows?.join(', ') || (error || loading ? missing : 'No named workflow')}</dd>
+          <dt>Participants</dt><dd>{work.agents?.map(alias).join(', ') || 'Unassigned'}</dd>
+          <dt>Runtimes</dt><dd className="q-insp-mono">{strings(detail.runtimes).join(', ') || missing}</dd>
+          <dt>Models</dt><dd className="q-insp-mono">{models.length ? models.map((m) => `${words(m.model)} (${tokens(object(m.tokens).total)})`).join(', ') : missing}</dd>
+          <dt>Machine</dt><dd>{machines.length ? machines.map((m) => `${words(m.label ?? m.node)} (${words(m.status ?? m.source)})`).join(', ') : work.matched_jobs?.length ? work.matched_jobs.map((j) => `${words(j.node_label ?? j.node)} (${words(j.job_state)})`).join(', ') : missing}</dd>
+          {detail.outcome != null && <><dt>Outcome</dt><dd>{words(detail.outcome)}</dd></>}
+        </dl></section>
+        <section className="q-insp-section"><h3 className="q-kicker">Active Execution vs Waiting Time</h3>{Object.keys(timing).length ? <>
+          {timed && <div className="q-time-bar" aria-hidden="true"><div className="q-time-exec" style={{ width: `${execPct}%` }} /><div className="q-time-wait" style={{ width: `${100 - execPct}%` }} /></div>}
+          <dl className="q-kv"><dt>Active execution</dt><dd className="q-insp-mono">{formatDuration(timing.execution_s)}</dd><dt>Waiting time</dt><dd className="q-insp-mono">{formatDuration(timing.waiting_s)}</dd><dt>Total elapsed</dt><dd className="q-insp-mono">{formatDuration(timing.elapsed_s)}</dd></dl>
+        </> : <p className="q-insp-muted">{error || loading ? missing : 'No timing evidence in Mentis lineage record.'}</p>}</section>
+        <section className="q-insp-section"><h3 className="q-kicker">Dependencies, Decisions &amp; Detached Jobs</h3>
+          {decisions.map((dec, i) => <div className="q-insp-row" key={words(dec.expectation, String(i))}><span className="q-insp-state" data-state={dec.answered ? 'answered' : 'owner'}>{dec.answered ? 'Answered' : 'Open Decision'}</span><div>{words(dec.question, '(no question)')}</div></div>)}
+          {detached.map((dt, i) => <div className="q-insp-row" key={words(dt.operation, String(i))}><span className="q-insp-mono">{words(dt.operation)}</span>{dt.live_job != null && <span className="q-insp-state">{words(object(dt.live_job).job_state)} on {words(object(dt.live_job).node_label ?? object(dt.live_job).node)}</span>}<div>{words(dt.what, '')}</div>{dt.report_because != null && <div className="q-insp-muted">{words(dt.report_because)}</div>}</div>)}
+          {members.length > 0 && <div className="q-insp-row"><span className="q-insp-muted">Lineage children:</span><div className="q-insp-chips">{members.map((m, i) => <span className="q-insp-member q-insp-mono" key={i}>{words(m.role)}: {words(m.request)}</span>)}</div></div>}
+          {!decisions.length && !detached.length && !members.length && <p className="q-insp-muted">{error || loading ? missing : 'None recorded.'}</p>}
+        </section>
+        <section className="q-insp-section"><h3 className="q-kicker">Executions ({words(detail.executions_words, error ? 'unavailable' : loading ? 'loading' : String(executions.length))})</h3>
+          {executions.map((run, i) => <div className="q-insp-execution" key={words(run.execution, String(i))}><strong>{alias(run.agent)}</strong> · <span className="q-insp-mono">{words(run.runtime)}</span> · <span className="q-insp-state" data-state={words(run.state)}>{words(run.state)}</span>{run.started_at != null && <time className="q-insp-muted" dateTime={words(run.started_at)} title={words(run.started_at)}> {formatRelative(run.started_at)}</time>}{run.summary != null && <div className="q-insp-muted">{words(run.summary)}</div>}</div>)}
+          {!executions.length && <p className="q-insp-muted">{error || loading ? missing : 'No executions recorded.'}</p>}
+        </section>
+      </div>
+    </aside>
+  </div>)
+  return null
+}
