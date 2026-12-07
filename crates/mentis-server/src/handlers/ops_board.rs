@@ -675,12 +675,44 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     // D7: the open owner decisions each Work item is waiting on, with their questions.
     let mut decisions_of: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     if let Ok(ny) = &needs {
+        let mut loose: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for row in array(&ny["items"]) {
             let key = text(&row["key"]);
             if let Some(work) = under.get(key) {
                 decisions_of.entry(work.clone()).or_default().push(json!({
                     "expectation":key,"question":needs_question(row),"answered":false,
                     "owed_by_alias":Value::Null,"kind":row["kind"],"source":"needs_you"}));
+            } else if row["kind"] == "decision" {
+                loose
+                    .entry(text(&row["conversation"]))
+                    .or_default()
+                    .push(row);
+            }
+        }
+        // A decision asked in the Work's conversation but recorded outside its tree: linked only
+        // where that is unambiguous (one Work there owes decisions, and exactly that many are
+        // open there). Anything else stays unlinked, as it was.
+        for (conversation, rows) in loose {
+            if conversation.is_empty() {
+                continue;
+            }
+            let owing: Vec<&Value> = raw
+                .iter()
+                .filter(|i| {
+                    i["origin"]["conversation"] == conversation
+                        && i["decisions_open"].as_u64().is_some_and(|n| n > 0)
+                        && !decisions_of.contains_key(text(&i["expectation"]))
+                })
+                .collect();
+            if let [work] = owing.as_slice()
+                && work["decisions_open"].as_u64() == Some(rows.len() as u64)
+            {
+                let list = rows
+                    .iter()
+                    .map(|row| json!({"expectation":row["key"],"question":needs_question(row),"answered":false,
+                        "owed_by_alias":Value::Null,"kind":row["kind"],"source":"needs_you","linked_by":"conversation"}))
+                    .collect();
+                decisions_of.insert(text(&work["expectation"]).to_owned(), list);
             }
         }
     }

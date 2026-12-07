@@ -567,7 +567,7 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
     drop(writer);
     task.join();
     let live = LiveSources {
-        server: Some(json!({"code":{"commit":"abc"},"draining":null,"credentials":"SECRET"})),
+        server: Some(json!({"code":{"commit":"abc"},"release":{"release":"20261207-fixture","commit":"abc"},"draining":null,"credentials":"SECRET"})),
         jobs: Some(
             json!({"running":[{"operation":"opr-ops-armed","node":"node-a","cpus":2,"memory_mb":512,"env":{"token":"SECRET"},"workspace":"C:/SECRET"}],"queued":[],"held_for_owner":[]}),
         ),
@@ -591,6 +591,14 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
         snap["mentis"]["items"][0]["matched_jobs"][0]["node"],
         "node-a"
     );
+    // D5: the release the probe names (its `release` field) reaches the top bar and the host card.
+    assert_eq!(snap["meta"]["server"]["release"], "20261207-fixture");
+    assert_eq!(
+        snap["mentis"]["machines_inventory"]["machines"][0]["release"]["version"],
+        "20261207-fixture"
+    );
+    assert_eq!(snap["mentis"]["machines_inventory"]["node_labels"]["node-a"], "Build machine");
+    assert_eq!(snap["mentis"]["jobs"]["running"][0]["node_label"], "Build machine");
     let said = snap.to_string();
     assert!(!said.contains("SECRET"), "{said}");
     let m = &snap["mentis"]["machines_inventory"]["machines"][1];

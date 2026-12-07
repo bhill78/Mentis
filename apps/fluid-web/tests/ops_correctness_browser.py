@@ -133,7 +133,7 @@ with sync_playwright() as pw:
     check(not any(i.startswith('opr-lh') for i in ids()), "the default board's own setting still hides them")
     # The board's own setting (browser storage only, through the real editor) then reveals them.
     page.locator('[data-edit-board]').first.click()
-    page.get_by_label('Hide load-harness').uncheck()
+    page.get_by_role('checkbox', name='Hide load-harness', exact=True).uncheck()
     page.get_by_role('button', name='Save Projection').click()
     page.wait_for_timeout(500)
     check(sorted(i for i in ids() if i.startswith('opr-lh')) == ['opr-lh1', 'opr-lh2'], 'with both controls off, load-harness Work is revealed', ids())
@@ -211,6 +211,7 @@ with sync_playwright() as pw:
     before = state['board_requests']
     page.locator('[data-ops-auto-paused] button').click()
     page.wait_for_function("() => !document.querySelector('[data-ops-auto-paused]')", timeout=10000)
+    page.wait_for_function("() => !document.querySelector('[data-ops-read-failed]')", timeout=15000)
     check(state['board_requests'] == before + 1, 'Resume reads again at once', [before, state['board_requests']])
     check(page.locator('[data-ops-read-failed]').count() == 0, 'a good read clears the failure')
     check(not state['blocked'], 'nothing was written', state['blocked'])
