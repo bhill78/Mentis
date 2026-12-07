@@ -95,4 +95,6 @@
 .q-shell .q-mon-top { flex-wrap:wrap; }
 .q-shell .q-mon-brand, .q-shell .q-mon-controls { flex-wrap:wrap; }
 .q-shell .q-ops-fail { color:var(--fail); }
+.q-shell[data-ops-mode="monitor"] > .q-top,
+.q-shell[data-ops-mode="monitor"] > .q-ops-bar { display:none; }
 

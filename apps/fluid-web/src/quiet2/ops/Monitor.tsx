@@ -73,6 +73,13 @@ export default function Monitor(props: MonitorProps) {
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const modal = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"],[role="dialog"],[role="menu"]')].some((el) => el.getClientRects().length > 0)
+      // P0 also owns an m handler on its root. Leaving a modal's key untouched
+      // here would let that parent act behind the modal. Preserve text insertion
+      // (no preventDefault) while keeping m/f out of the underlying host.
+      if (props.shortcutsBlocked || modal) {
+        if (['m', 'f'].includes(e.key.toLowerCase())) e.stopPropagation()
+        return
+      }
       const action = monitorShortcut(e.key, !!(props.shortcutsBlocked || modal || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || target?.closest('input,textarea,select,[contenteditable="true"]')))
       if (!action) return
       e.preventDefault(); e.stopPropagation()
