@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  laterFindings, missingNotes, openDecisions, runtimeLines, timingOf,
+  laterFindings, missingNotes, openDecisions, presentationOf, runtimeLines, timingOf,
 } from '../src/ops/inspector-logic'
 import type {
   Agent, Decision, ExecutionState, WorkDetail,
@@ -61,6 +61,30 @@ const decision = (over: Partial<Decision> = {}): Decision => ({
   owed_by_alias: 'brian',
   origin: { turn: 'ent-turn00000002', number: 2, conversation: 'ent-conv00000001', conversation_name: 'Ops' },
   ...over,
+})
+
+test('presentation: inspecting a card on the desktop is BOUNDED, never a full-screen sheet', () => {
+  const open = presentationOf(true, false)
+  assert.equal(open.sheet, false) // owner ent-93530d9fbc43 §2: not the default
+  assert.equal(open.insetBoard, true) // the board keeps the room it needs
+  assert.equal(open.expandLabel, 'Expand')
+  assert.equal(open.expandPressed, false)
+})
+
+test('presentation: full screen only when the reader asks for it, and it stops insetting', () => {
+  const wide = presentationOf(true, true)
+  assert.equal(wide.sheet, true)
+  assert.equal(wide.insetBoard, false) // a sheet covers the board anyway
+  assert.equal(wide.expandLabel, 'Narrow') // and can always be put back
+  assert.equal(wide.expandPressed, true)
+})
+
+test('presentation: nothing inspected changes nothing — the board keeps its full width', () => {
+  for (const expanded of [false, true]) {
+    const shut = presentationOf(false, expanded)
+    assert.equal(shut.sheet, false)
+    assert.equal(shut.insetBoard, false)
+  }
 })
 
 test('timing: a running execution is active — whatever the stage — and timing needs a timestamp', () => {

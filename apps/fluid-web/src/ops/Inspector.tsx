@@ -17,8 +17,19 @@
  * the actual Mentis WorkDetail contract, not copied from it — fields the
  * prototype showed that this contract does not carry (e.g. per-model token
  * counts) are not fabricated here. The prototype itself is untouched.
+ *
+ * CORRECTION (owner ent-93530d9fbc43 §2). The first candidate opened this as
+ * a modal full-screen sheet, which covered the board entirely. It is now the
+ * prototype's BOUNDED SLIDE-OVER: the board, its surrounding cards and the
+ * reader's position stay in sight and interactive beside it, the board gives
+ * up only the strip the panel lies over (inspector.css), and closing puts
+ * everything back — the board is never unmounted or re-read, so its board
+ * choice, scope filter, selection and column scroll are exactly as they were,
+ * and focus goes back to the card that was pressed. Full screen is the
+ * reader's own Expand control, or a genuinely narrow display, where
+ * `DrawerShell`'s existing 600px rule makes every drawer in the app a sheet.
  * ------------------------------------------------------------------------ */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Id } from '../api'
 import { useWorkDetail } from '../work/api'
 import type { TurnLink } from '../work/contract'
@@ -27,7 +38,7 @@ import { stageParts } from '../work/stage'
 import { WorkflowSection } from '../work/WorkflowSection'
 import { DrawerShell } from '../work/WorkDrawer'
 import type { InspectHandler } from './api'
-import { laterFindings, missingNotes, openDecisions, runtimeLines, timingOf } from './inspector-logic'
+import { laterFindings, missingNotes, openDecisions, presentationOf, runtimeLines, timingOf } from './inspector-logic'
 import './inspector.css'
 
 /** What one board card asked to inspect: the open seam a host owns. */
@@ -35,6 +46,29 @@ export interface InspectorState {
   expectation: Id | null
   origin: TurnLink | null
 }
+
+/** THE CARD THAT OPENED IT. Read where it is certainly still true — inside
+ *  the board's own press handler, before anything has been rendered or
+ *  focused — so closing can put focus back on that card and the reader is
+ *  where they were on the board, not at the top of the page (owner
+ *  ent-93530d9fbc43 §2: closing restores the position and the selection).
+ *  Module-level for the same reason `DrawerShell`'s one-drawer state is:
+ *  there is one inspector in the app, and the shared mount hands the
+ *  Inspector state, not refs. A host that names its own return target still
+ *  wins (`returnFocus`). */
+const opener: { current: HTMLElement | null } = { current: null }
+
+/** The mark on <html> that says the board is giving up the strip the bounded
+ *  slide-over lies over; inspector.css owns what it does. */
+const BESIDE = 'ops-insp-beside'
+
+/** WHERE THE BOARD STOOD when the reader opened a card — read in the same
+ *  press handler, before anything has taken room from it. A narrower board
+ *  is a shorter scroll, and a browser moves a scroll position that no longer
+ *  fits, so remembering it here is what lets closing put the reader back
+ *  exactly where they were. Moving from one card to the next keeps the first
+ *  reading: that is the place the reader left. */
+const placed: { current: { el: Element; left: number; top: number }[] } = { current: [] }
 
 /** Drives one Inspector from a board: `open` IS an `InspectHandler`, so a
  *  host can wire `<OpsSurface onInspect={inspector.open} />` directly and
@@ -44,7 +78,14 @@ export function useInspector(): InspectorState & { open: InspectHandler; close: 
   const [state, setState] = useState<InspectorState>({ expectation: null, origin: null })
   return {
     ...state,
-    open: (expectation, origin) => setState({ expectation, origin }),
+    open: (expectation, origin) => {
+      if (typeof document !== 'undefined') {
+        const pressed = document.activeElement
+        opener.current = pressed instanceof HTMLElement ? pressed : null
+        if (!document.documentElement.classList.contains(BESIDE)) placed.current = scrollPlaces()
+      }
+      setState({ expectation, origin })
+    },
     close: () => setState({ expectation: null, origin: null }),
   }
 }
@@ -56,6 +97,13 @@ export interface InspectorProps {
   /** Who is looking; null is nobody, and then no decision is "yours". */
   viewer: Id | null
   onClose: () => void
+  /** ACCEPTED AND NO LONGER OBEYED (owner ent-93530d9fbc43 §2). The shared
+   *  mount passes this, and a blanket full-screen sheet is exactly what the
+   *  owner rejected: the bounded slide-over is the desktop behaviour and the
+   *  reader's Expand control is the only thing that asks for full screen. It
+   *  stays in the contract so the integrator's `Host.tsx` keeps compiling
+   *  unchanged; dropping it there is a one-line seam reported to them, and
+   *  until they do, passing it changes nothing. */
   sheet?: boolean
   returnFocus?: { current: HTMLElement | null }
 }
@@ -63,8 +111,34 @@ export interface InspectorProps {
 /** THE CARD INSPECTOR. Renders nothing while nothing is asked to be
  *  inspected; the host decides when that is (a card press, Escape, a board
  *  switch) through `onClose`/`expectation`. */
-export default function Inspector({ expectation, origin, viewer, onClose, sheet, returnFocus }: InspectorProps) {
+export default function Inspector({ expectation, origin, viewer, onClose, returnFocus }: InspectorProps) {
   const read = useWorkDetail(expectation, viewer)
+  // FULL SCREEN IS ASKED FOR, NEVER ASSUMED: this starts false for every card.
+  const [expanded, setExpanded] = useState(false)
+  const show = presentationOf(expectation !== null, expanded)
+  // Closing puts the choice back too, so the next card opens bounded again.
+  useEffect(() => { if (!expectation) setExpanded(false) }, [expectation])
+  // While the slide-over is bounded the board gives up the strip it lies
+  // over (inspector.css) instead of being covered: the surrounding cards and
+  // the reader's position stay visible. Removed again on close, so the board
+  // is exactly the width it was.
+  //
+  // Where the board stood was read at the press (`placed`); taking the room
+  // back puts every strip and column there again, so closing restores the
+  // reader's position exactly and not approximately.
+  useEffect(() => {
+    if (!show.insetBoard || typeof document === 'undefined') return
+    const html = document.documentElement
+    html.classList.add(BESIDE)
+    return () => {
+      html.classList.remove(BESIDE)
+      for (const { el, left, top } of placed.current) {
+        void el.scrollWidth // the room is back only once the layout is read again
+        el.scrollLeft = left
+        el.scrollTop = top
+      }
+    }
+  }, [show.insetBoard])
   const d = expectation && read.data?.expectation === expectation ? read.data : null
   if (!expectation) return null
 
@@ -87,12 +161,23 @@ export default function Inspector({ expectation, origin, viewer, onClose, sheet,
 
   return (
     <DrawerShell
-      kicker={d?.heading ?? 'CARD INSPECTOR'}
+      kicker={<>
+        {d?.heading ?? 'CARD INSPECTOR'}
+        <button
+          type="button"
+          className="ops-insp-expand"
+          aria-pressed={show.expandPressed}
+          title={expanded
+            ? 'Put the inspector back beside the board'
+            : 'Fill the window with the inspector'}
+          onClick={() => setExpanded((v) => !v)}
+        >{show.expandLabel}</button>
+      </>}
       title={d?.title ?? (d ? 'Work title unknown' : 'Reading the record…')}
       closeLabel="Close card inspector"
       onClose={onClose}
-      sheet={sheet}
-      returnFocus={returnFocus}
+      sheet={show.sheet}
+      returnFocus={returnFocus ?? opener}
       showing={expectation}
     >
       {displayOrigin && (
@@ -198,6 +283,18 @@ export default function Inspector({ expectation, origin, viewer, onClose, sheet,
       </>}
     </DrawerShell>
   )
+}
+
+/** Where the shown Ops surface is scrolled, right now: every strip and column
+ *  inside it that has somewhere to scroll. Read from the DOM rather than
+ *  from board state, because that state is the board's and this must not
+ *  reach into it — the position lives in the elements either way. */
+function scrollPlaces(): { el: Element; left: number; top: number }[] {
+  const body = document.querySelector('.ops-host-body:not([hidden])')
+  if (!body) return []
+  return [body, ...body.querySelectorAll('*')]
+    .filter((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+    .map((el) => ({ el, left: el.scrollLeft, top: el.scrollTop }))
 }
 
 function time(iso: string) {

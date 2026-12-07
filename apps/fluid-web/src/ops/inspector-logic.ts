@@ -75,6 +75,44 @@ export function openDecisions(decisions: Decision[]): Decision[] {
   return decisions.filter((d) => !d.answered)
 }
 
+/* ---------------------------- how it is shown ---------------------------- *
+ * The prototype opens a card into a SLIDE-OVER beside the board, not over it
+ * (preserved behaviour: "Cards open a slide-over inspector with status,
+ * timing, execution and decision evidence", app.js:2822 — ent-1c3f27a7f887).
+ * The owner's correction says the same in their own words: a full-screen
+ * inspector "must not be the default desktop behaviour", and is for "a narrow
+ * mobile display or when explicitly requested" (ent-93530d9fbc43 §2).
+ *
+ * So one rule, here, pure and tested: the desktop default is bounded; the
+ * reader's own Expand control is the only thing that asks for full screen;
+ * and the narrow-display case is NOT decided here — `DrawerShell`'s existing
+ * `(max-width: 600px)` rule already makes every drawer in the app a sheet
+ * there, and this must not second-guess it.
+ * ------------------------------------------------------------------------ */
+export interface Presentation {
+  /** What `DrawerShell` is asked for: true is the modal full-screen sheet,
+   *  false the bounded slide-over (which it still makes a sheet below 600px). */
+  sheet: boolean
+  /** True while the board must give up exactly the strip the slide-over lies
+   *  over, so no column is hidden behind it and the surrounding cards stay
+   *  in sight. False when nothing is open, and false for the sheet, which
+   *  covers the board anyway. */
+  insetBoard: boolean
+  /** The control's words and what it says it is now. */
+  expandLabel: string
+  expandPressed: boolean
+}
+
+export function presentationOf(showing: boolean, expanded: boolean): Presentation {
+  const sheet = showing && expanded
+  return {
+    sheet,
+    insetBoard: showing && !expanded,
+    expandLabel: expanded ? 'Narrow' : 'Expand',
+    expandPressed: expanded,
+  }
+}
+
 export interface LineageNote { id: string; kind: string | null; at: string | null }
 
 /** Later records that regard this work (`later_findings`) — read-only

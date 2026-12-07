@@ -2,6 +2,54 @@
  * work-drawer/work-kv/work-muted classes (work.css, loaded transitively via
  * DrawerShell/WorkflowSection) so it matches the Work drawer elsewhere. */
 
+/* ------------------------- beside, not over it ------------------------- *
+ * The bounded slide-over (owner ent-93530d9fbc43 §2). `.work-drawer` is
+ * already the right panel at `--work-drawer-width` — nothing is restyled
+ * here. What is added is the other half of "preserve the surrounding board":
+ * while the inspector is open and bounded, the Ops surface gives up exactly
+ * the strip the panel lies over, so the rightmost column is not hidden
+ * behind it and the board's own horizontal scroll still reaches every
+ * column. Inspector.tsx puts `ops-insp-beside` on <html> only while that is
+ * true, and takes it off on close, so the board returns to the width — and
+ * the position — it had.
+ *
+ * The same variable the drawer sizes itself from, so the two can never drift.
+ * ---------------------------------------------------------------------- */
+html.ops-insp-beside .ops-host-body:not([hidden]) {
+  padding-right: var(--work-drawer-width, 440px);
+}
+
+/* Narrow displays: every drawer in the app is already a full-screen sheet
+   there (work.css's 600px rule), so there is no strip to give up. */
+@media (max-width: 600px) {
+  html.ops-insp-beside .ops-host-body:not([hidden]) { padding-right: 0; }
+}
+
+/* The reader's own "explicitly requested" full screen, beside the close
+   button in the drawer's kicker row. */
+.ops-insp-expand {
+  font: var(--type-meta, inherit);
+  /* the kicker row is tracked-out small caps; the control is not */
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill, 999px);
+  padding: 1px 9px;
+  margin-left: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.ops-insp-expand:hover { color: var(--text); background: var(--wash); }
+
+.ops-insp-expand[aria-pressed='true'] {
+  color: var(--accent-ink, var(--text));
+  background: var(--accent-wash, var(--wash-strong));
+  border-color: var(--line-strong);
+}
+
 .ops-insp-meta {
   font-size: 0.85em;
   opacity: 0.8;
