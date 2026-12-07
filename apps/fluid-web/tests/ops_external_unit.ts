@@ -20,6 +20,7 @@ const html = render(fixture)
 for (const text of ['Outside Mentis Work', 'External Coordinator', 'Coordinator &amp; Development Lanes', 'Node Job Logs &amp; Scripts', 'External CLI Sessions &amp; Releases', 'Builds &amp; Releases', '1 lanes received', 'Oldest receipt: 0s old', 'Commit time', 'Reflog event not collected', 'detached', 'aaaaaaaaaa', '2023-11-14 22:13:20 UTC', 'Dirty tracked files', 'Untracked files', '5 passed · 0 failed · 1 skipped · 0 errors', '0 ms', 'Producer reported', 'Process identity unavailable', 'Reported status', 'Process observation', 'Access denied', 'Installed', 'Manifest present', 'does not establish serving', 'link generation 3', 'informational']) check(html.includes(text), `port / evidence: ${text}`)
 check(!html.includes('Inspect Work') && !html.includes('href='), 'external records have no synthetic Work or filesystem destinations')
 check((html.match(/1 received/g) ?? []).length === 2 && html.includes('1 received sessions'), 'original job and session count indicators count received metadata')
+check((html.match(/<table/g) ?? []).length === 2 && html.includes('q-ext-session') && html.includes('q-chip mono'), 'original lane/job tables, session rows and release chips preserved')
 check((html.match(/<details/g) ?? []).length === 4, 'all four record types provide metadata drilldown')
 check(!html.includes('<details open'), 'drilldowns start folded')
 for (const text of ['Recede ⇥', 'aria-label="Close pane"']) check(html.includes(text), `multipane control ${text}`)
@@ -40,7 +41,7 @@ check(render({ format: 1, state: 'ready', sources: [source('git_v1')] }).include
 for (const state of ['denied', 'disabled', 'unsupported', 'malformed', 'timeout', 'unavailable'] as const) {
   const s = structuredClone(git); s.report.state = state
   const h = render({ format: 1, state: 'ready', sources: [s] })
-  check(h.includes('Records unavailable; see source status.') && !h.includes('lane-fixture') && !h.includes('1 lanes'), `${state} sources suppress any retained records`)
+  check(h.includes('Records unavailable; see source status.') && h.includes('Lanes unavailable') && !h.includes('lane-fixture') && !h.includes('1 lanes'), `${state} sources suppress any retained records and do not imply an observed zero`)
 }
 const stale = render(fixture, 300)
 check(stale.includes('Stale · held observation') && stale.includes('5m old') && stale.includes('partial or held'), 'paused/held data ages without another observation')
