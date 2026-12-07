@@ -542,3 +542,43 @@ def test_a_marked_permanent_checkout_is_never_expired_or_reclaimed(world):
     assert rc.cmd_reclaim(c, [str(p)], True, log, out) == 2
     assert p.exists() and "fixture-py-old" in git(repo, "worktree", "list")
     assert json.loads(log.read_text().splitlines()[-1])["result"] == "refused"
+
+
+def test_a_branch_is_not_deleted_when_the_worktree_list_cannot_be_read(world, monkeypatch):
+    """Review A1: `update-ref -d` does not refuse a checked-out branch, so unknown means no."""
+    repo, wt, add, ctx, log = world
+    git(repo, "branch", "unlisted", "origin/main")
+    c = ctx()
+    b = [x for x in rc.classify_branches(c, c.repos[0]) if x["facts"]["branch"] == "unlisted"][0]
+    real = rc.git
+    monkeypatch.setattr(rc, "git", lambda cwd, *a, **kw: (124, "", "timed out")
+                        if a[:2] == ("worktree", "list") else real(cwd, *a, **kw))
+    ok, said = rc.remove_item(c, b, log)
+    assert not ok and "worktree list" in said and git(repo, "branch", "--list", "unlisted")
+
+
+def test_a_sharing_violation_is_skipped_in_use_not_needing_elevation(world, monkeypatch):
+    """Review D4: winerror 32 is a file another process holds open."""
+    repo, wt, add, ctx, log = world
+    monkeypatch.setattr(rc.pg, "SWITCH_LOCKS", ())
+    husk = wt / "held-open"
+    (husk / ".pytest_tmp").mkdir(parents=True)
+
+    def held(top):
+        e = PermissionError(13, "The process cannot access the file", str(top))
+        e.winerror = 32
+        raise e
+    monkeypatch.setattr(rc, "rm_tree", held)
+    got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
+    assert str(husk) in got["skipped_in_use"] and str(husk) not in got["needs_elevation"]
+
+
+def test_only_future_timestamps_count_as_recent(world):
+    repo, wt, add, ctx, log = world
+    husk = wt / "all-future"
+    (husk / ".pytest_tmp").mkdir(parents=True)
+    future, old = time.time() + 400 * 86400, time.time() - 30 * 86400
+    os.utime(husk / ".pytest_tmp", (future, future))
+    os.utime(husk, (old, old))
+    c = rc.Context([repo], [wt], grace_days=2, procs=[])
+    assert one(c, husk)["class"] == "keep"

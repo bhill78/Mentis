@@ -19,12 +19,16 @@ evidence survives. A unit left with nothing but empty folders is removed.
 
 BUILD OUTPUT IN AN ACTIVE UNIT (2026-12-07: agent runs wrote 31 GB of `target` in 5 hours, while a
 73 GB `Mentis-workspace\\test\\node-jobs-fl2\\target` idle since 12-05 was kept because another
-checkout in the same unit was busy). A Rust `target` (a `target` holding `CACHEDIR.TAG`,
-`.rustc_info.json`, `debug` or `release`) or a pytest temp tree, up to 4 levels inside a unit, is
-pruned once ITS OWN newest entry is older than `--build-idle-hours` (24), however active the rest
-of the unit is -- unless a running process names the unit or works in it, an open run works in it,
-it is permanent or depended on. Brain copies, `node_modules` and venvs keep the unit rule. Under a
-`--build-root` (source trees: `/home/dev/src`) ONLY this rule applies: no unit is ever removed whole.
+checkout in the same unit was busy). A Rust `target` (a `target` holding `CACHEDIR.TAG` or
+`.rustc_info.json`, which Cargo writes there; a folder merely called `target` with `debug` or
+`release` in it may be evidence -- review D1) or a pytest temp tree, up to 4 levels inside a unit,
+is pruned once ITS OWN newest entry is older than `--build-idle-hours` (24), however active the
+rest of the unit is -- unless a running process names the unit or works in it, an open run works
+in it, it is permanent or depended on, or its path has an `evidence` segment (a retained failing
+run's `basetemp` is evidence). Just before each deletion the process table and the tree's top
+entries are read again; if the unit is named now or the tree was written since, it is skipped.
+Brain copies, `node_modules` and venvs keep the unit rule. Under a `--build-root` (source trees:
+`/home/dev/src`) ONLY this rule applies: no unit is ever removed whole.
 
 TEMP ROOTS (2026-12-07: ~10,000 leaked test temp folders in R11's %TEMP%). In a `--temp-root` only
 a folder whose name starts with `mentis-`, `magnet-route-` or `pytest-of-` (`--temp-prefix`
@@ -47,7 +51,8 @@ executable and working folder).
 Deletion clears read-only attributes and logs every removal (with its bytes) to
 C:\\Work\\Mentis-env\\reclaim-log.jsonl (elsewhere ~/.local/state/mentis/reclaim-log.jsonl;
 `--log`). What the system refuses (another account's ACL, a Codex sandbox's folders) is reported
-as needing elevated rights and left alone.
+as needing elevated rights and left alone; a file another process holds open (Windows sharing
+violation, winerror 32/33) is reported as in use, to retry later -- never as needing elevation.
 """
 
 from __future__ import annotations
@@ -361,7 +366,7 @@ def norm_cmd(s: str) -> str:
 def newest_mtime(top: pathlib.Path, limit=400000) -> float:
     """The newest file's mtime; a time more than FUTURE_SLACK_S ahead is ignored (2026-12-07)."""
     cap = time.time() + FUTURE_SLACK_S
-    newest, seen = 0.0, 0
+    newest, seen, future = 0.0, 0, False
     for dirpath, dirnames, filenames in os.walk(top):
         dirnames[:] = [d for d in dirnames if not is_link(pathlib.Path(dirpath, d))]
         for name in filenames:
@@ -370,12 +375,16 @@ def newest_mtime(top: pathlib.Path, limit=400000) -> float:
                 m = os.lstat(os.path.join(dirpath, name)).st_mtime
                 if m <= cap:
                     newest = max(newest, m)
+                else:
+                    future = True
             except OSError:
                 pass
             if seen >= limit:
                 return newest or time.time()
     if newest:
         return newest
+    if future:
+        return time.time()          # only future times: unknown, so recent (as before)
     try:
         m = os.lstat(top).st_mtime
     except OSError:
@@ -429,9 +438,13 @@ def is_build_output(p: pathlib.Path) -> bool:
     if low in PYTEST_TEMP or low.startswith("pytest-of-"):
         return True
     if low == "target":
-        return (any(os.path.lexists(p / m) for m in ("CACHEDIR.TAG", ".rustc_info.json"))
-                or any(os.path.isdir(p / s) for s in ("debug", "release")))
+        return any(os.path.lexists(p / m) for m in ("CACHEDIR.TAG", ".rustc_info.json"))
     return False
+
+
+def in_evidence(path) -> bool:
+    """A path with an `evidence` segment (C:\\Work\\evidence, Mentis-env\\evidence, ...)."""
+    return any(part.lower() == "evidence" for part in pathlib.Path(os.path.abspath(str(path))).parts)
 
 
 def build_dirs(unit: pathlib.Path, depth=BUILD_DEPTH) -> list[pathlib.Path]:
@@ -499,7 +512,7 @@ def rm_tree(top: pathlib.Path) -> list[str]:
             os.chmod(path, stat.S_IWRITE)
             func(path)
         except OSError as e:
-            refused.append(f"{path}: {e.__class__.__name__}")
+            refused.append(f"{path}: {refusal(e)}")
 
     for dirpath, dirnames, _ in os.walk(top):
         for d in list(dirnames):
@@ -511,11 +524,40 @@ def rm_tree(top: pathlib.Path) -> list[str]:
                     else:
                         os.rmdir(p)      # removes the junction itself, never its target
                 except OSError as e:
-                    refused.append(f"{p}: {e.__class__.__name__}")
+                    refused.append(f"{p}: {refusal(e)}")
                 dirnames.remove(d)
     shutil.rmtree(top, onexc=lambda f, p, e: onerror(f, p, e)) if sys.version_info >= (3, 12) \
         else shutil.rmtree(top, onerror=lambda f, p, e: onerror(f, p, e))
     return refused
+
+
+#: Windows ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another process has it open.
+IN_USE_WINERRORS = (32, 33)
+IN_USE = "in use"
+
+
+def refusal(e: OSError) -> str:
+    """'in use' for a file another process holds open, else the exception's class name."""
+    return IN_USE if getattr(e, "winerror", None) in IN_USE_WINERRORS else e.__class__.__name__
+
+
+def still_idle(d: pathlib.Path, hours, now=None) -> bool:
+    """Re-read just before deleting (review D3): the tree and its top entries (and those of
+    `debug`/`release`, where a build writes first) are all older than `hours`."""
+    cut = (now or time.time()) - hours * 3600
+    try:
+        for top in (d, d / "debug", d / "release"):
+            if not top.is_dir():
+                continue
+            if os.lstat(top).st_mtime > cut:
+                return False
+            with os.scandir(top) as it:
+                for e in it:
+                    if e.stat(follow_symlinks=False).st_mtime > cut:
+                        return False
+    except OSError:
+        return False
+    return True
 
 
 def _protected_never(path) -> bool:
@@ -527,14 +569,14 @@ def idle_build(row, unit, now, hours, refs) -> None:
     """Turn `row` (a unit kept as active) into a prune of its build output idle over `hours`."""
     dirs = []
     for d in build_dirs(unit):
-        if (_protected_never(d) or permanent_mark(d)
+        if (_protected_never(d) or permanent_mark(d) or in_evidence(d)
                 or any(inside(p, unit) and inside(d, p) for p in PERMANENT)
                 or (refs is not None and depended_on(d, refs))):
             continue
         if (now - newest_entry(d)) / 3600 > hours:
             dirs.append(d)
     if dirs:
-        row.update(action="prune", build=True, dirs=[str(d) for d in dirs],
+        row.update(action="prune", build=True, idle_hours=hours, dirs=[str(d) for d in dirs],
                    bytes=sum(tree_bytes(d) for d in dirs),
                    why=f"build output idle over {hours:g} h (the unit is kept: {row['why']})")
 
@@ -663,9 +705,11 @@ def log(path, rec) -> None:
         pass
 
 
-def prune(rows, yes, logpath, out=sys.stdout) -> dict:
+def prune(rows, yes, logpath, out=sys.stdout, procs=None) -> dict:
+    """`procs`: how to read the process table again before each build deletion (a test seam)."""
+    procs = procs or processes
     freed = refused_total = 0
-    elevated = []
+    elevated, in_use = [], []
     for r in rows:
         if r["action"] != "prune":
             continue
@@ -677,7 +721,7 @@ def prune(rows, yes, logpath, out=sys.stdout) -> dict:
                     freed += r["bytes"]
                     log(logpath, {"unit": r["unit"], "freed": r["bytes"]})
                 except OSError as e:
-                    elevated.append(r["unit"])
+                    (in_use if refusal(e) == IN_USE else elevated).append(r["unit"])
             else:
                 out.write(f"would delete {r['bytes'] / 1e9:6.2f} GB  {r['unit']}\n")
             continue
@@ -685,6 +729,23 @@ def prune(rows, yes, logpath, out=sys.stdout) -> dict:
             out.write(f"would prune {r['bytes'] / 1e9:6.2f} GB  {r['unit']}  ({len(r['dirs'])} dir(s))\n")
             continue
         refused = []
+        if r.get("build"):
+            now_procs = procs()
+            if now_procs is None or named_by_process(r["unit"], now_procs):
+                in_use.append(r["unit"])
+                log(logpath, {"unit": r["unit"], "rule": "build", "freed": 0,
+                              "skipped": "a running process names the unit now"})
+                out.write(f"skipped (in use now)  {r['unit']}\n")
+                continue
+            busy = [d for d in r["dirs"] if not still_idle(pathlib.Path(d), r.get("idle_hours", BUILD_IDLE_HOURS))]
+            if busy:
+                in_use.extend(busy)
+                log(logpath, {"unit": r["unit"], "rule": "build", "skipped": busy[:20],
+                              "why": "written since it was planned"})
+                r = {**r, "dirs": [d for d in r["dirs"] if d not in busy]}
+                r["bytes"] = sum(tree_bytes(pathlib.Path(d)) for d in r["dirs"])
+                if not r["dirs"]:
+                    continue
         for d in r["dirs"]:
             refused += rm_tree(pathlib.Path(d))
         unit = pathlib.Path(r["unit"])
@@ -695,13 +756,16 @@ def prune(rows, yes, logpath, out=sys.stdout) -> dict:
         gone = r["bytes"] - sum(tree_bytes(pathlib.Path(d)) for d in r["dirs"] if pathlib.Path(d).exists())
         freed += max(0, gone)
         if refused:
-            elevated.append(r["unit"])
+            if all(x.endswith(": " + IN_USE) for x in refused):
+                in_use.append(r["unit"])
+            else:
+                elevated.append(r["unit"])
             refused_total += len(refused)
         rule = "temp" if r.get("temp") else "build" if r.get("build") else "unit"
         log(logpath, {"unit": r["unit"], "rule": rule, "dirs": r["dirs"][:20], "freed": gone,
                       "refused": refused[:20]})
         out.write(f"pruned {gone / 1e9:6.2f} GB  {r['unit']}" + (f"  ({len(refused)} refused)" if refused else "") + "\n")
-    return {"freed": freed, "elevated": elevated, "refused": refused_total}
+    return {"freed": freed, "elevated": elevated, "in_use": in_use, "refused": refused_total}
 
 
 def main(argv=None) -> int:
@@ -751,6 +815,8 @@ def main(argv=None) -> int:
           + (f"; {len(got['elevated'])} unit(s) need elevated rights for some files" if got["elevated"] else ""))
     for u in got["elevated"]:
         print(f"  needs elevation: {u}")
+    for u in got["in_use"]:
+        print(f"  in use, retry later: {u}")
     return 0
 
 

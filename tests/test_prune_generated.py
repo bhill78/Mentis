@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import pathlib
 import sys
@@ -291,3 +292,75 @@ def test_paths_compare_by_this_platforms_separator(tmp_path):
     assert pg.depended_on(unit, {pg.norm(unit / "a" / "b")})
     assert not pg.depended_on(unit, {pg.norm(tmp_path / "u2" / "a")})
     assert pg.live_inside(unit, [str(unit / "x")]) and not pg.live_inside(unit, [str(tmp_path / "u2")])
+
+
+def test_a_folder_merely_called_target_is_not_build_output(tmp_path):
+    """Review D1: `target/release/REVIEW.md` is evidence, not Cargo output."""
+    root = tmp_path / "ws"
+    notes = root / "unit" / "lane-a" / "target" / "release"
+    notes.mkdir(parents=True)
+    (notes / "REVIEW.md").write_text("notes about a release target")
+    _age(root / "unit" / "lane-a", 30)
+    (root / "unit" / "now.txt").write_text("the unit is active")
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "keep" and (notes / "REVIEW.md").exists()
+
+
+def test_build_output_under_an_evidence_path_keeps_the_unit_rule(tmp_path):
+    """Review D1/D2: a retained failing run's basetemp in an evidence unit is evidence."""
+    root = tmp_path / "evidence"
+    t = _cargo_target(root / "programme" / "lane")
+    tmp = root / "programme" / "lane" / "basetemp"
+    (tmp / "shot").mkdir(parents=True)
+    _age(root / "programme" / "lane", 30)
+    (root / "programme" / "now.txt").write_text("active")
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "keep" and t.exists() and tmp.exists()
+
+
+def test_a_build_tree_is_checked_again_just_before_deletion(tmp_path):
+    """Review D3: written since it was planned, or the unit named by a process now: skipped."""
+    root = tmp_path / "ws"
+    t = _cargo_target(root / "test" / "co")
+    (root / "test" / "co" / "src.rs").write_text("x")
+    _age(t, 30)
+    rows = pg.plan([root], 3.0, [])
+    assert rows[0]["action"] == "prune"
+    named = lambda: [pg.norm_cmd(f"cargo build --manifest-path {root / 'test' / 'co'}/Cargo.toml")]
+    got = pg.prune(rows, True, str(tmp_path / "log.jsonl"), io.StringIO(), procs=named)
+    assert t.exists() and got["in_use"] == [str(root / "test")]
+    (t / "debug" / "new.rlib").write_text("a build started")        # debug's mtime is now
+    got = pg.prune(rows, True, str(tmp_path / "log.jsonl"), io.StringIO(), procs=lambda: [])
+    assert t.exists() and str(t) in got["in_use"] and got["freed"] == 0
+    _age(t, 30)
+    got = pg.prune(rows, True, str(tmp_path / "log.jsonl"), io.StringIO(), procs=lambda: [])
+    assert not t.exists() and got["freed"] > 0
+
+
+def test_a_sharing_violation_is_in_use_not_needing_elevation(tmp_path, monkeypatch):
+    """Review D4: Windows winerror 32 means another process holds the file open."""
+    e = PermissionError(13, "The process cannot access the file")
+    e.winerror = 32
+    assert pg.refusal(e) == pg.IN_USE
+    root = tmp_path / "ws"
+    u = _unit(root, "old", {"f.txt": "x"})
+    _old(u, days=20)
+    rows = pg.plan([root], 3.0, [])
+    monkeypatch.setattr(pg, "rm_tree", lambda top: [f"{top}/f.txt: {pg.IN_USE}"])
+    got = pg.prune(rows, True, str(tmp_path / "log.jsonl"), io.StringIO())
+    assert got["in_use"] == [str(u)] and got["elevated"] == []
+    monkeypatch.setattr(pg, "rm_tree", lambda top: [f"{top}/f.txt: PermissionError"])
+    got = pg.prune(rows, True, str(tmp_path / "log.jsonl"), io.StringIO())
+    assert got["elevated"] == [str(u)] and got["in_use"] == []
+
+
+def test_a_unit_with_only_future_timestamps_counts_as_recent(tmp_path):
+    root = tmp_path / "tmp"
+    u = _unit(root, "skewed", {"a.txt": "x", "b.txt": "y"})
+    future = time.time() + 400 * 86400
+    for f in ("a.txt", "b.txt"):
+        os.utime(u / f, (future, future))
+    old = time.time() - 30 * 86400
+    os.utime(u, (old, old))
+    (row,) = pg.plan([root], 3.0, [])
+    assert row["action"] == "keep" and "changed" in row["why"]

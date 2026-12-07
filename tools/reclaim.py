@@ -196,6 +196,7 @@ def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT, denied=None):
     except OSError:
         return None, False
     newest = newest if newest <= cap else 0.0
+    real = future = False
     while stack:
         d = stack.pop()
         try:
@@ -210,6 +211,9 @@ def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT, denied=None):
                         continue
                     if st.st_mtime <= cap:
                         newest = max(newest, st.st_mtime)
+                        real = True
+                    else:
+                        future = True
                     if e.is_dir(follow_symlinks=False) and not is_link(e.path) and e.name not in NO_WALK:
                         stack.append(e.path)
         except PermissionError:
@@ -217,6 +221,8 @@ def newest_mtime(top: pathlib.Path, limit=WALK_LIMIT, denied=None):
                 denied.append(d)
         except OSError:
             continue
+    if future and not real:
+        return time.time(), True              # only future times: unknown, so recent (as before)
     return newest or None, True
 
 
@@ -357,9 +363,13 @@ class Repo:
         self.stashes = stashes(self.path)
         self.owners = read_owners(self.common)
 
-    def _worktrees(self) -> list[dict]:
+    def _worktrees(self, strict=False) -> list[dict] | None:
+        """`strict`: None when git cannot list them (callers that delete then refuse)."""
         out, cur = [], None
-        for line in git(self.path, "worktree", "list", "--porcelain")[1].splitlines():
+        rc, listing, _ = git(self.path, "worktree", "list", "--porcelain")
+        if rc and strict:
+            return None
+        for line in listing.splitlines():
             if line.startswith("worktree "):
                 cur = {"path": line[9:], "branch": None, "head": None, "locked": None,
                        "prunable": None}
@@ -1056,17 +1066,27 @@ def remove_item(ctx: Context, it: dict, log) -> tuple[bool, str]:
                         msg += f"; branch {branch} kept ({b[0]['class']}: {'; '.join(b[0]['reasons'])})"
         return True, msg
     except OSError as exc:
+        # A SHARING VIOLATION IS "IN USE", not a rights problem (review D4): an owner told
+        # "needs elevated rights" might force-delete what a running process holds open.
+        if getattr(exc, "winerror", None) in pg.IN_USE_WINERRORS:
+            _note(ctx, "skipped_in_use", ident)
+            return False, f"in use, retry later: {exc}"
         if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5:
             _needs_elevation(ctx, ident)
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def _needs_elevation(ctx, ident) -> None:
-    lst = getattr(ctx, "needs_elevation", None)
+def _note(ctx, attr, ident) -> None:
+    lst = getattr(ctx, attr, None)
     if lst is None:
-        lst = ctx.needs_elevation = []
+        lst = []
+        setattr(ctx, attr, lst)
     if ident not in lst:
         lst.append(ident)
+
+
+def _needs_elevation(ctx, ident) -> None:
+    _note(ctx, "needs_elevation", ident)
 
 
 def remove_branch(ctx: Context, it: dict) -> tuple[bool, str]:
@@ -1076,7 +1096,11 @@ def remove_branch(ctx: Context, it: dict) -> tuple[bool, str]:
     name, tip = it["facts"]["branch"], it["facts"].get("tip")
     if not tip or not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", tip):
         return False, "no verified tip to delete at"
-    repo.worktrees = repo._worktrees()
+    listed = repo._worktrees(strict=True)
+    if listed is None:
+        # `update-ref -d` would not refuse a checked-out branch (review A1): unknown means no
+        return False, "the worktree list could not be read; not deleted"
+    repo.worktrees = listed
     held = [w["path"] for w in repo.worktrees if w.get("branch") == name]
     if held:
         return False, f"checked out at {held[0]}; not deleted"
@@ -1230,6 +1254,8 @@ def _sweep(ctx, yes, log, out, _pg) -> dict:
                   and x["id"] not in elevation]
     summary = {"candidates": len(picked), "done": done if yes else 0, "not_done": failed,
                "pruned_bytes": pruned.get("freed", 0), "needs_elevation": elevation,
+               "skipped_in_use": [*(getattr(ctx, "skipped_in_use", None) or []),
+                                  *pruned.get("in_use", [])],
                "free_before": before, "free_after": after,
                "recovered": (after - before) if yes else 0}
     out.write(f"sweep: {len(picked)} reclaimable; {summary['done']} removed, {failed} not; "
