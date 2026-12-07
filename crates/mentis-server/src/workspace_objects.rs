@@ -34,10 +34,10 @@ const REQUEST_ROUTED: &str = "agent-request-routed";
 const REACH_CONVERSATION: &str = "conversation";
 
 const WITHHELD_REACH: &str = "outside this run's reach";
-/// `_DELETED_REFERENCE`: what a reference the Caretaker is told to a deleted post or Conversation
-/// says beside it.
+/// `_DELETED_REFERENCE`: what a reference to a deleted post or Conversation, or to material that
+/// came in on one, says beside it.
 const DELETED_REFERENCE: &str = "DELETED MATERIAL: this names a post or Conversation that has been \
-     deleted. Mark any passage that uses it as deleted material.";
+     deleted, or material that came in on one. Mark any passage that uses it as deleted material.";
 const WITHHELD_TEXT: &str =
     "free text, which may name anything and cannot be judged against this run's reach";
 const UNREADABLE: &str = "the saved workspace cannot be read; it was left as it is";
@@ -792,7 +792,22 @@ impl<'g> Reach<'g> {
     /// Conversation it names now reads as deleted. Ordinary runs are not told deleted posts at all
     /// (`post`); the Caretaker is, and THE REFERENCE THEN SAYS SO (owner ruling opr-b234b23b6ba5:
     /// deleted material is always clearly marked; review N4).
+    ///
+    /// An ARTIFACT reference (`adm-`, or a citation of one) is marked for every reader told it
+    /// whose material came in on a deleted Turn or Conversation (`deleted_marking`, as
+    /// `read_artifact` marks its bytes; review N2 of C2).
     fn deleted_ref(&mut self, rec: &mut Rec<'_, '_>, kind: &str, r: &str) -> R<bool> {
+        if !matches!(kind, "conversation" | "chat" | "magnet" | "other" | "participant")
+            && !r.starts_with("live:")
+            && !r.starts_with("brain:")
+            && !r.starts_with("ent-")
+        {
+            let admission = if r.contains('@') { cited(r) } else { Some(r) };
+            return Ok(match admission.filter(|a| a.starts_with("adm-")) {
+                Some(admission) => artifacts::deleted_marking(rec, admission)?.is_some(),
+                None => false,
+            });
+        }
         if !self.caretaker {
             return Ok(false);
         }

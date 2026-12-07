@@ -1341,7 +1341,7 @@ fn delegated_on_its_turn(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     Ok(false)
 }
 
-fn pick_ups(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<Act>> {
+pub(crate) fn pick_ups(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<Act>> {
     let mut out = Vec::new();
     for a in rec.children(&exp.id)? {
         if a.is("expectation-assigned") && a.detail_get("picked_up_under")?.is_some_and(Py::truthy)
@@ -3089,6 +3089,12 @@ fn read_artifact(
         let existing = answer.get("note").and_then(Py::as_str).unwrap_or(NAME_NOTE);
         answer.set("note", Py::str(format!("{existing} {note}")));
     }
+    // A CARETAKER RETURN SAYS WHERE IT CAME FROM, to whoever reads it.
+    if let Some((drawn, note)) = drawn_marking(rec, &r)? {
+        answer.set("drawn_from", drawn);
+        let existing = answer.get("note").and_then(Py::as_str).unwrap_or(NAME_NOTE);
+        answer.set("note", Py::str(format!("{existing} {note}")));
+    }
     let id = (world.new_id)("opr");
     rec.tx.append_act(&ActRecord {
         id,
@@ -3534,6 +3540,12 @@ fn return_artifact(
         link_relation: None,
         link_relation_version: None,
     })?;
+    let drawn = caretaker_drawn(
+        rec,
+        grant.execution.as_deref(),
+        Some(parent.as_str()),
+        grant.conversation.as_deref(),
+    )?;
     let act = (world.new_id)("opr");
     rec.tx.append_act(&ActRecord {
         id: act.clone(),
@@ -3547,12 +3559,20 @@ fn return_artifact(
         because: Some(because),
         caused_by: Some(parent),
         about: Some(Py::List(vec![Py::str(&adm)])),
-        detail: Some(pyjson::dict([
-            ("digest", Py::str(&digest)),
-            ("size", size.clone()),
-            ("claimed_name", name),
-            ("new_blob", Py::Bool(fresh)),
-        ])),
+        detail: Some({
+            let mut detail = pyjson::dict([
+                ("digest", Py::str(&digest)),
+                ("size", size.clone()),
+                ("claimed_name", name),
+                ("new_blob", Py::Bool(fresh)),
+            ]);
+            // WHERE A CARETAKER RETURN CAME FROM (C2 review): what this run read as held
+            // evidence from outside this Conversation or from restricted work.
+            if !drawn.is_empty() {
+                detail.set("drawn_from", Py::List(drawn));
+            }
+            detail
+        }),
     })?;
     let link = (world.new_id)("ent");
     rec.tx.append_entry(&EntryRecord {
@@ -3804,4 +3824,92 @@ pub fn answer_with_objects(
     objects: Option<&crate::objectref::Readings>,
 ) -> Result<Answer, WriteError> {
     crate::leases::rolled_back(decide(tx, op, grant, args, world, objects))
+}
+
+/// How many sources a return's Caretaker provenance names (`DRAWN_MOST`).
+const DRAWN_MOST: usize = 20;
+
+/// `artifacts.caretaker_drawn`: what this run read as the Caretaker's held evidence from outside
+/// its own Conversation or from restricted work, in the order it read them -- the provenance a
+/// return it makes carries (`drawn_from`), so a reader of that return in a shared Conversation can
+/// see where it came from. Empty for every other run.
+pub(crate) fn caretaker_drawn(
+    rec: &mut Rec<'_, '_>,
+    execution: Option<&str>,
+    request: Option<&str>,
+    here: Option<&str>,
+) -> R<Vec<Py>> {
+    let (Some(execution), Some(request)) = (
+        execution.filter(|e| !e.is_empty()),
+        request.filter(|r| !r.is_empty()),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<Py> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for a in rec.of_execution(execution)? {
+        if !a.is(SUPPLIED) || a.caused_by.as_deref() != Some(request) {
+            continue;
+        }
+        let Some(why) = a.detail_get("reachable")?.cloned() else {
+            continue;
+        };
+        if why.get("because").and_then(Py::as_str) != Some("caretaker-held-evidence") {
+            continue;
+        }
+        let conversation = why.get("conversation").cloned().unwrap_or(Py::None);
+        let restriction = why.get("restriction").cloned().unwrap_or(Py::None);
+        if conversation.as_str() == here && !restriction.truthy() {
+            continue;
+        }
+        let r = why.get("ref").and_then(Py::as_str).unwrap_or("").to_owned();
+        if seen.contains(&r) || out.len() >= DRAWN_MOST {
+            continue;
+        }
+        seen.push(r.clone());
+        out.push(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("conversation", conversation),
+            ("restriction", restriction),
+        ]));
+    }
+    Ok(out)
+}
+
+/// `artifacts.drawn_marking`: the `drawn_from` a Caretaker return carries and the note a read of
+/// it says, or `None`.
+pub(crate) fn drawn_marking(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<(Py, String)>> {
+    let Some(made) = producing_act(rec, r)? else {
+        return Ok(None);
+    };
+    let Some(Py::List(drawn)) = made.detail_get("drawn_from")?.cloned() else {
+        return Ok(None);
+    };
+    if drawn.is_empty() {
+        return Ok(None);
+    }
+    let shown = |v: Option<&Py>| match v {
+        Some(Py::Str(s)) => s.clone(),
+        _ => "None".to_owned(),
+    };
+    let named: Vec<String> = drawn
+        .iter()
+        .map(|d| {
+            let mut said = format!(
+                "{} from {}",
+                shown(d.get("ref")),
+                shown(d.get("conversation"))
+            );
+            if let Some(Py::Str(restricted)) = d.get("restriction") {
+                said += &format!(" (restricted work {restricted})");
+            }
+            said
+        })
+        .collect();
+    let note = format!(
+        "PROVENANCE: the Caretaker returned this after reading material from outside this \
+         Conversation or from restricted work: {}. Say where it came from when you use it.",
+        named.join("; ")
+    );
+    Ok(Some((Py::List(drawn), note)))
 }

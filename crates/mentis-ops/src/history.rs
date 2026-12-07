@@ -12,7 +12,8 @@
 //! WORK AND EXECUTION (C2): `work` names an act -- normally a request -- and reads it and every
 //! act caused by it, transitively (its delegations and their runs, results, returns, deliveries,
 //! claims and permissions), and every act of each run started in it; `execution` reads one run's
-//! acts. The other filters then narrow either.
+//! acts. The other filters then narrow either, and both together read that run's acts within the
+//! work.
 
 use std::collections::HashMap;
 
@@ -48,16 +49,23 @@ const IN_CONVERSATION_ON_TURN: &str = act_rows!("WHERE conversation = ?1 AND tur
 /// One run's acts, by `idx_operational_execution`.
 const OF_EXECUTION: &str = act_rows!("WHERE execution = ?1 ");
 /// A line of work: the act, everything caused by it transitively (`idx_operational_caused_by`
-/// per level), and every act of each run started in it (`idx_operational_execution`).
-const OF_WORK: &str = concat!(
+/// per level), and every act of each run started in it (`idx_operational_execution`). Every step
+/// is driven from the work itself (`CROSS JOIN` keeps the tree outermost), so its cost follows the
+/// size of the work, never the Brain's (`work_plan_is_scoped_by_the_work` checks the plan).
+pub const OF_WORK: &str = concat!(
     "WITH RECURSIVE tree(id) AS (SELECT id FROM operational WHERE id = ?1 ",
-    "UNION SELECT o.id FROM operational o JOIN tree t ON o.caused_by = t.id), ",
-    "runs(execution) AS (SELECT execution FROM operational WHERE id IN (SELECT id FROM tree) ",
-    "AND act = 'execution-started' AND execution IS NOT NULL AND execution != '') ",
+    "UNION SELECT o.id FROM tree t CROSS JOIN operational o ON o.caused_by = t.id), ",
+    "runs(execution) AS (SELECT DISTINCT o.execution FROM tree t CROSS JOIN operational o ",
+    "ON o.id = t.id WHERE o.act = 'execution-started' AND o.execution IS NOT NULL ",
+    "AND o.execution != '') ",
     "SELECT ",
     act_columns!(),
-    ", json_valid(about) AND json_valid(detail) FROM operational ",
-    "WHERE id IN (SELECT id FROM tree) OR execution IN (SELECT execution FROM runs) ",
+    ", json_valid(about) AND json_valid(detail), seq FROM operational ",
+    "WHERE id IN (SELECT id FROM tree) ",
+    "UNION SELECT ",
+    act_columns!(),
+    ", json_valid(about) AND json_valid(detail), seq FROM operational ",
+    "WHERE execution IN (SELECT execution FROM runs) ",
     "ORDER BY seq DESC"
 );
 
@@ -222,7 +230,11 @@ impl ReadOp for History {
             }
             if narrowed
                 && ((conversation.is_some() && text(row, 4)?.as_deref() != conversation)
-                    || (turn.is_some() && text(row, 5)?.as_deref() != turn))
+                    || (turn.is_some() && text(row, 5)?.as_deref() != turn)
+                    // `work` and `execution` together: that run's acts within the work.
+                    || (work.is_some()
+                        && execution.is_some()
+                        && text(row, 6)?.as_deref() != execution))
             {
                 return Ok(Flow::Continue);
             }

@@ -19,10 +19,16 @@ never handed to a child):
    asks for work chooses its Persona, so a Persona confers nothing.
 3. **Stewardship scope.** Walking the request lineage upward (`caused_by`), every request is the
    Caretaker's own until one the owner asked for:
+   - a request that was **picked up** (discovered work handed on by `delegate(expectation=...)`)
+     is judged FIRST by its latest pick-up, since the picker chooses the carrier and instructions
+     and receives the results: picked up by the owner, **in scope**; by the Caretaker from a run
+     of its own carrying the request it names, the walk continues to that request; by anybody
+     else, **out of scope** -- whatever the owner chose to pursue and whatever standing follow-up
+     permission allowed the pick-up;
    - a request the **owner** recorded (a post, a continuation, an intake request addressed to
      nobody) ends the walk **in scope**;
    - a **finding the owner explicitly chose to pursue** (`owner_selected`, the pursuit recorded by
-     the owner) ends the walk in scope;
+     the owner) that nobody picked up ends the walk in scope;
    - a request the **Caretaker** recorded continues the walk: to its `caused_by`, or, when it has
      none, to the request of the Caretaker run it was recorded in (its `execution`'s start). So
      work the Caretaker originates is in scope exactly when the run that originated it was;
@@ -62,10 +68,26 @@ less than an ordinary run in the same position.
 `read_artifact` marks material that came in on a deleted Turn or Conversation however it was
 reached: the Caretaker's held evidence, material the owner named in a request, material a run was
 asked with or handed, and material held in its Conversation. `workspace_objects` marks a
-reference the Caretaker is told to a deleted post or Conversation.
+reference the Caretaker is told to a deleted post or Conversation, and any artifact reference
+whose material came in on one.
+
+## Provenance of Caretaker returns
+
+A return the Caretaker makes (`return_artifact`) after reading held evidence from outside its own
+Conversation or from restricted work records `drawn_from` (each source's ref, Conversation and
+restriction) on its RETURNED act, and every `read_artifact` of that return shows `drawn_from` and a
+PROVENANCE note, so readers in a shared Conversation can see where it came from. Text the
+Caretaker writes in a reply Turn carries no such marking: a Turn has no per-source provenance
+field.
+
+Requests recorded by hand-started CLI sessions are never in the Caretaker's stewardship (a
+session's Participant is not the owner, and agents run sessions too).
 
 ## Retrieval (C2)
 
 `history` reads a whole line of work (`work`: the act, everything caused by it, and every act of
-the runs started in it) or one run (`execution`), and pages stably (`before=<next>`, by append
-order). `resolve` of a Turn of a line of work is answered natively (`work`, `in_reply_to`).
+the runs started in it; one statement driven from the work through the `caused_by`, id and
+execution indexes, never the Brain's run starts) or one run (`execution`; both together: that
+run's acts within the work), and pages stably (`before=<next>`, by append
+order). `resolve` of a Turn of a line of work is answered natively (`work`, `in_reply_to`), read in the
+same snapshot as the Turn.

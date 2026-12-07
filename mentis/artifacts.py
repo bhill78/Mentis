@@ -204,7 +204,8 @@ def pictured(d: dict) -> dict:
 def hold(corpus, cv, data: bytes, *, act: str, actor, source: str, door: str,
          claimed_name=None, claimed_media_type=None, claimed_path=None,
          claimed_digest=None, execution=None, runtime=None, conversation=None,
-         turn=None, caused_by=None, because=None, written_by=None) -> dict:
+         turn=None, caused_by=None, because=None, written_by=None,
+         more_detail=None) -> dict:
     """Bytes first, then the record: Admission, act and `produced`, together.
 
     The bytes are written before anything names them, so no Admission can ever
@@ -235,7 +236,7 @@ def hold(corpus, cv, data: bytes, *, act: str, actor, source: str, door: str,
                             caused_by=caused_by, about=[adm], because=because,
                             detail={"digest": digest, "size": len(data),
                                     "claimed_name": claimed_name,
-                                    "new_blob": fresh})
+                                    "new_blob": fresh, **(more_detail or {})})
         corpus.write(body={"reason": "bytes crossed into Mentis"},
                      attributed_to=actor, written_by=written_by,
                      link={"from": aid, "to": adm, "relation": PRODUCED})
@@ -1731,3 +1732,51 @@ def _main(argv) -> int:
 if __name__ == "__main__":
     import sys
     raise SystemExit(_main(sys.argv[1:]))
+
+
+#: How many sources a return's Caretaker provenance names.
+DRAWN_MOST = 20
+
+
+def caretaker_drawn(corpus, execution, request, here) -> list[dict]:
+    """What THIS run read as the Caretaker's held evidence from outside its own
+    Conversation or from restricted work, in the order it read them: the
+    provenance a return it makes carries (`drawn_from` on its RETURNED act), so
+    a reader of that return in a shared Conversation can see where it came from
+    (C2 review). Empty for every other run. Rust: `artifacts::caretaker_drawn`."""
+    if not execution or not request:
+        return []
+    out, seen = [], set()
+    for a in corpus.operational(execution=execution, act=SUPPLIED):
+        if a.get("caused_by") != request:
+            continue
+        why = ((a.get("detail") or {}).get("reachable") or {})
+        if why.get("because") != "caretaker-held-evidence":
+            continue
+        if why.get("conversation") == here and not why.get("restriction"):
+            continue
+        if why.get("ref") in seen or len(out) >= DRAWN_MOST:
+            continue
+        seen.add(why.get("ref"))
+        out.append({"ref": why.get("ref"), "conversation": why.get("conversation"),
+                    "restriction": why.get("restriction")})
+    return out
+
+
+def drawn_marking(corpus, cv, ref) -> dict | None:
+    """The provenance a return carries when the Caretaker made it from
+    material outside its Conversation or from restricted work, as a read
+    shows it: `{"drawn_from", "note"}`, or None."""
+    made = producing_act(corpus, cv, ref)
+    drawn = ((made or {}).get("detail") or {}).get("drawn_from") if made else None
+    if not drawn:
+        return None
+    named = "; ".join(
+        f"{d.get('ref')} from {d.get('conversation')}"
+        + (f" (restricted work {d['restriction']})" if d.get("restriction") else "")
+        for d in drawn)
+    return {"drawn_from": drawn,
+            "note": ("PROVENANCE: the Caretaker returned this after reading "
+                     "material from outside this Conversation or from "
+                     f"restricted work: {named}. Say where it came from when "
+                     "you use it.")}

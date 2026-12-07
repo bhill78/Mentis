@@ -341,6 +341,7 @@ def caretaker_seed(root):
         ref("participant", ordinary), ref("evidence", deleted_turn),
         ref("file", swept["acq words_md"]),
         ref("other", "uninterpreted external path"),
+        ref("file", evidence["deleted-turn"]["admission"]),
     ]})["id"]
     for turn in (objective_turn, unrelated_turn):
         cv.record_act(actor=owner, act="agent-request-routed", conversation=b, turn=turn,

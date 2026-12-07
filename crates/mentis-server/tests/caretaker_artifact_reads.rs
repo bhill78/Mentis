@@ -404,6 +404,9 @@ async fn curated_foreign_references_keep_provenance_without_widening_workspace_s
     assert_eq!(got["objects"][4]["deleted"], true, "{got}");
     assert!(got["objects"][4]["note"].as_str().unwrap().contains("DELETED MATERIAL"));
     assert!(got["objects"][0].get("deleted").is_none(), "{got}");
+    // C2 review N2: an artifact reference whose material came in on a deleted Turn is marked.
+    assert_eq!(got["objects"][7]["ref"], f.evidence("deleted-turn"));
+    assert_eq!(got["objects"][7]["deleted"], true, "{got}");
     assert!(got["objects"][0]["provenance"]["source"].get("deleted").is_none(), "{got}");
     assert!(got["objects"][6].get("ref").is_none());
     let (status, ordinary) = f

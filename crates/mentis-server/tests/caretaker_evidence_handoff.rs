@@ -772,6 +772,32 @@ async fn authority_cases(
     .await;
     assert_eq!(status, 403, "later version: {got}");
     assert!(got.to_string().contains("is not a Participant in this record"), "{got}");
+    // PROVENANCE: a return the Caretaker makes after reading evidence from another Conversation
+    // (and agent-restricted work) says so to whoever reads it.
+    let (status, back) = call(address, caretaker.token(), "return_artifact", json!({
+        "bytes_b64": "U3VtbWFyeSBvZiBBLgo=", "claimed_name": "summary.md",
+        "media_type": "text/markdown", "op_key": "caretaker-return"
+    }))
+    .await;
+    assert_eq!(status, 200, "{back}");
+    let (status, got) = call(address, caretaker.token(), "read_artifact", json!({"ref": back["ref"]})).await;
+    assert_eq!(status, 200, "{got}");
+    let drawn: Vec<&str> = got["drawn_from"].as_array().unwrap().iter()
+        .map(|d| d["ref"].as_str().unwrap()).collect();
+    assert!(drawn.contains(&id("original")) && drawn.contains(&id("restricted")), "{got}");
+    assert!(got["drawn_from"].as_array().unwrap().iter().all(|d| d["conversation"] == ids["a"]), "{got}");
+    assert!(got["note"].as_str().unwrap().contains("PROVENANCE"), "{got}");
+    // An ordinary return carries none.
+    let named2 = start(root, address, grants, id("named"), id("builder"), "named-return-B");
+    let (status, plain) = call(address, named2.token(), "return_artifact", json!({
+        "bytes_b64": "cGxhaW4K", "claimed_name": "plain.md", "media_type": "text/markdown",
+        "op_key": "plain-return"
+    }))
+    .await;
+    assert_eq!(status, 200, "{plain}");
+    let (_, got) = call(address, named2.token(), "read_artifact", json!({"ref": plain["ref"]})).await;
+    assert!(got.get("drawn_from").is_none(), "{got}");
+    named2.revoke();
     // C2: a Turn of a line of work resolves natively, with the work it belongs to.
     let (status, got) = call(address, caretaker.token(), "resolve", json!({"ref": id("source_turn")})).await;
     assert_eq!(status, 200, "{got}");

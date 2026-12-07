@@ -22,9 +22,11 @@
 //!    ([`stewardship`]): walking its request lineage upward, every request is the Caretaker's own
 //!    (a Caretaker line: the Caretaker delegating to itself, or work the Caretaker recorded in a
 //!    run that was itself in scope) until one the OWNER asked for (a post, a continuation, an
-//!    intake request addressed to nobody, or a finding the owner explicitly chose to pursue).
-//!    A request any other Participant asked for -- a delegation, an agent's post, a finding it
-//!    recorded -- ends the walk out of scope, whoever asked that Participant. So nobody acquires
+//!    intake request addressed to nobody, or a finding the owner explicitly chose to pursue and
+//!    nobody else picked up). A request PICKED UP is judged first by its latest pick-up: by the
+//!    owner, in scope; by the Caretaker in a run of its own, follow that run's request; by
+//!    anybody else, out. A request any other Participant asked for -- a delegation, an agent's
+//!    post, a finding it recorded -- ends the walk out of scope, whoever asked that Participant. So nobody acquires
 //!    the Caretaker's reach by delegating to the Caretaker, with any Persona: that run reads as
 //!    an ordinary agent, with what its requester offered it. And what an in-scope run returns
 //!    flows back only up a line whose every requester is the Caretaker or the owner.
@@ -210,6 +212,41 @@ pub(crate) fn stewardship(
             cur = act.caused_by.clone();
             continue;
         }
+        // A PICKED-UP REQUEST IS CARRIED FOR WHOEVER PICKED IT UP (review B1, 2026-12-07): the
+        // picker chooses the carrier and the instructions, and the results belong to the picker's
+        // Work (`picked_up_under`). So the LATEST pick-up is judged first, before the request's
+        // own actor and before the owner's choice to pursue it: by the owner, in scope; by the
+        // Caretaker, from a run of its own, the walk continues to the request that run carried;
+        // by anybody else, out -- whatever the owner chose, and whatever standing follow-up
+        // permission let it be picked up.
+        if let Some(last) = crate::artifacts::pick_ups(rec, &act)?.pop() {
+            match last.actor.as_deref() {
+                Some(who) if who == owner => return Ok(Ok(act.id)),
+                Some(who) if who == caretaker => {
+                    let under = last.detail_text("picked_up_under")?;
+                    let execution = last.detail_text("execution")?.or(last.execution.clone());
+                    match run_request(rec, execution.as_deref(), last.seq, caretaker)? {
+                        Some(carried) if Some(&carried) == under.as_ref() => {
+                            cur = Some(carried);
+                            continue;
+                        }
+                        _ => {
+                            return Ok(Err(
+                                "the Caretaker picked this up in no run of its own carrying the \
+                                 request it was picked up under",
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Ok(Err(
+                        "another Participant picked this request up for the Caretaker: it reads \
+                         as an ordinary agent's",
+                    ));
+                }
+            }
+        }
+        // Nobody picked it up: the owner's own choice to pursue a finding is the owner's word.
         if crate::artifacts::is_finding(rec, &act)?
             && let Some(chosen) = crate::session_work::owner_selected(rec, &act.id)?
             && rec.act(Some(&chosen))?.and_then(|a| a.actor).as_deref() == Some(owner)
@@ -224,26 +261,19 @@ pub(crate) fn stewardship(
                     continue;
                 }
                 // Recorded by the Caretaker with no request above it: the run it was recorded in.
-                let Some(execution) = act.execution.clone().filter(|e| !e.is_empty()) else {
+                if act.execution.as_deref().is_none_or(str::is_empty) {
                     return Ok(Err(
                         "a request the Caretaker recorded outside any run of its own",
                     ));
-                };
-                let started = rec
-                    .of_execution(&execution)?
-                    .into_iter()
-                    .filter(|a| a.is("execution-started") && a.seq < act.seq)
-                    .next_back();
-                let Some(started) = started.filter(|s| s.actor.as_deref() == Some(caretaker))
+                }
+                let Some(carried) =
+                    run_request(rec, act.execution.as_deref(), act.seq, caretaker)?
                 else {
                     return Ok(Err(
                         "a request the Caretaker recorded in no run of its own the record holds",
                     ));
                 };
-                cur = started.caused_by.clone();
-                if cur.as_deref().is_none_or(str::is_empty) {
-                    return Ok(Err("the Caretaker run that recorded it carried no request"));
-                }
+                cur = Some(carried);
             }
             _ => {
                 return Ok(Err(
@@ -254,6 +284,28 @@ pub(crate) fn stewardship(
         }
     }
     Ok(Err("the request lineage names no request"))
+}
+
+/// The request carried by the Caretaker's own run of `execution` that was current at `seq` (its
+/// last `execution-started` before it, which must be the Caretaker's), or `None`.
+fn run_request(
+    rec: &mut Rec<'_, '_>,
+    execution: Option<&str>,
+    seq: i64,
+    caretaker: &str,
+) -> R<Option<String>> {
+    let Some(execution) = execution.filter(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    let started = rec
+        .of_execution(execution)?
+        .into_iter()
+        .filter(|a| a.is("execution-started") && a.seq < seq)
+        .next_back();
+    Ok(started
+        .filter(|s| s.actor.as_deref() == Some(caretaker))
+        .and_then(|s| s.caused_by)
+        .filter(|c| !c.is_empty()))
 }
 
 /// Inspect awareness using an existing trusted read scope. This helper authenticates no token:

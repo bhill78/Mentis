@@ -460,3 +460,171 @@ fn stewardship_scope_is_the_request_lineage_not_the_persona() {
     let found = f.run_of(f.request("opr-found", PERSON, Some("opr-outcome"), None), "exe-found");
     assert!(matches!(f.read(&found), ReadAccess::Caretaker { origin, .. } if origin == REQUEST));
 }
+
+impl Fixture {
+    /// Record `id` as discovered work found by `actor` under `under`.
+    fn finding(&self, id: &str, actor: &str, under: &str) -> ActRecord {
+        let request = self.request(id, actor, Some(under), None);
+        self.act(ActRecord {
+            id: format!("{id}-discovered"),
+            act: "work-discovered".into(),
+            actor: actor.into(),
+            conversation: request.conversation.clone(),
+            turn: request.turn.clone(),
+            caused_by: Some(under.into()),
+            about: Some(Py::List(vec![Py::str(id)])),
+            at: 8.1,
+            ..ActRecord::default()
+        });
+        request
+    }
+
+    /// `delegate(expectation=finding)`'s assignment: picked up by `by` from its run `execution`,
+    /// under the request that run carries.
+    fn pick_up(&self, finding: &str, by: &str, under: &str, execution: &str) {
+        self.act(ActRecord {
+            id: format!("{finding}-picked-{by}"),
+            act: "expectation-assigned".into(),
+            actor: by.into(),
+            caused_by: Some(finding.into()),
+            about: Some(Py::List(vec![Py::str(PERSON)])),
+            detail: Some(dict([
+                ("picked_up_under", Py::str(under)),
+                ("execution", Py::str(execution)),
+            ])),
+            at: 8.2,
+            ..ActRecord::default()
+        });
+    }
+
+    /// The owner chose "pursue" for `finding` at a reconsideration (as it is recorded).
+    fn owner_pursues(&self, finding: &str) {
+        let decision = format!("{finding}-decision");
+        self.act(ActRecord {
+            id: decision.clone(),
+            act: "expectation-recorded".into(),
+            actor: "ent-other".into(),
+            conversation: Some(self.conversation.clone()),
+            turn: Some(format!("ent-turn-{decision}")),
+            about: Some(Py::List(vec![Py::str(&self.owner)])),
+            detail: Some(dict([("expects", Py::str("decision"))])),
+            at: 8.3,
+            ..ActRecord::default()
+        });
+        self.act(ActRecord {
+            id: format!("{finding}-pursued"),
+            act: "work-pursued".into(),
+            actor: self.owner.clone(),
+            caused_by: Some(finding.into()),
+            detail: Some(dict([("decision", Py::str(&decision))])),
+            at: 8.4,
+            ..ActRecord::default()
+        });
+        self.act(ActRecord {
+            id: format!("{finding}-chosen"),
+            act: "expectation-met".into(),
+            actor: self.owner.clone(),
+            caused_by: Some(decision),
+            detail: Some(dict([(
+                "selections",
+                dict([(finding, Py::str("pursue"))]),
+            )])),
+            at: 8.5,
+            ..ActRecord::default()
+        });
+    }
+
+    /// A run of `request` (already recorded) by the designated Participant.
+    fn start_of(&self, request: &str, execution: &str) -> Grant {
+        let start = ActRecord {
+            id: format!("opr-start-{execution}"),
+            act: "execution-started".into(),
+            at: 9.0,
+            actor: PERSON.into(),
+            conversation: Some(self.conversation.clone()),
+            turn: Some(format!("ent-turn-{request}")),
+            execution: Some(execution.into()),
+            runtime: Some("fixture-runtime".into()),
+            caused_by: Some(request.into()),
+            detail: Some(dict([(
+                "authority",
+                dict([("scope", Py::str("worker")), ("organising", Py::List(vec![]))]),
+            )])),
+            ..ActRecord::default()
+        };
+        self.act(start.clone());
+        routing(
+            &native_grants::from_start("fixture-corpus", &start, native_grants::Scope::Recorded, vec![])
+                .unwrap(),
+        )
+    }
+}
+
+/// Review B1: a picked-up request is judged by its latest pick-up before anything else.
+#[test]
+fn a_pick_up_is_judged_by_who_picked_it_up() {
+    let f = Fixture::new();
+    // Scenario 1: another Participant's finding the owner chose to pursue.
+    f.act(f.request("opr-their-work", &f.owner.clone(), None, None));
+    f.act(f.finding("opr-f1", "ent-other", "opr-their-work"));
+    f.owner_pursues("opr-f1");
+    // Unpicked, the owner's choice is the owner's word.
+    let unpicked = f.start_of("opr-f1", "exe-f1-unpicked");
+    assert!(matches!(f.read(&unpicked), ReadAccess::Caretaker { origin, .. } if origin == "opr-f1"));
+    // Picked up by the finder (or any other Participant) for the Caretaker: an ordinary run.
+    f.pick_up("opr-f1", "ent-other", "opr-their-work", "exe-their");
+    let proxied = f.start_of("opr-f1", "exe-f1-proxied");
+    let got = f.read(&proxied);
+    assert!(matches!(&got, ReadAccess::Ordinary { reason } if reason.contains("picked this request up")), "{got:?}");
+    // Picked up by the owner: in scope.
+    f.act(f.finding("opr-f1b", "ent-other", "opr-their-work"));
+    f.pick_up("opr-f1b", &f.owner.clone(), "opr-their-work", "exe-owner");
+    assert!(f.read(&f.start_of("opr-f1b", "exe-f1b")).is_caretaker());
+    // Scenario 2: the Caretaker's own finding on the owner's line (REQUEST, carried by the
+    // current run EXECUTION), picked up by another Participant: out.
+    f.act(f.finding("opr-f2", PERSON, REQUEST));
+    f.pick_up("opr-f2", "ent-other", REQUEST, "exe-other-line");
+    assert!(!f.read(&f.start_of("opr-f2", "exe-f2")).is_caretaker());
+    // ... picked up by the Caretaker from its own in-scope run: in scope.
+    f.act(f.finding("opr-f3", PERSON, REQUEST));
+    f.pick_up("opr-f3", PERSON, REQUEST, EXECUTION);
+    assert!(matches!(f.read(&f.start_of("opr-f3", "exe-f3")), ReadAccess::Caretaker { origin, .. } if origin == REQUEST));
+    // ... by the Caretaker, claiming a request its run does not carry: out.
+    f.act(f.finding("opr-f4", PERSON, REQUEST));
+    f.pick_up("opr-f4", PERSON, "opr-something-else", EXECUTION);
+    assert!(!f.read(&f.start_of("opr-f4", "exe-f4")).is_caretaker());
+    // ... by the Caretaker from a run that is not its own: out.
+    f.act(f.finding("opr-f5", PERSON, REQUEST));
+    f.pick_up("opr-f5", PERSON, REQUEST, "exe-nobody");
+    assert!(!f.read(&f.start_of("opr-f5", "exe-f5")).is_caretaker());
+    // The latest pick-up decides: re-picked by another Participant after the Caretaker: out.
+    f.act(ActRecord {
+        id: "opr-f3-repicked".into(),
+        act: "expectation-assigned".into(),
+        actor: "ent-other".into(),
+        caused_by: Some("opr-f3".into()),
+        detail: Some(dict([
+            ("picked_up_under", Py::str(REQUEST)),
+            ("execution", Py::str("exe-other-line")),
+        ])),
+        at: 8.6,
+        ..ActRecord::default()
+    });
+    assert!(!f.read(&f.start_of("opr-f3", "exe-f3-again")).is_caretaker());
+}
+
+/// The 64-level bound fails closed (review N7).
+#[test]
+fn a_lineage_past_the_bound_is_out_of_scope() {
+    let f = Fixture::new();
+    let mut above = REQUEST.to_owned();
+    for n in 0..70 {
+        let id = format!("opr-level-{n}");
+        f.act(f.request(&id, PERSON, Some(&above), None));
+        above = id;
+    }
+    let got = f.read(&f.start_of(&above, "exe-deep"));
+    assert!(matches!(&got, ReadAccess::Ordinary { reason } if reason.contains("too deep")), "{got:?}");
+    let shallow = f.start_of("opr-level-10", "exe-shallow");
+    assert!(f.read(&shallow).is_caretaker());
+}

@@ -2300,7 +2300,9 @@ class Surface:
             acts = [a for a in acts
                     if (not participant or a.get("actor") == participant)
                     and (not conversation or a.get("conversation") == conversation)
-                    and (not turn or a.get("turn") == turn)]
+                    and (not turn or a.get("turn") == turn)
+                    # with `execution` too: that run's acts within the work
+                    and (not execution or a.get("execution") == execution)]
         else:
             kw: dict[str, Any] = {"newest_first": True}
             if conversation:
@@ -3218,7 +3220,8 @@ TOOLS = [
             "(a request, opr-...) reads that whole line of work -- the "
             "request, everything caused by it (delegations, their runs, "
             "results, returns, deliveries, claims) and every act of the runs "
-            "started in it -- and `execution` one run's acts. Pages are "
+            "started in it -- and `execution` one run's acts (both together: "
+            "that run's acts within the work). Pages are "
             "stable: `next` names the last item of a page that has more, and "
             "`before=<next>` reads the page after it, whatever was recorded "
             "since. With "
@@ -6101,8 +6104,8 @@ def _session_carries(cv, expectation, actor) -> bool:
 
 _WITHHELD_REACH = "outside this run's reach"
 _DELETED_REFERENCE = ("DELETED MATERIAL: this names a post or Conversation "
-                      "that has been deleted. Mark any passage that uses it "
-                      "as deleted material.")
+                      "that has been deleted, or material that came in on "
+                      "one. Mark any passage that uses it as deleted material.")
 _WITHHELD_TEXT = ("free text, which may name anything and cannot be judged "
                   "against this run's reach")
 _UNREADABLE = "the saved workspace cannot be read; it was left as it is"
@@ -6200,6 +6203,17 @@ def _reference_reach(surface: Surface, grant: dict):
         # (ordinary runs are not told them at all), and THE REFERENCE THEN
         # SAYS SO (owner ruling opr-b234b23b6ba5; review N4). Rust:
         # `workspace_objects::Reach::deleted_ref`.
+        # An ARTIFACT reference is marked for every reader told it whose
+        # material came in on a deleted Turn or Conversation, as
+        # `read_artifact` marks its bytes (review N2 of C2).
+        if (kind not in ("conversation", "chat", "magnet", "other", "participant")
+                and not ref.startswith(("live:", "brain:", "ent-"))):
+            try:
+                admission = cite.parse(ref).ref if "@" in ref else ref
+            except cite.Malformed:
+                return False
+            return (admission.startswith("adm-")
+                    and artifacts.deleted_from(corpus, cv, admission) is not None)
         if not awareness:
             return False
         if kind in ("conversation", "chat"):
@@ -7656,7 +7670,12 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             turn=cv.expectation_state(parent)["turn"], caused_by=parent,
             because=args.get("because") or "returned deliberately by the "
                                             "execution",
-            written_by=wrote)
+            written_by=wrote,
+            # WHERE A CARETAKER RETURN CAME FROM (C2 review): what this run
+            # read as held evidence from outside this Conversation or from
+            # restricted work, so readers of the return can see it.
+            more_detail=({"drawn_from": drawn} if (drawn := artifacts.caretaker_drawn(
+                surface.corpus, execution, parent, here)) else None))
         return {"ok": True, "ref": out["admission"], "digest": out["digest"],
                 "size": out["size"], "act": out["act"],
                 "note": "Mentis now holds these bytes. Refer to the artifact "
@@ -7696,6 +7715,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         if marked:
             answer["deleted"] = marked["deleted"]
             answer["note"] += " " + marked["note"]
+        # A CARETAKER RETURN SAYS WHERE IT CAME FROM, to whoever reads it.
+        drawn = artifacts.drawn_marking(surface.corpus, cv, ref)
+        if drawn:
+            answer["drawn_from"] = drawn["drawn_from"]
+            answer["note"] += " " + drawn["note"]
         _act(artifacts.SUPPLIED, conversation=here, about=[ref],
              because="bytes sent to the execution's tool process on request; "
                      "whether they were used is not observed",

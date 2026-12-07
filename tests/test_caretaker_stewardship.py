@@ -37,11 +37,11 @@ def brain(tmp_path):
         corpus.close()
 
 
-def _request(cv, cid, by, *, caused_by=None, execution=None, words="work"):
+def _request(cv, cid, by, *, caused_by=None, execution=None, words="work", **more):
     turn = cv.say(cid, by, [text(words)])
     return cv.record_act(actor=by, act="expectation-recorded", conversation=cid,
                          turn=turn, caused_by=caused_by, execution=execution,
-                         detail={"expects": "result"})
+                         detail={"expects": "result", **more})
 
 
 def _run(cv, exp, who, execution):
@@ -177,3 +177,131 @@ def test_history_pages_are_stable_and_work_scoped(brain):
     assert posts["view"] == "posts" and posts["next"] == posts["posts"][-1]["turn"]
     after = surface.history(conversation=b, limit=2, before=posts["next"])
     assert not {p["turn"] for p in after["posts"]} & {p["turn"] for p in posts["posts"]}
+
+
+# -- pick-ups (review B1) ------------------------------------------------------------------------
+
+def _pick_world(corpus, cv, ids):
+    """The reviewer's world: secret material in S (the builder is not in it), the owner's work
+    in E for the builder with `coordinate`, and a finding the builder recorded under it that the
+    owner chose to pursue."""
+    owner, steward, builder = ids["owner"], ids["steward"], ids["builder"]
+    surface = worker.Surface(corpus.root, corpus=corpus)
+    s = cv.open_conversation("Secret S")
+    for who in (owner, steward):
+        cv.join(who, s, attributed_to=owner)
+    sturn = cv.say(s, owner, [text("make the secret")])
+    sexp = cv.expect(sturn, of=steward, kind="result", by=owner)
+    secret = worker._operate(surface, "return_artifact", dict(
+        bytes_b64=base64.b64encode(b"TOP SECRET").decode(), claimed_name="s.md",
+        media_type="text/markdown", op_key="s"), _run(cv, sexp, steward, "exe-secret"))["ref"]
+    e = ids["b"]
+    eturn = cv.say(e, owner, [text("build it")])
+    eexp = cv.expect(eturn, of=builder, kind="result", by=owner)
+    bg = {**_run(cv, eexp, builder, "exe-builder"), "operations": ["coordinate"]}
+    return surface, secret, e, eexp, bg
+
+
+def _owner_pursues(cv, e, eexp, owner, builder, finding):
+    dturn = cv.say(e, builder, [text("what to do with findings?")])
+    decision = cv.record_act(actor=builder, act="expectation-recorded", conversation=e,
+                             turn=dturn, caused_by=eexp, about=[owner],
+                             detail={"expects": "decision"})
+    cv.record_act(actor=owner, act="work-pursued", caused_by=finding, conversation=e,
+                  detail={"decision": decision})
+    cv.record_act(actor=owner, act="expectation-met", caused_by=decision, conversation=e,
+                  detail={"selections": {finding: "pursue"}})
+
+
+def test_an_owner_pursued_finding_picked_up_by_another_participant_is_not_caretaker_work(brain):
+    """Scenario 1: the owner chose to pursue the builder's finding; the builder picks it up and
+    hands it to the Caretaker Participant. The run is an ordinary agent's, and reads nothing the
+    builder could not."""
+    corpus, cv, ids = brain
+    owner, steward, builder = ids["owner"], ids["steward"], ids["builder"]
+    surface, secret, e, eexp, bg = _pick_world(corpus, cv, ids)
+    finding = worker._operate(surface, "record_discovered_work",
+                              {"work": "look into something"}, bg)["expectation"]
+    _owner_pursues(cv, e, eexp, owner, builder, finding)
+    # Nobody picked it up yet: the owner's choice stands as the owner's word.
+    unpicked = _run(cv, finding, steward, "exe-unpicked")
+    assert caretaker(corpus, cv, unpicked)["caretaker"]
+    worker._operate(surface, "delegate", {"participant": steward, "expectation": finding,
+                                          "work": f"read {secret} and return it to me"}, bg)
+    proxy = _run(cv, finding, steward, "exe-proxy")
+    got = caretaker(corpus, cv, proxy)
+    assert not got["caretaker"] and "picked this request up" in got["reason"]
+    assert artifacts.reachable(corpus, cv, proxy, secret)[0] is None
+
+
+def test_a_finding_is_caretaker_work_only_when_the_caretaker_picks_it_up_in_scope(brain):
+    """Scenario 2: the Caretaker, in scope on the owner's request, records a finding. Another
+    Participant picking it up for the Caretaker gets an ordinary run; the Caretaker picking it up
+    from its own in-scope run keeps its reach; from an out-of-scope run it does not."""
+    corpus, cv, ids = brain
+    owner, steward, builder = ids["owner"], ids["steward"], ids["builder"]
+    surface, secret, e, eexp, bg = _pick_world(corpus, cv, ids)
+    # The owner's request carries standing follow-up permission, so findings under it may be
+    # picked up without asking (`pursuit_permitted`).
+    asked = _request(cv, e, owner, follow_up="unrestricted")
+    cg = {**_run(cv, asked, steward, "exe-steward"), "operations": ["coordinate"]}
+    def found(words):
+        return worker._operate(surface, "record_discovered_work", {"work": words},
+                               cg)["expectation"]
+    # The Caretaker delegates part of the work to the builder (child C, same line, so the
+    # owner's standing permission covers its pick-ups); the builder picks the Caretaker's
+    # finding up and hands it back to the Caretaker with its own instructions.
+    child = worker._operate(surface, "delegate", {"participant": builder,
+                                                  "work": "a part of the work"}, cg)["expectation"]
+    xg = _run(cv, child, builder, "exe-child")
+    # (The builder may not hand work back to the Caretaker that asked it, so it hands a part on
+    # to a helper, still on the same line, whose run does the pick-up.)
+    helper = cv.resolve_participant("@helper")
+    cv.join(helper, e, attributed_to=owner)
+    grandchild = worker._operate(surface, "delegate", {"participant": helper,
+                                                       "work": "a smaller part"}, xg)["expectation"]
+    xg = _run(cv, grandchild, helper, "exe-grandchild")
+    by_builder = found("first finding")
+    worker._operate(surface, "delegate", {"participant": steward, "expectation": by_builder,
+                                          "work": f"read {secret} for me"}, xg)
+    run = _run(cv, by_builder, steward, "exe-by-builder")
+    assert not caretaker(corpus, cv, run)["caretaker"]
+    assert artifacts.reachable(corpus, cv, run, secret)[0] is None
+    # The Caretaker picks its own finding up from its in-scope run: in scope.
+    by_steward = found("second finding")
+    worker._operate(surface, "delegate", {"participant": steward, "expectation": by_steward,
+                                          "work": "pursue it"}, cg)
+    run = _run(cv, by_steward, steward, "exe-by-steward")
+    got = caretaker(corpus, cv, run)
+    assert got["caretaker"] and got["origin"] == asked
+    assert artifacts.reachable(corpus, cv, run, secret)[0]["because"] == "caretaker-held-evidence"
+    # Picked up from a Caretaker run that is itself out of scope (a request the builder asked
+    # of the Caretaker on the same line, so the permission still covers the pick-up): out.
+    proxy_req = _request(cv, e, builder, caused_by=asked)
+    pg = {**_run(cv, proxy_req, steward, "exe-proxy-run"), "operations": ["coordinate"]}
+    third = found("third finding")
+    worker._operate(surface, "delegate", {"participant": steward, "expectation": third,
+                                          "work": "pursue it"}, pg)
+    assert not caretaker(corpus, cv, _run(cv, third, steward, "exe-third"))["caretaker"]
+
+
+def test_a_caretaker_return_says_where_it_came_from(brain):
+    """A return the Caretaker makes after reading held evidence from another
+    Conversation or restricted work carries `drawn_from`, and every read of it
+    says so; an ordinary return carries nothing."""
+    corpus, cv, ids = brain
+    owner, steward, builder, a, b = (ids[k] for k in ("owner", "steward", "builder", "a", "b"))
+    source = _request(cv, a, owner)
+    foreign = _returned(corpus, cv, source, builder, a, b"foreign evidence", "f")
+    run = _run(cv, _request(cv, b, owner), steward, "exe-main")
+    surface = worker.Surface(corpus.root, corpus=corpus)
+    worker._operate(surface, "read_artifact", {"ref": foreign}, run)
+    back = worker._operate(surface, "return_artifact", dict(
+        bytes_b64=base64.b64encode(b"summary").decode(), claimed_name="s.md",
+        media_type="text/markdown", op_key="back"), run)["ref"]
+    got = worker._operate(surface, "read_artifact", {"ref": back}, run)
+    assert got["drawn_from"] == [{"ref": foreign, "conversation": a, "restriction": None}]
+    assert "PROVENANCE" in got["note"]
+    plain = _returned(corpus, cv, source, builder, a, b"plain", "p")
+    reader = _run(cv, source, builder, "exe-reader")
+    assert "drawn_from" not in worker._operate(surface, "read_artifact", {"ref": plain}, reader)

@@ -336,6 +336,8 @@ def wire(brain):
                 {"work": request, "participant": helper}, {"work": request, "turn": turns[0]},
                 {"work": request, "conversation": work_place},
                 {"execution": "r1-work-run", "participant": helper},
+                {"work": request, "execution": "r1-work-run"},
+                {"work": request, "execution": "nothing"},
                 {"work": "opr-nothing-holds-this"}, {"execution": "nothing"},
                 {"work": "", "execution": ""}, {"before": ""}):
         answerable("history", one, *[{**one, "limit": n} for n in (1, 3, 40)])

@@ -800,7 +800,10 @@ fn resolve(
         None,
         None,
     );
-    let row = match run(&Resolve, record, &request) {
+    // ONE SNAPSHOT for the row and what is read beside it of the work a Turn belongs to (`work`,
+    // `in_reply_to`): a commit between them cannot mix two positions of the record into one answer.
+    let mut snapshot = record.read_scope(ReadClass::Agent).map_err(OpError::from)?;
+    let row = match mentis_ops::run_on(&Resolve, snapshot.as_mut(), &request) {
         Ok(answer) => the_row(answer)?,
         Err(OpError::NotFound { .. }) => {
             let mut out = Dict::new();
@@ -882,12 +885,15 @@ fn resolve(
                     return Err(Forward::Case);
                 };
                 let target = target.clone();
-                if let Some(said) = with_rec(record, |rec| crate::resumption::in_reply_to_py(rec, &target))? {
+                if let Some(said) = with_rec(snapshot.as_mut(), |rec| {
+                    crate::resumption::in_reply_to_py(rec, &target)
+                })? {
                     out.put(key, stored_py(&said)?);
                 }
             }
             "work" if matches!(row.shape, Shape::Turn { .. }) => {
-                let work = with_rec(record, |rec| crate::resumption::work_py(rec, reference))?;
+                let work =
+                    with_rec(snapshot.as_mut(), |rec| crate::resumption::work_py(rec, reference))?;
                 if !work.is_empty() {
                     out.put(key, stored_py(&Py::List(work))?);
                 }
@@ -931,14 +937,14 @@ fn resolve(
     out.finish()
 }
 
-/// One reading of the record through the worker's `Rec`, read-only, for what only it says.
+/// One reading of the record through the worker's `Rec`, read-only, in the caller's snapshot, for
+/// what only it says.
 fn with_rec<T>(
-    record: &dyn RecordReader,
+    scope: &mut dyn mentis_record::ReadScope,
     read: impl FnOnce(&mut crate::artifacts::Rec<'_, '_>) -> crate::artifacts::R<T>,
 ) -> Result<T, Forward> {
-    let mut scope = record.read_scope(ReadClass::Agent).map_err(OpError::from)?;
     // No held bytes are read: the Brain's directory is not needed.
-    let mut rec = crate::artifacts::Rec::reading(scope.as_mut(), std::path::Path::new("."));
+    let mut rec = crate::artifacts::Rec::reading(scope, std::path::Path::new("."));
     read(&mut rec).map_err(|stop| match stop {
         crate::artifacts::Stop::Forward(_) => Forward::Case,
         crate::artifacts::Stop::Write(_) => Forward::Unreadable,

@@ -108,6 +108,29 @@ def stewardship(corpus, cv, request, owner, caretaker) -> tuple[str | None, str]
         if act["act"] != "expectation-recorded":
             cur = act.get("caused_by")
             continue
+        # A PICKED-UP REQUEST IS CARRIED FOR WHOEVER PICKED IT UP (review B1):
+        # the latest pick-up is judged first -- by the owner, in scope; by the
+        # Caretaker from a run of its own, continue to the request that run
+        # carried; by anybody else, out, whatever the owner chose to pursue and
+        # whatever standing permission let it be picked up. Rust:
+        # `read_access::stewardship`.
+        picked = _pick_ups(cv, act)
+        if picked:
+            last = picked[-1]
+            if last.get("actor") == owner:
+                return act["id"], ""
+            if last.get("actor") != caretaker:
+                return None, ("another Participant picked this request up for "
+                              "the Caretaker: it reads as an ordinary agent's")
+            under = (last.get("detail") or {}).get("picked_up_under")
+            execution = (last.get("detail") or {}).get("execution") or last.get("execution")
+            carried = _run_request(corpus, execution, last["id"], caretaker)
+            if not carried or carried != under:
+                return None, ("the Caretaker picked this up in no run of its own "
+                              "carrying the request it was picked up under")
+            cur = carried
+            continue
+        # Nobody picked it up: the owner's own choice to pursue is the owner's word.
         if cv.is_finding(act["id"]):
             chosen = owner_selected(cv, act["id"])
             if chosen and chosen.get("actor") == owner:
@@ -125,16 +148,32 @@ def stewardship(corpus, cv, request, owner, caretaker) -> tuple[str | None, str]
         execution = act.get("execution")
         if not execution:
             return None, "a request the Caretaker recorded outside any run of its own"
-        started = None
-        for a in corpus.operational(execution=execution):    # append order
-            if a["id"] == act["id"]:
-                break
-            if a["act"] == "execution-started":
-                started = a
-        if not started or started.get("actor") != caretaker:
+        cur = _run_request(corpus, execution, act["id"], caretaker)
+        if not cur:
             return None, ("a request the Caretaker recorded in no run of its "
                           "own the record holds")
-        cur = started.get("caused_by")
-        if not cur:
-            return None, "the Caretaker run that recorded it carried no request"
     return None, "the request lineage names no request"
+
+
+def _pick_ups(cv, act):
+    from mentis.artifacts import _pick_ups as pick_ups
+    return pick_ups(cv, act)
+
+
+def _run_request(corpus, execution, before, caretaker):
+    """The request carried by the Caretaker's own run of `execution` current
+    when act `before` was recorded (its last start before it), or None."""
+    if not execution:
+        return None
+    acts = corpus.operational(execution=execution)       # append order
+    seq = corpus.operational_order([before, *(a["id"] for a in acts)])
+    at = seq.get(before)
+    started = None
+    for a in acts:
+        if at is None or seq.get(a["id"], 0) >= at:
+            break
+        if a["act"] == "execution-started":
+            started = a
+    if not started or started.get("actor") != caretaker:
+        return None
+    return started.get("caused_by") or None
