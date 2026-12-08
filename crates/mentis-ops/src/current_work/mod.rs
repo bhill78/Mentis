@@ -98,6 +98,9 @@ pub enum NotCurrent {
     Behind { as_of: Position, record_at: Position },
     /// The last pass failed; the next one rebuilds.
     Failed(String),
+    /// The record's own position could not be read just now (its read path was busy), so the
+    /// model's currency was not checked. Nothing about the model is known to be wrong.
+    Unchecked(String),
 }
 
 /// The kept current work of one Brain.
@@ -604,10 +607,15 @@ impl CurrentWork {
         wait: Duration,
         read: impl FnOnce(&Model) -> T,
     ) -> Result<T, NotCurrent> {
+        // The record's position refused (its read path busy) is not a failed model: currency is
+        // unchecked, unless the model's last pass did fail.
         let target = reader
             .read_scope(ReadClass::Foreground)
             .map(|scope| scope.position())
-            .map_err(|e| NotCurrent::Failed(e.to_string()))?;
+            .map_err(|e| match self.failed() {
+                Some(why) => NotCurrent::Failed(why),
+                None => NotCurrent::Unchecked(e.to_string()),
+            })?;
         if !self.is_kept() {
             self.refresh(reader)
                 .map_err(|e| NotCurrent::Failed(e.to_string()))?;

@@ -294,11 +294,21 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
                 None => "not linked since this server started".to_owned(),
             });
         }
-        if let Some(at) = when(&link["linked_at"]) {
-            link_log.push(format!("last linked {at}"));
-        }
-        if let Some(at) = when(&link["gone_at"]) {
-            link_log.push(format!("gone {at}"));
+        // In the order they happened: a link that ended and was made again (a reconnect, often in
+        // the same second) reads as such, never as if the node went away after it linked.
+        let linked = when(&link["linked_at"]).map(|at| format!("last linked {at}"));
+        let ended = when(&link["gone_at"]).map(|at| format!("previous link ended {at}"));
+        let reconnected = match (link["linked_at"].as_f64(), link["gone_at"].as_f64()) {
+            (Some(l), Some(g)) => g <= l,
+            _ => false,
+        };
+        if reconnected {
+            link_log.extend(ended.into_iter().chain(linked));
+        } else {
+            link_log.extend(linked);
+            if let Some(at) = when(&link["gone_at"]) {
+                link_log.push(format!("link ended {at}"));
+            }
         }
         if link["owed"] == true {
             link_log.push("runs cut off when it went are owed recovery".to_owned());
@@ -331,7 +341,8 @@ pub const OPEN_MOST: usize = 500;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelLag {
     /// "behind": the model did not catch up within two waits; "failed": its last update failed
-    /// and it is being rebuilt.
+    /// and it is being rebuilt; "unchecked": the record's position could not be read in time, so
+    /// currency was not confirmed (the model is not known to be wrong).
     pub why: &'static str,
     pub model_at: Option<mentis_record::Position>,
     pub record_at: Option<mentis_record::Position>,
@@ -355,6 +366,12 @@ impl ModelLag {
             "failed" => format!(
                 "The Work model's last update failed and it is being rebuilt; this snapshot shows the model as it stood, {n}."
             ),
+            "unchecked" => match self.changes_behind() {
+                Some(n) => format!(
+                    "The record's position could not be read in time, so this snapshot's currency could not be confirmed; measured afterwards, the Work model was {n} record change(s) behind the record."
+                ),
+                None => "The record's position could not be read in time, so this snapshot is not confirmed current; the Work model is shown as it stands.".to_owned(),
+            },
             _ => format!(
                 "The record was moving faster than the Work model caught up; this snapshot shows the model as it stands, {n}."
             ),
@@ -404,7 +421,9 @@ pub fn settle_model_read<T>(
     for _ in 0..2 {
         match attempt() {
             Ok(v) => return (Some(v), None),
-            Err(e @ (NotCurrent::Behind { .. } | NotCurrent::Failed(_))) => last = Some(e),
+            Err(
+                e @ (NotCurrent::Behind { .. } | NotCurrent::Failed(_) | NotCurrent::Unchecked(_)),
+            ) => last = Some(e),
             Err(NotCurrent::NotReady) => return (None, None),
         }
     }
@@ -413,10 +432,17 @@ pub fn settle_model_read<T>(
     };
     let (why, asked_at) = match last {
         Some(NotCurrent::Behind { record_at, .. }) => ("behind", Some(record_at)),
+        Some(NotCurrent::Unchecked(_)) => ("unchecked", None),
         _ => ("failed", None),
     };
     // The record as it stands now (it may have moved on since the ask), else as it was asked.
     let record_at = record_now().or(asked_at);
+    // Currency unchecked at the ask but measured now at or past the record: no lag at all.
+    if why == "unchecked"
+        && record_at.is_some_and(|r| mentis_ops::current_work::tail::at_or_past(model_at, r))
+    {
+        return (Some(v), None);
+    }
     (
         Some(v),
         Some(ModelLag {
