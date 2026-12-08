@@ -780,8 +780,8 @@ fn requests_recorded_since_are_named_by_whom_they_are_listed_for() {
     assert_eq!(named(Listed::OwnRight), vec![other]);
 }
 
-/// The items `refresh` projects again when only what is observed of runs moves, and the kept model
-/// against a rebuild, at every step of a delegation chain beside reviewed and claimed work.
+/// The items `refresh` projects again when only what is observed of runs moves (a run's event,
+/// nothing written), and the kept model against a rebuild.
 fn observed_only_pass(c: &Chain, run: &(String, String), n: u64) -> u64 {
     let kept = &c.ctx.current_work;
     let was = kept.stats().projected;
@@ -800,27 +800,55 @@ fn observed_only_pass(c: &Chain, run: &(String, String), n: u64) -> u64 {
     kept.stats().projected - was
 }
 
-fn moving(c: &Chain) -> Vec<String> {
-    let mut got = c.ctx.current_work.with(|m| m.expect("built").items.moving());
+/// At this step: the items that move with what is observed of runs are exactly `want`, a run
+/// event projects again exactly those (no held execution came or went), and what is kept is what
+/// a rebuild holds.
+fn step(c: &Chain, name: &str, want: &[&String], event: Option<(&(String, String), u64)>) {
+    let kept = &c.ctx.current_work;
+    kept.refresh(&*c.ctx.record).unwrap();
+    let mut got = kept.with(|m| m.expect("built").items.moving());
     got.sort();
-    got
-}
-
-fn same_as_rebuilt(c: &Chain, step: &str) {
+    let mut want: Vec<String> = want.iter().map(|w| (*w).clone()).collect();
+    want.sort();
+    assert_eq!(got, want, "{name}: the items that move with what is observed of runs");
+    if let Some((run, n)) = event {
+        assert_eq!(
+            observed_only_pass(c, run, n),
+            want.len() as u64,
+            "{name}: a run event projects again exactly the moving items"
+        );
+    }
     assert_eq!(
-        c.ctx.current_work.reconcile(&*c.ctx.record).unwrap(),
+        kept.reconcile(&*c.ctx.record).unwrap(),
         Vec::<String>::new(),
-        "{step}: what was kept differs from a rebuild"
+        "{name}: what was kept differs from a rebuild"
     );
 }
 
-/// ONLY ITEMS WITH A RUN THE RECORD HAS NOT ENDED MOVE WITH WHAT IS OBSERVED OF RUNS
-/// (ops-model-lag, 2026-12-08). A reading that lists a request's acts without its runs' acts --
-/// the review verdicts' index reads the reviewed work's acts for every item that asks whether a
-/// verdict verifies it -- once made every item it reached "moving": half of TEST's items, all
-/// projected again at each run event, start or end, while agents worked (80 s passes, the board
-/// 60 changes behind). Here each such change projects again only the items whose run is open, and
-/// at every step what is kept is what a rebuild holds.
+fn claimed_and_met(c: &mut Chain, carrier: &str, work: &str, run: &(String, String)) {
+    for act in ["outcome-claimed", "expectation-met"] {
+        let id = c.id("opr");
+        c.act(ActRecord {
+            id,
+            actor: carrier.into(),
+            act: act.into(),
+            execution: Some(run.1.clone()),
+            caused_by: Some(work.to_owned()),
+            about: Some(Py::List(vec![Py::str(work)])),
+            detail: Some(pyjson::dict([("claimed_by", Py::str(&run.1))])),
+            ..ActRecord::default()
+        });
+    }
+}
+
+/// ONLY ITEMS WITH A RUN THE RECORD HAS NOT ENDED, IN THEIR OWN TREE, MOVE WITH WHAT IS OBSERVED OF
+/// RUNS (ops-model-lag, 2026-12-08). Met work asks the review verdicts' index whether a verdict
+/// verifies it; that index reads a delegated review's parent's acts, its runs among them. Those
+/// runs once made every met item "moving": half of TEST's items, all projected again at each run
+/// event while agents worked (80 s passes, the board 60 changes behind) -- first because the
+/// runs' ends were never read, then (review F1) whenever reviewed work ran again. At every step
+/// here the moving items are exactly those whose own tree holds an open run, a run event projects
+/// exactly those again, and what is kept is what a rebuild holds.
 #[test]
 fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
     let mut c = Chain::new("open-runs", true);
@@ -829,40 +857,12 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
         ("ent-caretaker", "ent-magnet", "ent-dewey", "ent-reviewer");
     c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
 
-    // reviewed work: run, claimed, a review delegated under it that returns a verdict
+    // reviewed work: it runs, delegates its review and ends; the reviewer returns a verdict
     let work = c.request(&owner, caretaker, None, "Build the thing");
     let w = c.start(caretaker, &work);
-    let id = c.id("opr");
-    c.act(ActRecord {
-        id,
-        actor: caretaker.into(),
-        act: "outcome-claimed".into(),
-        execution: Some(w.1.clone()),
-        caused_by: Some(work.clone()),
-        about: Some(Py::List(vec![Py::str(&work)])),
-        detail: Some(pyjson::dict([("claimed_by", Py::str(&w.1))])),
-        ..ActRecord::default()
-    });
+    let review = c.delegate(caretaker, reviewer, &work, &w, "Review the thing");
+    claimed_and_met(&mut c, caretaker, &work, &w);
     c.end(caretaker, &w);
-    let review = c.id("opr");
-    let review_turn = c.id("ent-turn");
-    c.act(ActRecord {
-        id: review.clone(),
-        actor: caretaker.into(),
-        act: "expectation-recorded".into(),
-        turn: Some(review_turn),
-        caused_by: Some(work.clone()),
-        about: Some(Py::List(vec![Py::str(reviewer)])),
-        detail: Some(
-            pyjson::loads(
-                &json!({"expects": "result", "request": "Review the thing",
-                        "repository": {"review_of": work}})
-                .to_string(),
-            )
-            .unwrap(),
-        ),
-        ..ActRecord::default()
-    });
     let r = c.start(reviewer, &review);
     let id = c.id("opr");
     c.act(ActRecord {
@@ -876,72 +876,154 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
         ..ActRecord::default()
     });
     c.end(reviewer, &r);
-    // other work, claimed: it asks whether a verdict verifies it
+    // other work, met: each asks the verdicts' index whether a verdict verifies it
     for n in 0..3 {
         let other = c.request(&owner, dewey, None, &format!("Other work {n}"));
         let o = c.start(dewey, &other);
-        let id = c.id("opr");
-        c.act(ActRecord {
-            id,
-            actor: dewey.into(),
-            act: "outcome-claimed".into(),
-            execution: Some(o.1.clone()),
-            caused_by: Some(other.clone()),
-            about: Some(Py::List(vec![Py::str(&other)])),
-            detail: Some(pyjson::dict([("claimed_by", Py::str(&o.1))])),
-            ..ActRecord::default()
-        });
+        claimed_and_met(&mut c, dewey, &other, &o);
         c.end(dewey, &o);
     }
-    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
-    assert_eq!(moving(&c), Vec::<String>::new(), "every run here has ended");
-    same_as_rebuilt(&c, "reviewed and claimed work, every run ended");
+    step(&c, "reviewed and met work, every run ended", &[], None);
 
-    // a delegation chain, each transition: a run event projects again only the open runs' items
+    // the reviewed work runs again (the Caretaker resumed): it moves, and so does its delegated
+    // review, which reads its parent's acts for the delegation that named its Persona
+    // (`status::persona`); never the met work that asked the verdicts' index (review F1)
+    let w2 = c.start(caretaker, &work);
+    step(&c, "reviewed work running again", &[&work, &review], Some((&w2, 1)));
+    c.end(caretaker, &w2);
+    step(&c, "reviewed work ended again", &[], None);
+
+    // a delegation chain: what moves is the delegation family of each open run -- its request,
+    // the requests above it (whose trees hold it) and the requests below it (each reads the acts
+    // of the requests that delegated it: the delegation naming its Persona, the chain it returns
+    // up). Nothing outside the family moves
     let root = c.request(&owner, caretaker, None, "Create me a magnet");
     let a = c.start(caretaker, &root);
-    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
-    assert_eq!(moving(&c), vec![root.clone()], "the owner's request is running");
-    assert_eq!(observed_only_pass(&c, &a, 1), 1, "a run event projects its item alone");
-    same_as_rebuilt(&c, "owner's request running");
+    step(&c, "owner's request running", &[&root], Some((&a, 2)));
 
     let mid = c.delegate(caretaker, magnet, &root, &a, "Create the Magnet");
     c.end(caretaker, &a);
     let b = c.start(magnet, &mid);
-    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
-    let held = moving(&c);
-    assert!(held.contains(&mid) && held.len() <= 2, "{held:?}");
-    assert!(observed_only_pass(&c, &b, 2) <= 2);
-    same_as_rebuilt(&c, "first-level child running");
+    step(&c, "first-level child running", &[&root, &mid], Some((&b, 3)));
 
     let leaf = c.delegate(magnet, dewey, &mid, &b, "Drive the UI");
     let d = c.start(dewey, &leaf);
     c.end(magnet, &b);
     let a2 = c.start(caretaker, &root);
-    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
-    let held = moving(&c);
-    assert!(held.len() <= 3, "only the chain's items: {held:?}");
-    assert!(observed_only_pass(&c, &d, 3) <= 3);
-    same_as_rebuilt(&c, "leaf running, the owner's request resumed");
+    step(
+        &c,
+        "leaf running, the owner's request resumed",
+        &[&root, &mid, &leaf],
+        Some((&d, 4)),
+    );
 
     c.end(caretaker, &a2);
     c.end(dewey, &d);
     let b2 = c.start(magnet, &mid);
-    let id = c.id("opr");
-    c.act(ActRecord {
-        id,
-        actor: magnet.into(),
-        act: "outcome-claimed".into(),
-        execution: Some(b2.1.clone()),
-        caused_by: Some(mid.clone()),
-        about: Some(Py::List(vec![Py::str(&mid)])),
-        detail: Some(pyjson::dict([("claimed_by", Py::str(&b2.1))])),
-        ..ActRecord::default()
-    });
+    step(&c, "leaf returned, its parent resumed", &[&root, &mid, &leaf], Some((&b2, 5)));
+    claimed_and_met(&mut c, magnet, &mid, &b2);
     c.end(magnet, &b2);
     let a3 = c.start(caretaker, &root);
+    step(&c, "the owner's request resumed last", &[&root, &mid, &leaf], Some((&a3, 6)));
+    claimed_and_met(&mut c, caretaker, &root, &a3);
     c.end(caretaker, &a3);
-    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
-    assert_eq!(moving(&c), Vec::<String>::new(), "the chain has ended");
-    same_as_rebuilt(&c, "every run ended");
+    step(&c, "every run ended", &[], None);
+
+    // NEVER UNDER-COUNTED: a verdict written later reaches the work it verifies -- by its kind --
+    // whether its review was delegated under the work or declares the work it reviews from
+    // elsewhere; what is kept stays what a rebuild holds
+    let verdict = |c: &mut Chain, on: &str, run: &(String, String), word: &str| {
+        let id = c.id("opr");
+        c.act(ActRecord {
+            id,
+            actor: reviewer.into(),
+            act: "review-verdict".into(),
+            execution: Some(run.1.clone()),
+            caused_by: Some(on.to_owned()),
+            about: Some(Py::List(vec![Py::str(on)])),
+            detail: Some(pyjson::dict([("verdict", Py::str(word))])),
+            ..ActRecord::default()
+        });
+    };
+    let r2 = c.start(reviewer, &review);
+    verdict(&mut c, &review, &r2, "fail");
+    c.end(reviewer, &r2);
+    step(&c, "a later verdict on the delegated review", &[], None);
+    let elsewhere = c.id("opr");
+    let turn = c.id("ent-turn");
+    c.act(ActRecord {
+        id: elsewhere.clone(),
+        actor: owner.clone(),
+        act: "expectation-recorded".into(),
+        turn: Some(turn),
+        about: Some(Py::List(vec![Py::str(reviewer)])),
+        detail: Some(
+            pyjson::loads(
+                &json!({"expects": "result", "request": "Review the thing again",
+                        "repository": {"review_of": work}})
+                .to_string(),
+            )
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    });
+    step(&c, "a review declared from elsewhere", &[], None);
+    let r3 = c.start(reviewer, &elsewhere);
+    verdict(&mut c, &elsewhere, &r3, "pass");
+    c.end(reviewer, &r3);
+    step(&c, "its verdict", &[], None);
+}
+
+/// `n` pieces of work, each run, delegated for review, met, with the reviewer's verdict.
+fn reviewed_and_met(c: &mut Chain, n: usize) -> Vec<String> {
+    let owner = c.owner.clone();
+    let mut works = Vec::new();
+    for k in 0..n {
+        let work = c.request(&owner, "ent-caretaker", None, &format!("Build part {k}"));
+        let w = c.start("ent-caretaker", &work);
+        let review = c.delegate("ent-caretaker", "ent-reviewer", &work, &w, "Review it");
+        claimed_and_met(c, "ent-caretaker", &work, &w);
+        c.end("ent-caretaker", &w);
+        let r = c.start("ent-reviewer", &review);
+        let id = c.id("opr");
+        c.act(ActRecord {
+            id,
+            actor: "ent-reviewer".into(),
+            act: "review-verdict".into(),
+            execution: Some(r.1.clone()),
+            caused_by: Some(review.clone()),
+            about: Some(Py::List(vec![Py::str(&review)])),
+            detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+            ..ActRecord::default()
+        });
+        c.end("ent-reviewer", &r);
+        works.push(work);
+    }
+    works
+}
+
+/// SCALE: what a run event projects again does not grow with how much met and reviewed work the
+/// Brain holds (ops-model-lag review 1, F3). With 2 and with 8 reviewed, met pieces of work, one
+/// of them running again projects again the same items at each of its events: its own and its
+/// review's -- never the other met work that asks the verdicts' index.
+#[test]
+fn a_run_event_projects_the_same_however_much_met_and_reviewed_work_there_is() {
+    let mut counted = Vec::new();
+    for n in [2, 8] {
+        let mut c = Chain::new(&format!("scale-{n}"), true);
+        c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+        let works = reviewed_and_met(&mut c, n);
+        step(&c, &format!("{n} reviewed and met, every run ended"), &[], None);
+        let again = c.start("ent-caretaker", &works[0]);
+        c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+        let mut events = Vec::new();
+        for e in 1..=3 {
+            events.push(observed_only_pass(&c, &again, e));
+        }
+        counted.push((n, events));
+        c.end("ent-caretaker", &again);
+        step(&c, &format!("{n}: ended again"), &[], None);
+    }
+    assert_eq!(counted[0].1, counted[1].1, "projected again per run event, by n: {counted:?}");
+    assert!(counted[0].1.iter().all(|k| *k <= 2), "{counted:?}");
 }

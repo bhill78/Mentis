@@ -391,6 +391,8 @@ pub(crate) struct ReadSet<'a> {
     pub(crate) contributions: &'a [std::sync::Arc<Contribution>],
     /// Runs read whose end the record holds though it was not read ([`Rec::close_runs`]).
     pub(crate) ended_runs: Option<&'a HashSet<String>>,
+    /// What a narrow read depends on in place of all it was handed ([`Rec::delegations_of`]).
+    pub(crate) depends: Option<&'a HashSet<String>>,
 }
 
 /// What a reading depends on, as the kept items count it (`work_items::kept`): the ids a write
@@ -444,6 +446,7 @@ impl Contribution {
             out.under.insert(format!("name:{e}"));
         }
         out.ends.extend(set.ended_runs.into_iter().flatten().cloned());
+        out.under.extend(set.depends.into_iter().flatten().cloned());
         for a in &set.details {
             if RUN_ENDS.contains(&a.act.as_str())
                 && let Some(started) = a.caused_by.as_deref()
@@ -552,6 +555,8 @@ pub(crate) struct Rec<'t, 's> {
     contributions: Vec<std::sync::Arc<Contribution>>,
     /// Runs read whose end the record holds though it was not read ([`Rec::close_runs`]).
     ended_runs: HashSet<String>,
+    /// What narrow reads depend on, in place of all they were handed ([`Rec::delegations_of`]).
+    depends: HashSet<String>,
     /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
     /// its request and its Turn's text), left here for the job.
     pub(crate) after: Option<(String, String)>,
@@ -622,6 +627,7 @@ impl<'t, 's> Rec<'t, 's> {
             shared_places: None,
             contributions: Vec::new(),
             ended_runs: HashSet::new(),
+            depends: HashSet::new(),
             after: None,
             rendered_after: None,
             refused: false,
@@ -670,11 +676,12 @@ impl<'t, 's> Rec<'t, 's> {
     /// RUNS READ WITHOUT THEIR ENDS, closed from the record: every run start among the children
     /// read whose end (an act naming it, [`Contribution`]'s ends) was not read too is asked of the
     /// record, so [`Contribution::settle`] says a run no end names only of a run the record has not
-    /// ended -- as Python's `_project` does, which reads every read node's descendants. Without
-    /// this, a reading that lists a request's acts (the review verdicts' index, a wait's children)
-    /// and never its runs' acts made every item it reached "moving": 3,460 of TEST's 7,221 items,
-    /// every one projected again at each change in what is observed of runs (ops-model-lag,
-    /// 2026-12-08).
+    /// ended, as Python's `_project` counts runs among the descendants it reads. Without this, a
+    /// reading that lists a request's acts (a wait's children, the Persona's delegation under a
+    /// parent) and never its runs' acts made the item "moving" for runs long ended; with the
+    /// review verdicts' index (whose runs no item reads now: `outcomes::verdict_index`) that was
+    /// 3,460 of TEST's 7,221 items, every one projected again at each change in what is observed
+    /// of runs (ops-model-lag, 2026-12-08).
     ///
     /// No dependency is added: an end written later names its start (`caused_by`), which the
     /// reading already depends on, having read it.
@@ -725,6 +732,7 @@ impl<'t, 's> Rec<'t, 's> {
         out.entries.extend(self.now.keys().map(String::as_str));
         out.contributions = &self.contributions;
         out.ended_runs = Some(&self.ended_runs);
+        out.depends = Some(&self.depends);
         out
     }
 
@@ -748,8 +756,6 @@ impl<'t, 's> Rec<'t, 's> {
                 let mut own = Rec::reading(&mut **scope, &root);
                 own.shared_places = shared;
                 let got = read(&mut own)?;
-                // as an item's own reading: unanswered, the runs stay as read (`kept.rs`)
-                let _ = own.close_runs();
                 let said = Contribution::of(&own.read_set());
                 Ok(Some((got, said)))
             }
@@ -888,6 +894,27 @@ impl<'t, 's> Rec<'t, 's> {
         let got = self.acts_shared(0, ACTS_CAUSED_BY, id)?;
         self.children.insert(id.to_owned(), got.clone());
         Ok(got)
+    }
+
+    /// The delegations under `parent` that name `child` (`work-delegated`, `child` in `about`), in
+    /// write order: what the Persona `child` wears is read from (`completion.is_review_work`,
+    /// `trunk_status._persona`). A NARROW READ: it depends on `child` alone -- a delegation written
+    /// later names it -- never on all of `parent`'s acts, which it is handed and which hold
+    /// `parent`'s runs. Reading them as children made every item that asked (and, through the
+    /// review verdicts' index, every met item) move with `parent`'s runs (ops-model-lag review 1).
+    pub(crate) fn delegations_of(&mut self, parent: &str, child: &str) -> R<Vec<Act>> {
+        self.depends.insert(child.to_owned());
+        let under = match self.children.get(parent) {
+            Some(held) => held.clone(),
+            None => self.acts_shared(0, ACTS_CAUSED_BY, parent)?,
+        };
+        let mut out = Vec::new();
+        for a in under {
+            if a.is("work-delegated") && a.about_has(child)? {
+                out.push(a);
+            }
+        }
+        Ok(out)
     }
 
     /// `acts_by`, read once for items projected at one position where acts are shared.

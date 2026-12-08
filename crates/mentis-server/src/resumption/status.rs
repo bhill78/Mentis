@@ -365,11 +365,7 @@ pub(crate) fn persona(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
     if let Some(exp) = rec.act(Some(expectation))?
         && let Some(parent) = exp.caused_by.filter(|p| !p.is_empty())
     {
-        for a in rec.children(&parent)? {
-            if a.is(DELEGATED) && a.about_has(expectation)? {
-                acts.push(a);
-            }
-        }
+        acts.extend(rec.delegations_of(&parent, expectation)?);
     }
     acts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
     Ok(match acts.last() {
@@ -1151,8 +1147,8 @@ pub(crate) fn trunk_status(
         && parent_exp.is("expectation-recorded")
     {
         let mut delegated_here = false;
-        for a in r.rec.children(parent)? {
-            if a.is(DELEGATED) && a.about_first()?.and_then(Py::as_str) == Some(expectation) {
+        for a in r.rec.delegations_of(parent, expectation)? {
+            if a.about_first()?.and_then(Py::as_str) == Some(expectation) {
                 delegated_here = true;
             }
         }
@@ -2104,10 +2100,8 @@ pub(crate) fn delegated(rec: &mut Rec<'_, '_>, expectation: &str, own: &[Act]) -
         }
     }
     for u in unders {
-        for a in rec.children(&u)? {
-            if a.is(DELEGATED) && a.about_has(expectation)? {
-                return Ok(true);
-            }
+        if !rec.delegations_of(&u, expectation)?.is_empty() {
+            return Ok(true);
         }
     }
     Ok(false)

@@ -998,7 +998,16 @@ fn newest_verdict(
     if let Some(index) = verdict_index(rec)? {
         // the same reading, done once for every item at this position
         let mut newest: Option<&Verdict> = None;
+        // A VERDICT WRITTEN LATER may verify this work: every kind's new act is placed by its kind
+        rec.contribute(index.kind.clone());
         for held in &index.verdicts {
+            // what this verdict's reading read counts for this item only where its answer could
+            // be about this work: the work its review is declared of or sits in, review or not
+            // (whether it is a review can change, with the Persona's name or the Turn's words),
+            // or where the record could not say
+            if held.potential.as_ref().is_none_or(|p| p.contains(&work.id)) {
+                rec.contribute(held.read.clone());
+            }
             let verdict = &held.act;
             if verdict
                 .actor
@@ -1022,8 +1031,6 @@ fn newest_verdict(
                 newest = Some(held);
             }
         }
-        // and this item depends on all of what that read, as if it had read it
-        rec.contribute(index.contribution.clone());
         return Ok(newest.map(|held| held.act.clone()));
     }
     let mut newest: Option<Act> = None;
@@ -1065,16 +1072,27 @@ fn newest_verdict(
 }
 
 /// The review verdicts of a Brain, each with the work it may verify: what `newest_verdict` reads of
-/// every one before it keeps the newest for one work, with what that read.
+/// every one before it keeps the newest for one work, with what each one's reading read.
+///
+/// PER VERDICT, NOT AS A WHOLE (ops-model-lag review 1): an item that asks depends on the reading
+/// of each verdict whose answer could be about it, and on the kind (a verdict written later), never
+/// on everything every verdict's reading read -- that made each of TEST's ~1,100 met items depend
+/// on every reviewed work's acts, its runs among them.
 pub(crate) struct VerdictIndex {
     verdicts: Vec<Verdict>,
-    contribution: std::sync::Arc<crate::artifacts::Contribution>,
+    /// A `review-verdict` written later: `kind:review-verdict` (`current_work::item_refs`).
+    kind: std::sync::Arc<crate::artifacts::Contribution>,
 }
 
 struct Verdict {
     act: Act,
     /// The work the verdict's review is declared of or sits in; why the record cannot say.
     targets: Result<Vec<String>, &'static str>,
+    /// The work it would verify were its request a review (declared, or enclosing), whether it is
+    /// one or not; `None` where the record could not say.
+    potential: Option<Vec<String>>,
+    /// What this verdict's reading read.
+    read: std::sync::Arc<crate::artifacts::Contribution>,
 }
 
 /// The verdicts' index at this reading's position, read once for every item projected there.
@@ -1088,17 +1106,39 @@ fn verdict_index(
     if let Some(held) = shared.verdicts_at(position) {
         return Ok(Some(held));
     }
-    let read = rec.scratch_read(|own| {
-        let mut verdicts = Vec::new();
-        for verdict in own.of_kind("review-verdict")? {
-            let targets = (|| -> R<Vec<String>> {
-                let request = verdict
-                    .about_first()?
+    let mut verdicts = Vec::new();
+    // which verdicts there are: the kind, read once (a later one is placed by its kind)
+    let Some((all, _)) = rec.scratch_read(|own| own.of_kind("review-verdict"))? else {
+        return Ok(None);
+    };
+    for verdict in all {
+        // each verdict read on its own, so what it read is its own
+        let read = rec.scratch_read(|own| {
+            let request = verdict
+                .about_first()?
+                .and_then(Py::as_str)
+                .or(verdict.caused_by.as_deref())
+                .map(str::to_owned);
+            let Some(review) = own.expectation(request.as_deref())? else {
+                return Ok((Ok(Vec::new()), Some(Vec::new())));
+            };
+            // the work it would verify were it a review; `None`: the record can't say
+            let potential = (|| -> R<Vec<String>> {
+                let declared = review
+                    .detail_get("repository")?
+                    .and_then(|repo| repo.get("review_of"))
                     .and_then(Py::as_str)
-                    .or(verdict.caused_by.as_deref());
-                let Some(review) = own.expectation(request)? else {
-                    return Ok(Vec::new());
-                };
+                    .map(str::to_owned);
+                let enclosing = enclosing_work(own, &review)?;
+                Ok(declared.into_iter().chain(enclosing).collect())
+            })();
+            let potential = match potential {
+                Ok(potential) => Some(potential),
+                Err(crate::artifacts::Stop::Forward(_)) => None,
+                Err(other) => return Err(other),
+            };
+            // what it verifies, as `completion.verdict_index` says (unchanged)
+            let targets = (|| -> R<Vec<String>> {
                 if !native_review_request(own, &review)? {
                     return Ok(Vec::new());
                 }
@@ -1115,16 +1155,23 @@ fn verdict_index(
                 Err(crate::artifacts::Stop::Forward(why)) => Err(why),
                 Err(other) => return Err(other),
             };
-            verdicts.push(Verdict { act: verdict, targets });
-        }
-        Ok(verdicts)
-    })?;
-    let Some((verdicts, said)) = read else {
-        return Ok(None);
-    };
+            Ok((targets, potential))
+        })?;
+        let Some(((targets, potential), read)) = read else {
+            return Ok(None);
+        };
+        verdicts.push(Verdict {
+            act: verdict,
+            targets,
+            potential,
+            read: std::sync::Arc::new(read),
+        });
+    }
+    let mut kind = crate::artifacts::Contribution::default();
+    kind.under.insert("kind:review-verdict".to_owned());
     let index = std::sync::Arc::new(VerdictIndex {
         verdicts,
-        contribution: std::sync::Arc::new(said),
+        kind: std::sync::Arc::new(kind),
     });
     shared.keep_verdicts(position, index.clone());
     Ok(Some(index))
@@ -1147,11 +1194,7 @@ pub(crate) fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool>
         && let Some(parent) = exp.caused_by.as_deref().filter(|p| !p.is_empty())
     {
         // `persona = detail.get("persona") or persona` over every such delegation, in write order.
-        for delegated in rec
-            .children(parent)?
-            .into_iter()
-            .filter(|act| act.is(DELEGATED))
-        {
+        for delegated in rec.delegations_of(parent, &exp.id)? {
             if delegated.about_first()?.and_then(Py::as_str) == Some(&exp.id)
                 && let Some(named) = delegated.detail_get("persona")?.filter(|p| p.truthy())
             {

@@ -1,9 +1,16 @@
 //! MEASUREMENT ONLY: how far the kept current work falls behind the record while agents work, on a
 //! COPY of a Brain (never a live one: it writes).
 //!
-//!     cargo run --release -p mentis-server --example current_work_lag -- <brain copy> <replay.json> [speed]
+//!     cargo run --release -p mentis-server --example current_work_lag -- --copy-ok <brain copy> [speed] < replay.json
 //!
-//! `replay.json`: rows a Brain recorded in a window (entries, acts, deliveries, in recorded order),
+//! It refuses without `--copy-ok`, and always refuses a live environment's Brain: one under an
+//! environment root (`Mentis-env`, `%LOCALAPPDATA%\Mentis`) or one a server has said it serves
+//! (`.mentis.serve.json`). A copy made with the SQLite backup API carries none of these.
+//!
+//! It opens no file by path of its own: the Brain only through the record's doors (`Brain::open`,
+//! `Writer::open`), the replay from its standard input.
+//!
+//! The replay (standard input): rows a Brain recorded in a window (entries, acts, deliveries, in recorded order),
 //! exported from a copy. They are written again through the record's one writer with fresh ids
 //! (every id, execution and operation key the window made is renamed; what they name from before
 //! the window -- participants, the owner, grants -- is kept), at the window's own pace divided by
@@ -69,12 +76,43 @@ fn position(reader: &dyn RecordReader) -> Position {
     reader.read_scope(ReadClass::Foreground).unwrap().position()
 }
 
+/// Why `root` is not a Brain this may write: a live environment's, or one a server serves.
+fn live(root: &std::path::Path) -> Option<String> {
+    let full = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if full
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("Mentis-env"))
+    {
+        return Some(format!("{} is under an environment root (Mentis-env)", full.display()));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let mentis = std::path::Path::new(&local).join("Mentis");
+        let mentis = std::fs::canonicalize(&mentis).unwrap_or(mentis);
+        if full.starts_with(&mentis) {
+            return Some(format!("{} is under {}", full.display(), mentis.display()));
+        }
+    }
+    if root.join(".mentis.serve.json").exists() {
+        return Some(format!("a server says it serves {} (.mentis.serve.json)", full.display()));
+    }
+    None
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) != Some("--copy-ok") {
+        eprintln!("refused: this writes to the Brain it is given; pass --copy-ok <a Brain COPY>");
+        std::process::exit(2);
+    }
+    args.next();
     let root = PathBuf::from(args.next().expect("a Brain COPY's directory"));
-    let replay = args.next().expect("a replay file");
+    if let Some(why) = live(&root) {
+        eprintln!("refused: {why}; only a copy outside every environment is written");
+        std::process::exit(2);
+    }
     let speed: f64 = args.next().map_or(1.0, |s| s.parse().unwrap());
-    let rows: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&replay).unwrap()).unwrap();
+    let rows: Vec<Value> =
+        serde_json::from_str(&std::io::read_to_string(std::io::stdin()).unwrap()).unwrap();
 
     // -- what the window made, renamed -------------------------------------------------------
     let tag = format!("{:x}", (wall() * 1000.0) as u64 % 0xffffff);
