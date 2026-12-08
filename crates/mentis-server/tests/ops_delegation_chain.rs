@@ -263,6 +263,31 @@ impl Chain {
         serde_json::from_str(&body).unwrap()
     }
 
+    /// What `brief` lists as outstanding work for `participant`'s run of `expectation`.
+    fn briefed(&self, participant: &str, expectation: &str) -> Vec<String> {
+        let asker = mentis_server::brief_op::Asker {
+            participant: Some(participant.into()),
+            conversation: Some(self.conversation.clone()),
+            expectation: Some(expectation.into()),
+        };
+        let mut args = serde_json::Map::new();
+        args.insert("conversation".into(), json!(self.conversation));
+        let got = mentis_server::brief_op::answered(
+            &args,
+            &*self.ctx.record,
+            &self.ctx.current_work,
+            &self.root,
+            &asker,
+        )
+        .unwrap_or_else(|e| panic!("brief: {e}"));
+        let body: Value = serde_json::from_str(&got.dumps()).unwrap();
+        let rows = body
+            .pointer("/prepared/ids/outstanding_work")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("a brief with no outstanding_work: {body}"));
+        rows.iter().map(|r| r.as_str().unwrap().to_owned()).collect()
+    }
+
     fn detail(&self, id: &str) -> Option<Value> {
         mentis_server::handlers::work::detail_json(
             &*self.ctx.record,
@@ -385,6 +410,11 @@ fn chain(mut c: Chain) {
         &[(&leaf, "running", "in_flight"), (&mid, "waiting-on-child", "in_flight")],
     );
     let a2 = c.start(caretaker, &root);
+    // the resumed parent's brief lists work in its own right (`work.is_trunk`), as before:
+    // never the leaf delegated request, an Operations Work item that is its parent's to carry
+    // (ops-delegated review B1); Magnet-Caretaker's request delegated work of its own, so it is
+    let briefed = c.briefed(caretaker, &root);
+    assert_eq!(briefed, vec![root.clone(), mid.clone()], "leaf {leaf}");
     c.expect(
         "the owner's request resumed while the leaf still runs",
         &[
@@ -534,4 +564,106 @@ fn the_record_is_never_held_behind_a_slow_round_of_git() {
         c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
     }
     assert_eq!(c.ctx.current_work.stats().git_left, 0, "the round ended");
+}
+
+/// One owner decision asked under the leaf of a delegation chain counts once in the board's
+/// `needs_you`, and is linked to the Work it was asked under (review N2): the leaf, the request
+/// that delegated it and the owner's request each hold it in their trees.
+#[test]
+fn one_decision_under_a_delegated_request_counts_once() {
+    let mut c = Chain::new("one-decision", true);
+    let owner = c.owner.clone();
+    let (caretaker, magnet, dewey) = ("ent-caretaker", "ent-magnet", "ent-dewey");
+    let root = c.request(&owner, caretaker, None, "Create me a magnet");
+    let a = c.start(caretaker, &root);
+    let mid = c.delegate(caretaker, magnet, &root, &a, "Create the Magnet");
+    c.end(caretaker, &a);
+    let b = c.start(magnet, &mid);
+    let leaf = c.delegate(magnet, dewey, &mid, &b, "Drive the UI");
+    c.end(magnet, &b);
+    let d = c.start(dewey, &leaf);
+    // Dewey asks the owner, under its own request, and its run ends waiting on the answer
+    let id = c.id("opr");
+    let turn = c.id("ent-turn");
+    let decision = c.act(ActRecord {
+        id,
+        actor: dewey.into(),
+        act: "expectation-recorded".into(),
+        turn: Some(turn),
+        caused_by: Some(leaf.clone()),
+        about: Some(Py::List(vec![Py::str(&owner)])),
+        detail: Some(
+            pyjson::loads(
+                &json!({"expects": "decision", "question": "Which URL is the live Mentis?",
+                        "request": "Which URL is the live Mentis?"})
+                .to_string(),
+            )
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    });
+    c.end(dewey, &d);
+    let board = c.board();
+    let items = board["mentis"]["items"].as_array().unwrap();
+    let needs: Vec<_> = items
+        .iter()
+        .filter(|i| i["group"] == "needs_you")
+        .map(|i| i["expectation"].as_str().unwrap())
+        .collect();
+    assert!(needs.contains(&leaf.as_str()), "{needs:?}");
+    assert_eq!(
+        board["mentis"]["native_counts"]["needs_you"],
+        json!(1),
+        "one decision ({decision}) under {needs:?}"
+    );
+    let with_it: Vec<_> = items
+        .iter()
+        .filter(|i| {
+            i["decisions"].as_array().is_some_and(|d| d.iter().any(|d| d["expectation"] == decision))
+        })
+        .map(|i| i["expectation"].as_str().unwrap())
+        .collect();
+    assert!(with_it.is_empty() || with_it == [leaf.as_str()], "linked to {with_it:?}");
+}
+
+/// The server's own `KeptItems::git_moved_within` (review N7), on this repository: it asks at
+/// least one item however small the bound, stops once the bound has passed, asks every item
+/// with no bound, and names as moved exactly the items git now answers otherwise.
+#[test]
+fn the_servers_git_asking_keeps_its_bound_and_its_answers() {
+    use mentis_ops::current_work::items::{GitAsked, GitQuestion, Projected, Projector};
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let repo = repo.to_string_lossy().into_owned();
+    // HEAD as the repository's files say it now (no git process)
+    let mentis_server::git_read::Answer::Is(head) = mentis_server::git_read::tip(&repo, "HEAD")
+    else {
+        panic!("this repository's HEAD could not be read");
+    };
+    let item = |id: &str, said: &str| {
+        Arc::new(Projected {
+            id: id.into(),
+            item: Ok(Py::None),
+            under: Default::default(),
+            due: None,
+            moves: false,
+            git: vec![GitAsked {
+                question: GitQuestion::Tip { repo: repo.clone(), rev: "HEAD".into() },
+                said: said.into(),
+            }],
+            scope: Vec::new(),
+        })
+    };
+    // what git said, in `git_read`'s words: its answer, debug-printed
+    let said = format!("{:?}", mentis_server::git_read::Answer::Is(head.clone()));
+    let asked = vec![
+        item("still", &said),
+        item("moved", r#"Is("0000000000000000000000000000000000000000")"#),
+        item("still-2", &said),
+    ];
+    let kept = mentis_server::work_items::KeptItems::new(fresh("git-bound"));
+    let (moved, n) = kept.git_moved_within(&asked, std::time::Duration::MAX);
+    assert_eq!((moved, n), (vec!["moved".to_owned()], 3));
+    let (moved, n) = kept.git_moved_within(&asked, std::time::Duration::ZERO);
+    assert_eq!((moved, n), (Vec::<String>::new(), 1), "one asked, however small the bound");
+    assert_eq!(kept.git_moved(&asked), vec!["moved".to_owned()]);
 }

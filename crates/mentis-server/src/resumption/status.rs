@@ -261,18 +261,23 @@ fn runs<'a>(
     // that MARS reports running, is observed in progress whatever its handle's liveness says
     // (`runtime["runs"]` is what decides "running", `web._runtime_observation`). ops-delegated: a
     // child whose run the front held and reported running read "started-no-end".
+    // As Python's `_runs`: nothing is observed where no handle could be asked (`instances` None).
     let live = |a: &Act| -> bool {
-        observed.instances.as_ref().is_some_and(|i| {
-            a.execution
-                .as_deref()
-                .and_then(|e| i.get(e))
-                .is_some_and(|l| LIVE.contains(&l.as_str()))
-        }) || observed.runs.as_ref().is_some_and(|runs| {
+        let Some(instances) = observed.instances.as_ref() else {
+            return false;
+        };
+        let by_handle = a
+            .execution
+            .as_deref()
+            .and_then(|e| instances.get(e))
+            .is_some_and(|l| LIVE.contains(&l.as_str()));
+        let by_run = observed.runs.as_ref().is_some_and(|runs| {
             runs.get(&a.id).is_some_and(|o| {
                 o.get("running").is_some_and(Py::truthy)
                     && o.get("ended_at").is_none_or(|e| matches!(e, Py::None))
             })
-        })
+        });
+        by_handle || by_run
     };
     let open: Vec<&Act> = unended
         .iter()

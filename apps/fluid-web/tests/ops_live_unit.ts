@@ -137,6 +137,12 @@ ok(workspaceSource.includes('onAnswered={source.refresh}'), 'and the host reads 
   const behind = snap([item('opr-1')], { fetched_at: new Date(1_000_000).toISOString(), model: { behind: true, why: 'behind', changes_behind: 54, model_position: '10.100.5', record_position: '13.150.6' } })
   eq(opsFreshness(behind, 1_005_000, false, null), { label: 'Behind · 54 changes', tone: 'stale' })
   eq(modelLag(behind)?.words, 'The Work model was 54 record changes behind the record when this was read; counts and states may lag.')
+  // review N4: a round asking git again is said beside the lag, never as the record being behind
+  const checking = snap([], { fetched_at: new Date(1_000_000).toISOString(), model: { behind: false, git_items_left: 12 } })
+  eq(modelLag(checking), { label: 'Checking git · 12', words: 'Merges and deploys are still being checked for 12 Work items; their stage may lag.' })
+  eq(opsFreshness(checking, 1_005_000, false, null).label, 'Live · 5s', 'the record is current: Live')
+  const both = snap([], { model: { behind: true, why: 'behind', changes_behind: 3, git_items_left: 1 } })
+  eq(modelLag(both)?.words, 'The Work model was 3 record changes behind the record when this was read; counts and states may lag. Merges and deploys are still being checked for 1 Work item; their stage may lag.')
   const rebuilding = snap([], { model: { behind: true, why: 'failed', changes_behind: null } })
   eq(opsFreshness(rebuilding, 1_005_000, false, null), { label: 'Rebuilding', tone: 'stale' })
   eq(opsFreshness(snap([], { model: { behind: false } }), 1_005_000, false, null).label, 'Live · 5s', 'not behind: Live')

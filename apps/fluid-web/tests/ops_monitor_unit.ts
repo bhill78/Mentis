@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import Monitor, { monitorData, monitorTiming, monitorShortcut } from '../src/quiet2/ops/Monitor'
+import Monitor, { monitorData, monitorTiming, monitorShortcut, runTitle, runPersona } from '../src/quiet2/ops/Monitor'
 import type { OpsSnapshot, OpsWorkItem } from '../src/quiet2/ops/contract'
 let checks = 0
 const check = (condition: unknown, label: string) => { assert.ok(condition, label); checks++ }
@@ -52,4 +52,13 @@ const delegated = structuredClone(snapshot)
 delegated.mentis.working = { open: [{ runtime: 'claude', persona_name: 'Caretaker', name: 'Magnet-Caretaker', words: 'running' }] } as never
 const named = renderToStaticMarkup(createElement(Monitor, { snapshot: delegated, onBack() {}, onInspect() {} }))
 check(named.includes('<div class="q-mon-row-title">Magnet-Caretaker</div>') && named.includes('<span>Caretaker</span>'), 'run named by its Participant, Persona beside it')
+// a Participant /api/working could not name ("?") reads as its Persona; a name equal to its Persona
+// is shown once (review N6)
+check(runTitle({ name: '?', persona_name: 'Builder', run: 'opr-1' }) === 'Builder' && runPersona({ name: '?', persona_name: 'Builder' }) === null, 'unnamed Participant falls back to its Persona')
+check(runTitle({ name: 'Caretaker', persona_name: 'Caretaker' }) === 'Caretaker' && runPersona({ name: 'Caretaker', persona_name: 'Caretaker' }) === null, 'a name equal to its Persona shown once')
+check(runTitle({ run: 'opr-2' }) === 'opr-2', 'neither held: the run')
+const same = structuredClone(snapshot)
+same.mentis.working = { open: [{ runtime: 'claude', persona_name: 'Caretaker', name: 'Caretaker', words: 'running' }] } as never
+const once = renderToStaticMarkup(createElement(Monitor, { snapshot: same, onBack() {}, onInspect() {} }))
+check(!once.includes('<span>Caretaker</span>'), 'Persona not repeated beside an equal name')
 console.log(`ops_monitor_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)

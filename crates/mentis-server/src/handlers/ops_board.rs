@@ -556,15 +556,17 @@ pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Val
     (out, page)
 }
 
-/// Which Work each open Needs You decision was asked under: the trunk whose tree holds the
-/// decision's expectation. A kept-model read, no history scan.
+/// Which Work each open Needs You decision was asked under: of the Work items whose tree holds
+/// the decision's expectation, the innermost (the one whose tree is smallest -- a delegated
+/// request is a Work item inside its parent's tree, ops-delegated review N2), the first written
+/// where two are alike. A kept-model read, no history scan.
 fn decisions_under(
     model: &mentis_ops::current_work::Model,
     wanted: &BTreeSet<String>,
 ) -> BTreeMap<String, String> {
-    let mut under = BTreeMap::new();
+    let mut under: BTreeMap<String, (usize, String)> = BTreeMap::new();
     if wanted.is_empty() {
-        return under;
+        return BTreeMap::new();
     }
     for trunk in model.trunks.in_order() {
         let Some(p) = model.items.get(&trunk.id) else {
@@ -572,13 +574,47 @@ fn decisions_under(
         };
         for below in &p.scope {
             if below.act == "expectation-recorded" && wanted.contains(&below.id) {
-                under
-                    .entry(below.id.clone())
-                    .or_insert_with(|| trunk.id.clone());
+                match under.get(&below.id) {
+                    Some((size, _)) if *size <= p.scope.len() => {}
+                    _ => {
+                        under.insert(below.id.clone(), (p.scope.len(), trunk.id.clone()));
+                    }
+                }
             }
         }
     }
-    under
+    under.into_iter().map(|(d, (_, w))| (d, w)).collect()
+}
+
+/// The Work items in `needs_you` counted so that each open decision counts once (review N2): an
+/// item whose tree holds an open Needs You decision counts only where that decision is asked
+/// ([`decisions_under`]); one that needs you for anything else counts as itself.
+fn needs_you_once(
+    model: &mentis_ops::current_work::Model,
+    work: &Py,
+    wanted: &BTreeSet<String>,
+    under: &BTreeMap<String, String>,
+) -> i64 {
+    let asked_under: BTreeSet<&str> = under.values().map(String::as_str).collect();
+    let mut n = 0;
+    for item in work.get("items").and_then(Py::as_list).unwrap_or(&[]) {
+        if item.get("group").and_then(Py::as_str) != Some("needs_you") {
+            continue;
+        }
+        let Some(id) = item.get("expectation").and_then(Py::as_str) else {
+            n += 1;
+            continue;
+        };
+        let holds_one = model.items.get(id).is_some_and(|p| {
+            p.scope
+                .iter()
+                .any(|b| b.act == "expectation-recorded" && wanted.contains(&b.id))
+        });
+        if !holds_one || asked_under.contains(id) {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The question a Needs You row asks, as the hygiene surface words it.
@@ -1013,7 +1049,15 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         observes: context.current_work.observes(),
     };
     let (read, model_behind) = read_model(&context.current_work, &*context.record, |model| {
-        overview(model, &asked).map(|work| (work, decisions_under(model, &decision_ids)))
+        overview(model, &asked).map(|mut work| {
+            let under = decisions_under(model, &decision_ids);
+            let once = needs_you_once(model, &work, &decision_ids, &under);
+            if let Some(mut counts) = work.get("counts").cloned() {
+                counts.set("needs_you", Py::int(once));
+                work.set("counts", counts);
+            }
+            (work, under)
+        })
     });
     let (work, under) = match read {
         Some(Ok((py, under))) => match value(&py) {
@@ -1027,6 +1071,19 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     let mut warnings = Vec::new();
     if let Some(lag) = &model_behind {
         warnings.push(lag.words());
+    }
+    // The model's lag, and -- where a round asking git again is under way -- how many items' stage
+    // (merged, deployed) it has still to ask, beside it: a merge or deploy writes nothing, so it
+    // reaches those items only as the round does (ops-delegated review N4)
+    let mut model_label = model_behind
+        .as_ref()
+        .map(ModelLag::json)
+        .unwrap_or(json!({"behind":false}));
+    let git_left = context
+        .current_work
+        .with(|m| m.map_or(0, |m| m.git_left.len()));
+    if git_left > 0 {
+        model_label["git_items_left"] = json!(git_left);
     }
     let mut cut = false;
     let mut limitations: Vec<String> = vec![
@@ -1604,7 +1661,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             "history_total":page["history_total"],"history_returned":page["history_returned"],
             "pages":"history","next_offset":page["next_offset"],"enriched":enriched,
             "has_more":page["has_more"],"offset_bound":OFFSET_MOST},
-        "evidence_truncated":cut,"model":model_behind.as_ref().map(ModelLag::json).unwrap_or(json!({"behind":false}))},
+        "evidence_truncated":cut,"model":model_label},
         "mentis":{"items":items,"conversations":conversations,"participants":people,"workflows":workflows,"counts":counts,
             "native_counts":work["counts"],"scope":work["scope"],"needs_you_hygiene":hygiene,"guard":guard,
             "machines_inventory":inventory,"working":working_view,"jobs":jobs_view},

@@ -87,7 +87,8 @@ export function opsFreshness(snapshot: OpsSnapshot | null, now: number, paused: 
   if (!snapshot) return error ? { label: /timed out/i.test(error) ? 'Timed out · retrying' : 'Busy · retrying', tone: 'connecting' } : { label: 'Loading…', tone: 'connecting' }
   if (snapshot.meta.instance_reachable === false) return { label: 'Offline', tone: 'offline' }
   // The Work model was read as it stood, behind the record: never shown as Live (review R1).
-  const lag = modelLag(snapshot)
+  // (a round asking git again is said in the notes, `modelLag`; the record itself is current)
+  const lag = recordLag(snapshot)
   if (lag) return { label: lag.label, tone: 'stale' }
   if (error) return { label: age === null ? 'Read failed' : `Read failed · showing ${old(age)} old`, tone: 'stale' }
   if (paused) return { label: age === null ? 'Paused' : `Paused · ${old(age)} old`, tone: 'stale' }
@@ -133,6 +134,19 @@ export function opsStatus(s: SourceView): { kind: 'loading' | 'retrying' | 'paus
 
 /** The snapshot's measured Work-model lag (`meta.model`), when it was read behind the record. */
 export function modelLag(snapshot: OpsSnapshot | null): { label: string; words: string } | null {
+  const lag = recordLag(snapshot)
+  const m = snapshot?.meta.model as { git_items_left?: unknown } | undefined
+  const left = typeof m?.git_items_left === 'number' && m.git_items_left > 0 ? m.git_items_left : null
+  if (left === null) return lag
+  // A merge or deploy writes nothing to the record: it reaches a Work item's stage only when its
+  // repository is asked again, a round at a time (ops-delegated review N4)
+  const git = `Merges and deploys are still being checked for ${left} Work item${left === 1 ? '' : 's'}; their stage may lag.`
+  return lag
+    ? { label: lag.label, words: `${lag.words} ${git}` }
+    : { label: `Checking git · ${left}`, words: git }
+}
+
+function recordLag(snapshot: OpsSnapshot | null): { label: string; words: string } | null {
   const m = snapshot?.meta.model as { behind?: unknown; why?: unknown; changes_behind?: unknown } | undefined
   if (!m || m.behind !== true) return null
   const n = typeof m.changes_behind === 'number' ? m.changes_behind : null

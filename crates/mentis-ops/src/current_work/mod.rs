@@ -87,6 +87,40 @@ pub struct Model {
     pub relations: Arc<Relations>,
 }
 
+/// What one pass asks git again ([`Model::git_plan`]).
+#[derive(Debug)]
+pub struct GitPlan {
+    /// The items to ask, in order: the round's leftovers still held, or every item that asked git
+    /// when a round begins.
+    pub asking: Vec<Arc<items::Projected>>,
+    /// A round begins with this pass.
+    pub round: bool,
+    /// What is left of the round is written back after this pass.
+    pub due: bool,
+}
+
+impl Model {
+    /// What a pass at `clock` asks git again. A round's leftovers are written back even when none
+    /// of them is held any more (all forgotten, e.g. by a permanent deletion): else that round
+    /// never ends and no round begins again (ops-delegated review N1).
+    pub fn git_plan(&self, clock: f64) -> GitPlan {
+        let round = self.git_left.is_empty() && clock - self.git_at >= items::GIT_S;
+        let asking = if round {
+            self.items.git()
+        } else {
+            self.git_left
+                .iter()
+                .filter_map(|id| self.items.get(id).cloned())
+                .collect()
+        };
+        GitPlan {
+            asking,
+            round,
+            due: round || !self.git_left.is_empty(),
+        }
+    }
+}
+
 /// What the keeper has done since it started.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -433,21 +467,9 @@ impl CurrentWork {
         // what items asked it, and those whose answer differs are projected again. A pass asks for
         // at most `GIT_PASS_MOST`; the round goes on where it stopped in the passes after, so the
         // record's writes are never held back behind the repositories (ops-delegated D3)
-        let (asking, round): (Vec<Arc<items::Projected>>, bool) = self.with(|model| {
-            let model = model.expect("an update is asked only of a model");
-            let round = model.git_left.is_empty() && clock - model.git_at >= items::GIT_S;
-            let asking = if round {
-                model.items.git()
-            } else {
-                model
-                    .git_left
-                    .iter()
-                    .filter_map(|id| model.items.get(id).cloned())
-                    .collect()
-            };
-            (asking, round)
+        let GitPlan { asking, round, due: git_due } = self.with(|model| {
+            model.expect("an update is asked only of a model").git_plan(clock)
         });
-        let git_due = round || !asking.is_empty();
         // asked before any scope is open: git's answers take what the repositories take
         let asked_at = Instant::now();
         let (git, asked_n): (Vec<String>, usize) = match self.projector() {
@@ -909,4 +931,27 @@ fn item_refs(
         push(execution.as_deref(), &mut out);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod git_round_tests {
+    use super::*;
+
+    /// A round whose leftovers are no longer held still ends: the pass is due, asks nothing, and
+    /// what it writes back is empty, so the next round can begin (review N1).
+    #[test]
+    fn a_round_whose_leftovers_are_all_forgotten_still_ends() {
+        let model = Model {
+            git_at: 100.0,
+            git_left: vec!["opr-gone".into()],
+            ..Model::default()
+        };
+        let plan = model.git_plan(101.0);
+        assert!(plan.asking.is_empty() && !plan.round && plan.due, "{plan:?}");
+        let idle = Model { git_at: 100.0, ..Model::default() };
+        let plan = idle.git_plan(101.0);
+        assert!(!plan.round && !plan.due, "{plan:?}");
+        let plan = idle.git_plan(100.0 + items::GIT_S);
+        assert!(plan.round && plan.due, "{plan:?}");
+    }
 }

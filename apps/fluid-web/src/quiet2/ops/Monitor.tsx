@@ -23,6 +23,17 @@ export function monitorData(snapshot: OpsSnapshot | null) {
     machines, linked, slotsUsed: sum('slots_used'), slotsTotal: sum('slots_total'),
   }
 }
+/** A live run's title: the Participant running it, where `/api/working` could name them (it says
+ * "?" where it could not), else its Persona, else the run (ops-delegated D5, review N6). */
+export function runTitle(r: Record<string, unknown>): unknown {
+  const named = typeof r.name === 'string' && r.name && r.name !== '?' ? r.name : null
+  return named ?? r.persona_name ?? r.run
+}
+/** The Persona beside the title, only where the title is the Participant and the two differ. */
+export function runPersona(r: Record<string, unknown>): string | null {
+  const title = runTitle(r)
+  return typeof r.persona_name === 'string' && r.persona_name && title !== r.persona_name && title === r.name ? r.persona_name : null
+}
 export function monitorTiming(fetched: string | undefined, now: number, paused: boolean, hidden: boolean, nextRefreshAt?: number | null) {
   const at = fetched ? Date.parse(fetched) : NaN
   const age = Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / 1000)) : null
@@ -118,7 +129,7 @@ export default function Monitor(props: MonitorProps) {
     {props.status}
     {fullscreenError && <div role="status">{fullscreenError}</div>}
     <div className="q-mon-ribbon">{kpis.map((k) => <div className="q-mon-kpi" key={k.label}><div className="q-mon-kpi-val" style={{ color: `var(${k.color})` }}>{k.value}</div><div className="q-mon-kpi-lbl">{k.label}</div><div className="q-mon-kpi-sub">{k.sub}</div></div>)}</div>
-    <div className="q-mon-grid"><Panel title="Active Execution & Live Agents" count={snapshot ? `${ge}${data.active.length + data.openRuns.length + data.runningJobs.length}` : undefined}>{data.openRuns.map((r, i) => <div className="q-mon-row" key={`run:${i}`}><div className="q-mon-row-title">{words(r.name ?? r.persona_name ?? r.run)}</div><div className="q-mon-row-meta"><span className="mono">{words(r.runtime)}</span>{r.name && r.persona_name ? <span>{words(r.persona_name)}</span> : null}<span>{words(r.words ?? r.state)}</span></div></div>)}{data.runningJobs.map((j, i) => <div className="q-mon-row" key={`job:${i}`}><div className="q-mon-row-title">Job {words(j.operation)}</div><div className="q-mon-row-meta">{words(record(record(snapshot?.mentis.machines_inventory).node_labels)[words(j.node)] ?? j.node)} · {numeric(j.cpus)} CPU</div></div>)}{data.active.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.active.length && !data.openRuns.length && !data.runningJobs.length && <div className="q-empty">{snapshot ? none('No active executions right now.') : 'No snapshot returned.'}</div>}</Panel>
+    <div className="q-mon-grid"><Panel title="Active Execution & Live Agents" count={snapshot ? `${ge}${data.active.length + data.openRuns.length + data.runningJobs.length}` : undefined}>{data.openRuns.map((r, i) => <div className="q-mon-row" key={`run:${i}`}><div className="q-mon-row-title">{words(runTitle(r))}</div><div className="q-mon-row-meta"><span className="mono">{words(r.runtime)}</span>{runPersona(r) ? <span>{words(runPersona(r))}</span> : null}<span>{words(r.words ?? r.state)}</span></div></div>)}{data.runningJobs.map((j, i) => <div className="q-mon-row" key={`job:${i}`}><div className="q-mon-row-title">Job {words(j.operation)}</div><div className="q-mon-row-meta">{words(record(record(snapshot?.mentis.machines_inventory).node_labels)[words(j.node)] ?? j.node)} · {numeric(j.cpus)} CPU</div></div>)}{data.active.slice(0, 6).map((w) => <WorkRow key={w.expectation} item={w} onInspect={onInspect} />)}{!data.active.length && !data.openRuns.length && !data.runningJobs.length && <div className="q-empty">{snapshot ? none('No active executions right now.') : 'No snapshot returned.'}</div>}</Panel>
       <Panel title="Actionable Owner Decisions" count={ny ? data.decisions.length : undefined}>{data.decisions.slice(0, 6).map((r, i) => {
         const row = <><div className="q-mon-row-title">{r.question.slice(0, 96)}</div><div className="q-mon-row-meta"><span>{r.conversation_name}</span><span className="mono">{duration(r.age_s)}</span></div></>
         return r.work_expectation || (r.conversation && props.onOpenConversation) ? <button type="button" className="q-mon-row" key={i} onClick={() => r.work_expectation ? onInspect(r.work_expectation) : props.onOpenConversation?.(r.conversation!, r.post ?? r.turn, true)}>{row}</button> : <div className="q-mon-row" key={i}>{row}</div>
