@@ -84,7 +84,7 @@ export function opsFreshness(snapshot: OpsSnapshot | null, now: number, paused: 
   const age = Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 1000)) : null
   const old = (s: number) => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
   // Before the first snapshot a failed read is retried: never call that "Offline" (D-3).
-  if (!snapshot) return error ? { label: 'Busy · retrying', tone: 'connecting' } : { label: 'Loading…', tone: 'connecting' }
+  if (!snapshot) return error ? { label: /timed out/i.test(error) ? 'Timed out · retrying' : 'Busy · retrying', tone: 'connecting' } : { label: 'Loading…', tone: 'connecting' }
   if (snapshot.meta.instance_reachable === false) return { label: 'Offline', tone: 'offline' }
   // The Work model was read as it stood, behind the record: never shown as Live (review R1).
   const lag = modelLag(snapshot)
@@ -120,7 +120,7 @@ export function opsStatus(s: SourceView): { kind: 'loading' | 'retrying' | 'paus
   const secs = (ms: number) => Math.max(0, Math.ceil(ms / 1000))
   if (!s.snapshot) {
     if (s.paused) return { kind: 'paused', text: 'Auto-refresh paused; no Operations snapshot has been read yet.', action: 'Resume' }
-    if (s.retryAt !== null) return { kind: 'retrying', text: `${s.error ? `${s.error} Retrying` : 'The server is busy; retrying'} in ${secs(s.retryAt - s.now)}s.`, action: 'Retry now' }
+    if (s.retryAt !== null) return { kind: 'retrying', text: `${s.error ? `${sentence(s.error)} Retrying` : 'The server is busy; retrying'} in ${secs(s.retryAt - s.now)}s.`, action: 'Retry now' }
     const slow = s.readStartedAt !== null ? secs(s.now - s.readStartedAt) : 0
     return { kind: 'loading', text: `Reading the Operations snapshot…${slow >= 3 ? ` (${slow}s)` : ''}`, action: null }
   }
@@ -141,3 +141,6 @@ export function modelLag(snapshot: OpsSnapshot | null): { label: string; words: 
     ? { label: n === null ? 'Rebuilding' : `Rebuilding · ${n} behind`, words: `The Work model is being rebuilt; this shows it as it stood, ${changes} behind the record.` }
     : { label: n === null ? 'Behind' : `Behind · ${n} change${n === 1 ? '' : 's'}`, words: `The Work model was ${changes} behind the record when this was read; counts and states may lag.` }
 }
+
+/** Words ending as a sentence, so the next one does not run on ("Busy Retrying"). */
+export const sentence = (words: string): string => /[.!?…]$/.test(words.trim()) ? words.trim() : `${words.trim()}.`

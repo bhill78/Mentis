@@ -288,9 +288,6 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
         if let Some(at) = stamp(&link["paired_at"]) {
             link_log.push(format!("paired {at}"));
         }
-        if let Some(at) = stamp(&link["last_used"]) {
-            link_log.push(format!("pairing last used {at}"));
-        }
         if link["not_linked_since_start"] == true {
             link_log.push(match when(&link["server_started_at"]) {
                 Some(at) => format!("not linked since this server started ({at})"),
@@ -1512,9 +1509,10 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         .map(|p| json!({"id":p.get("id").or_else(||p.get("participant")),"alias":p["alias"]}))
         .collect();
     let brain_id = context.record.corpus_id();
-    if let Some(why) = &live.pairing_error {
-        // Never "no nodes": the paired nodes not linked since start are unknown (review R2).
-        warnings.push(format!("The node pairing file could not be read ({why}); paired nodes that have not linked since this server started are unreported"));
+    if live.pairing_error.is_some() {
+        // Never "no nodes": the paired nodes not linked since start are unknown (review R2). The
+        // underlying error is not repeated: for a corrupt file its advice would be wrong (N2).
+        warnings.push("The node pairing file could not be read; paired nodes that have not linked since this server started are unreported".to_owned());
     }
     let mut inventory = machines(&live, working.as_ref(), &job_index);
     inventory["node_labels"] = node_labels.clone();

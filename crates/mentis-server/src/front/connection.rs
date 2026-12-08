@@ -1411,7 +1411,7 @@ async fn request(
                 }
                 nodes.push(serde_json::json!({"node": id, "label": row["label"], "linked": false, "facts": null,
                     "link": {"not_linked_since_start": true, "server_started_at": started,
-                        "paired_at": row["created"], "last_used": row["last_used"], "expires": row["expires"]}}));
+                        "paired_at": row["created"], "expires": row["expires"]}}));
             }
             // External activity, per machine, as held: this server's own (when configured) and
             // what each node's last hello carried (`mars/external`). Nothing is read here.

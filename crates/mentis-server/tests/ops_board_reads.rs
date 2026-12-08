@@ -1203,7 +1203,7 @@ fn a_paired_node_not_linked_since_start_is_listed_as_such_without_re_pairing_adv
             if unlinked {
                 nodes.push(json!({"node":"node-wsl","label":"Laptop WSL","linked":false,"facts":null,
                     "link":{"not_linked_since_start":true,"server_started_at":1796590000.0,
-                        "paired_at":"2026-12-04T18:56:43+00:00","last_used":"2026-12-05T09:00:00+00:00","expires":"2027-12-04T18:56:43+00:00"}}));
+                        "paired_at":"2026-12-04T18:56:43+00:00","expires":"2027-12-04T18:56:43+00:00"}}));
             }
             nodes
         }),
@@ -1242,7 +1242,7 @@ fn a_paired_node_not_linked_since_start_is_listed_as_such_without_re_pairing_adv
     );
     let log = wsl["connectivity"]["log_tail"].as_str().unwrap();
     assert!(
-        log.contains("paired 2026-12-04") && log.contains("pairing last used 2026-12-05"),
+        log.contains("paired 2026-12-04") && !log.contains("last used"),
         "{log}"
     );
     assert!(
@@ -1275,7 +1275,7 @@ fn a_paired_node_not_linked_since_start_is_listed_as_such_without_re_pairing_adv
             .any(|w| w
                 .as_str()
                 .unwrap()
-                .contains("pairing file could not be read (access denied)")),
+                .contains("pairing file could not be read; paired nodes")),
         "{}",
         snap["meta"]["warnings"]
     );

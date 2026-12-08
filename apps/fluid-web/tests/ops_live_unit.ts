@@ -171,4 +171,8 @@ const inspectorText = (await import('node:fs')).readFileSync(new URL('../src/qui
 ok(inspectorText.includes('if (needs === null) return') && inspectorText.includes('const listed = new Set(needs.flatMap((it) => it.asks))') && inspectorText.includes('leftNeedsYou(shownAsks.current, listed)'), 'answered = absent from a Needs You read, not from the owed set')
 ok(inspectorText.includes("item?.owed_status === 'unreported'"), 'the inspector says when owed rows could not be read')
 
+// ---- Round 2 wording: a timeout is said as one; a run-on server word ends its sentence ----
+eq(opsFreshness(null, 0, false, 'Operations read timed out.'), { label: 'Timed out · retrying', tone: 'connecting' })
+eq(opsStatus({ ...base, loading: false, error: 'Operations read failed (HTTP 503). Busy', retryAt: 5000, now: 1000 })?.text, 'Operations read failed (HTTP 503). Busy. Retrying in 4s.')
+
 console.log(`ops_live_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)
