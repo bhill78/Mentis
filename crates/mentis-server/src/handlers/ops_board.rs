@@ -41,7 +41,14 @@ fn owed_of(context: &Context, id: &str, viewer: Option<&str>, now: f64) -> Value
     let Ok(mut scope) = context.record.read_scope(ReadClass::Foreground) else {
         return Value::Null;
     };
-    match crate::work_items::trunk_status_json(scope.as_mut(), &context.brain, id, viewer, now, None) {
+    match crate::work_items::trunk_status_json(
+        scope.as_mut(),
+        &context.brain,
+        id,
+        viewer,
+        now,
+        None,
+    ) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(v) => match v["you_owe"]["value"].as_array() {
                 Some(rows) => Value::Array(rows.iter().take(OWED_ROWS).cloned().collect()),
@@ -67,6 +74,9 @@ pub struct LiveSources {
     /// linked, received_at, external}], where `external` is a validated report, `null` (no root
     /// configured there), `{"rejected": ..}`, or absent (that build carries none). None: unreported.
     pub external: Option<Vec<Value>>,
+    /// The pairing file could not be read: paired nodes that have not linked since this server
+    /// started are unreported, never "no nodes".
+    pub pairing_error: Option<String>,
 }
 
 /// After how long since it arrived a machine's external report is stale: as its measurement.
@@ -260,15 +270,44 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
                 .filter_map(|j| j["cpus"].as_u64())
                 .sum::<u64>()
         });
+        let link = &n["link"];
         let status = match n["linked"].as_bool() {
             Some(true) => "linked",
+            Some(false) if link["not_linked_since_start"] == true => {
+                "not linked since this server started"
+            }
             Some(false) => "not linked",
             None => "unknown",
         };
+        // What this server holds of the node's link, worded from held facts only (D-4, R2). The
+        // server keeps links only since it started; it holds no evidence that a link was refused,
+        // so it never advises re-pairing.
+        let when = |v: &Value| v.as_f64().and_then(derive_iso);
+        let stamp = |v: &Value| when(v).or_else(|| v.as_str().map(str::to_owned));
+        let mut link_log = Vec::new();
+        if let Some(at) = stamp(&link["paired_at"]) {
+            link_log.push(format!("paired {at}"));
+        }
+        if link["not_linked_since_start"] == true {
+            link_log.push(match when(&link["server_started_at"]) {
+                Some(at) => format!("not linked since this server started ({at})"),
+                None => "not linked since this server started".to_owned(),
+            });
+        }
+        if let Some(at) = when(&link["linked_at"]) {
+            link_log.push(format!("last linked {at}"));
+        }
+        if let Some(at) = when(&link["gone_at"]) {
+            link_log.push(format!("gone {at}"));
+        }
+        if link["owed"] == true {
+            link_log.push("runs cut off when it went are owed recovery".to_owned());
+        }
         machines.push(json!({"id":id,"name":n.get("label").filter(|v|v.is_string()).unwrap_or(&n["node"]),
-            "role":"Execution Node","connectivity":{"status":status},"release":{"commit":if facts["build"]["commit"].is_string() {&facts["build"]["commit"]} else {&facts["commit"]},
+            "role":"Execution Node","connectivity":{"status":status,"links":link["links"],"log_tail":if link_log.is_empty() {Value::Null} else {json!(link_log.join(" · "))}},"release":{"commit":if facts["build"]["commit"].is_string() {&facts["build"]["commit"]} else {&facts["commit"]},
                 "version":if facts["build"]["release"].is_string() {&facts["build"]["release"]} else {&facts["release"]}},
-            "hardware":{"os":jobs["platform"],"cpus":jobs["cpus"],"job_memory_cap_mb":jobs["memoryMb"]},
+            "hardware":{"os":if jobs["platform"].is_string() {&jobs["platform"]} else {&facts["platform"]},"cpus":jobs["cpus"],"job_memory_cap_mb":jobs["memoryMb"],
+                "memory_mb":facts["machine"]["memory_total_mb"]},
             "allocated":{"kind":"job_slots","slots_total":slots,"slots_used":used,"cpus_total":jobs["cpus"],
                 "cpus_used":cpu_used,"slots_pct":slots.filter(|s|*s>0).zip(used).map(|(s,u)|u as f64/s as f64*100.0)},
             "measured":{"cpu_pct":null,"ram_pct":null},"active_jobs":active,"missing_telemetry":missing}));
@@ -276,7 +315,7 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
     json!({"machines":machines,"missing_telemetry":missing,
         "queued_jobs":live.jobs.as_ref().map(|j|array(&j["queued"]).iter().take(AUX_MOST).map(|j|json!({"operation":j["operation"]})).collect::<Vec<_>>()),
         "held_for_owner_jobs":live.jobs.as_ref().map(|j|array(&j["held_for_owner"]).iter().take(AUX_MOST).map(|j|json!({"operation":j["operation"]})).collect::<Vec<_>>()),
-        "sources":{"nodes_reported":live.nodes.is_some(),"jobs_reported":live.jobs.is_some(),
+        "sources":{"nodes_reported":live.nodes.is_some(),"paired_nodes_reported":live.pairing_error.is_none(),"jobs_reported":live.jobs.is_some(),
             "runtime_catalogue_reported":live.execution.is_some(),"capacity_reported":live.capacity.is_some()}})
 }
 
@@ -287,6 +326,106 @@ pub const OPEN_GROUPS: [&str; 4] = ["needs_you", "in_flight", "returned", "unkno
 /// How many open items one snapshot carries. Beyond it the remainder is declared, never dropped
 /// silently (`pagination.open_omitted` and a warning).
 pub const OPEN_MOST: usize = 500;
+
+/// How far the kept Work model the board was read from is behind the record, measured.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelLag {
+    /// "behind": the model did not catch up within two waits; "failed": its last update failed
+    /// and it is being rebuilt.
+    pub why: &'static str,
+    pub model_at: Option<mentis_record::Position>,
+    pub record_at: Option<mentis_record::Position>,
+}
+impl ModelLag {
+    /// Record changes (entries, acts and deliveries) the model has not taken in yet.
+    pub fn changes_behind(&self) -> Option<u64> {
+        let (m, r) = (self.model_at?, self.record_at?);
+        Some(
+            r.entry.saturating_sub(m.entry)
+                + r.operational.saturating_sub(m.operational)
+                + r.delivery.saturating_sub(m.delivery),
+        )
+    }
+    pub fn words(&self) -> String {
+        let n = match self.changes_behind() {
+            Some(n) => format!("{n} record change(s) behind the record"),
+            None => "behind the record by an unmeasured amount".to_owned(),
+        };
+        match self.why {
+            "failed" => format!(
+                "The Work model's last update failed and it is being rebuilt; this snapshot shows the model as it stood, {n}."
+            ),
+            _ => format!(
+                "The record was moving faster than the Work model caught up; this snapshot shows the model as it stands, {n}."
+            ),
+        }
+    }
+    pub fn json(&self) -> Value {
+        json!({"behind": true, "why": self.why,
+            "model_position": self.model_at.map(|p| p.to_string()),
+            "record_position": self.record_at.map(|p| p.to_string()),
+            "changes_behind": self.changes_behind()})
+    }
+}
+
+/// Read the kept Work model for the board. While agents work, the record can move faster than the
+/// model catches up within [`WAIT`] (TEST: ~15 % of board reads refused as Busy after 2 s). A
+/// monitoring board is better served by the model as it stands, said so with its measured lag,
+/// than by no board: a model that is behind is waited for once more (at most 2 x [`WAIT`] in all,
+/// well inside the client's 20 s), then read as it stands. Only a model never built is Busy.
+pub fn read_model<T>(
+    kept: &mentis_ops::current_work::CurrentWork,
+    record: &dyn mentis_record::RecordReader,
+    read: impl Fn(&mentis_ops::current_work::Model) -> T,
+) -> (Option<T>, Option<ModelLag>) {
+    let record_now = || {
+        record
+            .read_scope(ReadClass::Foreground)
+            .ok()
+            .map(|s| s.position())
+    };
+    settle_model_read(
+        || kept.current(record, WAIT, &read),
+        || kept.with(|m| m.map(|m| (read(m), m.cursor))),
+        record_now,
+    )
+}
+
+/// The policy of [`read_model`], over any attempt: two current reads, then the model as it
+/// stands when it was behind (or its last update failed), with its lag measured; never when it
+/// was never built.
+pub fn settle_model_read<T>(
+    mut attempt: impl FnMut() -> Result<T, mentis_ops::current_work::NotCurrent>,
+    as_it_stands: impl FnOnce() -> Option<(T, mentis_record::Position)>,
+    record_now: impl FnOnce() -> Option<mentis_record::Position>,
+) -> (Option<T>, Option<ModelLag>) {
+    use mentis_ops::current_work::NotCurrent;
+    let mut last = None;
+    for _ in 0..2 {
+        match attempt() {
+            Ok(v) => return (Some(v), None),
+            Err(e @ (NotCurrent::Behind { .. } | NotCurrent::Failed(_))) => last = Some(e),
+            Err(NotCurrent::NotReady) => return (None, None),
+        }
+    }
+    let Some((v, model_at)) = as_it_stands() else {
+        return (None, None);
+    };
+    let (why, asked_at) = match last {
+        Some(NotCurrent::Behind { record_at, .. }) => ("behind", Some(record_at)),
+        _ => ("failed", None),
+    };
+    // The record as it stands now (it may have moved on since the ask), else as it was asked.
+    let record_at = record_now().or(asked_at);
+    (
+        Some(v),
+        Some(ModelLag {
+            why,
+            model_at: Some(model_at),
+            record_at,
+        }),
+    )
+}
 
 /// The left-out buckets, in rank order. Their names say what the board itself would show.
 pub const SIGNAL_BUCKETS: [&str; 7] = [
@@ -416,6 +555,13 @@ fn needs_question(row: &Value) -> Value {
         }
     }
     Value::Null
+}
+
+/// Seconds since the epoch as an ISO-8601 UTC time.
+fn derive_iso(seconds: f64) -> Option<String> {
+    jiff::Timestamp::from_microsecond((seconds * 1e6) as i64)
+        .ok()
+        .map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 fn array(v: &Value) -> &[Value] {
@@ -782,11 +928,22 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         .unwrap_or_default()
         .as_secs_f64();
     let began = Instant::now();
-    let owner = match context
-        .record
-        .read_scope(ReadClass::Foreground)
-        .and_then(|mut scope| mentis_ops::window::classify::owner_of(scope.as_mut()))
-    {
+    // A reader slot can be briefly unavailable under load: asked again once, but only after a
+    // quick refusal -- one that already waited its reader patience is not waited for twice, so
+    // the read stays inside the client's 20 s timeout.
+    let owner_read = || {
+        context
+            .record
+            .read_scope(ReadClass::Foreground)
+            .and_then(|mut scope| mentis_ops::window::classify::owner_of(scope.as_mut()))
+    };
+    let owner = match owner_read().or_else(|e| {
+        if began.elapsed() > std::time::Duration::from_secs(1) {
+            return Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        owner_read()
+    }) {
         Ok(owner) => owner,
         Err(_) => return Reply::Busy,
     };
@@ -814,13 +971,11 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         runtime_why_not: None,
         observes: context.current_work.observes(),
     };
-    let read = context
-        .current_work
-        .current(&*context.record, WAIT, |model| {
-            overview(model, &asked).map(|work| (work, decisions_under(model, &decision_ids)))
-        });
+    let (read, model_behind) = read_model(&context.current_work, &*context.record, |model| {
+        overview(model, &asked).map(|work| (work, decisions_under(model, &decision_ids)))
+    });
     let (work, under) = match read {
-        Ok(Ok((py, under))) => match value(&py) {
+        Some(Ok((py, under))) => match value(&py) {
             Ok(v) => (v, under),
             Err(r) => return r,
         },
@@ -829,6 +984,9 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     let total = work["counts"]["all"].as_u64().unwrap_or(0) as usize;
     let (raw, page) = page_work(array(&work["items"]), offset, limit);
     let mut warnings = Vec::new();
+    if let Some(lag) = &model_behind {
+        warnings.push(lag.words());
+    }
     let mut cut = false;
     let mut limitations: Vec<String> = vec![
         "Host OS CPU/RAM and per-node measured CPU/RAM/VRAM are unreported. Local model measurements appear only when supplied by native held capacity; no filesystem or host probe is performed.".into(),
@@ -998,6 +1156,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     let mut enriched = 0;
     let mut details_unavailable = 0;
     let mut workflows_unread = 0;
+    let mut owed_unread = 0;
     let mut workflows_held = 0;
     let mut owed_read = 0;
     for mut item in raw {
@@ -1164,6 +1323,11 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         if waits_on_viewer && owner.is_some() && owed_read < OWED_MOST {
             owed_read += 1;
             item["owed"] = owed_of(context, &id, owner.as_deref(), now);
+            if item["owed"].is_null() {
+                // Unread is said, never shown as nothing owed (review L4).
+                owed_unread += 1;
+                item["owed_status"] = json!("unreported");
+            }
         }
         item["detail"] = detail.unwrap_or(Value::Null);
         item["links"] = json!({"api_work_url":format!("/api/work/{id}")});
@@ -1173,6 +1337,9 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     }
     if workflows_held > 0 {
         limitations.push(format!("Workflow names for {workflows_held} item(s) were reused from a read up to {} minutes old (each item's own changes are seen at once; a change to what governs a conversation, or a renamed Workflow, within that time). Open the Work detail for its current Workflow.", WORKFLOW_HELD.as_secs() / 60));
+    }
+    if owed_unread > 0 {
+        warnings.push(format!("What you owe under {owed_unread} Work item(s) could not be read in this snapshot; open the Work detail for it"));
     }
     if workflows_unread > 0 {
         warnings.push(format!("Workflow names could not be read for {workflows_unread} item(s); boards show their workflow as unknown"));
@@ -1342,6 +1509,11 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         .map(|p| json!({"id":p.get("id").or_else(||p.get("participant")),"alias":p["alias"]}))
         .collect();
     let brain_id = context.record.corpus_id();
+    if live.pairing_error.is_some() {
+        // Never "no nodes": the paired nodes not linked since start are unknown (review R2). The
+        // underlying error is not repeated: for a corrupt file its advice would be wrong (N2).
+        warnings.push("The node pairing file could not be read; paired nodes that have not linked since this server started are unreported".to_owned());
+    }
     let mut inventory = machines(&live, working.as_ref(), &job_index);
     inventory["node_labels"] = node_labels.clone();
     let inventory = bounded(&inventory, 8, &mut cut);
@@ -1388,7 +1560,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             "history_total":page["history_total"],"history_returned":page["history_returned"],
             "pages":"history","next_offset":page["next_offset"],"enriched":enriched,
             "has_more":page["has_more"],"offset_bound":OFFSET_MOST},
-        "evidence_truncated":cut},
+        "evidence_truncated":cut,"model":model_behind.as_ref().map(ModelLag::json).unwrap_or(json!({"behind":false}))},
         "mentis":{"items":items,"conversations":conversations,"participants":people,"workflows":workflows,"counts":counts,
             "native_counts":work["counts"],"scope":work["scope"],"needs_you_hygiene":hygiene,"guard":guard,
             "machines_inventory":inventory,"working":working_view,"jobs":jobs_view},

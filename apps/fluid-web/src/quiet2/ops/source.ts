@@ -56,8 +56,11 @@ export function useOpsSource(window: OpsWindow) {
   const s = state
   const paused = s.manualPause || !!s.guardReason || s.refreshSec === 0
   const refresh = useCallback(() => poller.current?.refresh(), [])
-  return { snapshot: s.snapshot, error: s.error, failedAt: s.failedAt, readAt: s.readAt, paused, guardReason: s.guardReason, refresh,
+  const view = { snapshot: s.snapshot, error: s.error, paused, manualPause: s.manualPause, guardReason: s.guardReason, retryAt: s.retryAt, loading: s.loading, readStartedAt: s.readStartedAt, readAt: s.readAt, now }
+  // Resume when paused; otherwise (retrying, failed) read now.
+  const act = () => { if (paused) poller.current?.togglePause(); else poller.current?.refresh() }
+  return { view, act, retryAt: s.retryAt, snapshot: s.snapshot, error: s.error, failedAt: s.failedAt, readAt: s.readAt, paused, guardReason: s.guardReason, refresh,
     onPause: () => poller.current?.togglePause(), refreshSec: s.refreshSec, onRefreshSec: (seconds: number) => poller.current?.setRefreshSec(seconds),
     nextRefreshAt: paused || s.hidden ? null : s.nextRefreshAt, now,
-    countdown: s.hidden ? 'Tab hidden' : s.nextRefreshAt === null ? (s.loading ? 'Refreshing…' : 'Refresh not scheduled') : `Refresh ${Math.max(0, Math.ceil((s.nextRefreshAt - now) / 1000))}s` }
+    countdown: s.hidden ? 'Tab hidden' : s.retryAt !== null ? `Retrying in ${Math.max(0, Math.ceil((s.retryAt - now) / 1000))}s` : s.nextRefreshAt === null ? (s.loading ? 'Refreshing…' : 'Refresh not scheduled') : `Refresh ${Math.max(0, Math.ceil((s.nextRefreshAt - now) / 1000))}s` }
 }

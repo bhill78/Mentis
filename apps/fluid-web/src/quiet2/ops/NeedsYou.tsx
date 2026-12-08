@@ -1,5 +1,6 @@
 /** Port of prototype/app.js renderNeedsYouSurface. Decisions stay in native Inbox. */
 import type { OpsSurfaceHostProps } from './contract'
+import { modelLag } from './notes'
 import './surfaces.css'
 
 export const hygieneBuckets = [
@@ -37,9 +38,9 @@ export default function NeedsYou(host: OpsSurfaceHostProps & { onOpenInbox: () =
   const ny = host.snapshot?.mentis.needs_you_hygiene
   // P0's provisional policy spelling is accepted alongside the original API spelling.
   const policy = ny && ('hygiene_policy' in ny ? String(ny.hygiene_policy ?? '') : ny.policy)
-  return <><SurfaceHead host={host} kind="Surface" title="Needs You Hygiene" count={ny?.total}><span className="q-pill q-pill-instance">{host.snapshot?.meta.instance_name ?? 'Mentis'}</span></SurfaceHead><div className="q-surface-scroll">
+  return <><SurfaceHead host={host} kind="Surface" title="Needs You Hygiene" count={ny?.total}><span className="q-pill q-pill-instance">{host.snapshot?.meta.instance_name ?? 'Loading…'}</span></SurfaceHead><div className="q-surface-scroll">{modelLag(host.snapshot) && <p className="q-ops-notes" role="note" data-model-behind>{modelLag(host.snapshot)!.words}</p>}
     <button type="button" className="q-link-btn" onClick={host.onOpenInbox}>Open Needs You inbox</button>
-    {!ny ? <div className="q-empty">No Needs You items returned by this Mentis source.</div> : <><p className="q-ops-policy">{policy}</p>{hygieneBuckets.map((bucket) => {
+    {!ny ? <div className="q-empty">{!host.snapshot ? 'Reading the Operations snapshot…' : 'Needs You unavailable in this read; no count is asserted. Open the Needs You inbox for it.'}</div> : <><p className="q-ops-policy">{policy}</p>{hygieneBuckets.map((bucket) => {
       const rows = hygieneRows(ny.buckets[bucket.id])
       return <details className="q-hygiene-section" key={bucket.id} open={bucket.open}><summary><span>{bucket.title} <span className="q-ops-bucket-description">— {bucket.description}</span></span><span className="q-count">{rows.length}</span></summary>{rows.length ? rows.map((r, i) => <div className="q-ny-row" key={`${r.work_expectation ?? r.post ?? r.question}:${i}`}><div className="q-ops-row-title"><span>{r.question}</span><span className="mono muted">{duration(r.age_s)}</span></div><div className="q-ops-row-meta"><span>{r.conversation_name} · <span className="mono">{r.kind}</span>{r.signals?.length ? ` · ${r.signals[0]}` : ''}</span><span className="q-ops-row-actions">{r.conversation && <button type="button" className="q-link-btn" onClick={() => host.onOpenConversation(r.conversation!, undefined, true)}>Open Conv beside</button>}{r.conversation && (r.post || r.turn) ? <button type="button" className="q-link-btn" onClick={() => host.onOpenConversation(r.conversation!, r.post ?? r.turn)}>Turn ↗</button> : safeTurnURL(r.links?.turn_url) && <a href={safeTurnURL(r.links?.turn_url)}>Turn ↗</a>}{r.work_expectation && <button type="button" className="q-link-btn" onClick={() => host.onInspect(r.work_expectation!)}>Inspect Work</button>}</span></div></div>) : <div className="q-empty">None in this category</div>}</details>
     })}</>}

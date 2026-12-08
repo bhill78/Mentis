@@ -15,7 +15,8 @@ import { filterWorkItems, type Detail } from './filter'
 import { enrichOpsItems, useOpsSource } from './source'
 import { useOpsConnections } from './OpsConnections'
 import { itemMatchesBoard } from './columns'
-import { opsFreshness, readFailureWords } from './notes'
+import { opsFreshness } from './notes'
+import OpsStatus from './OpsStatus'
 import './notices.css'
 import { bringIntoView, cardOf, filtersShowing, locateStep } from './locate'
 
@@ -51,7 +52,6 @@ export default function OpsWorkspace(props: WorkspaceProps) {
   const items = filterWorkItems(snapshot?.mentis.items ?? [], filters, undefined, snapshot?.mentis.conversations)
   const boardCounts = snapshot ? Object.fromEntries(configuration.boards.map((b) => [b.id, items.filter((i) => itemMatchesBoard(b, i)).length])) : undefined
   const freshness = opsFreshness(snapshot, source.now, source.paused, source.error)
-  const age = source.readAt === null ? null : Math.max(0, Math.round((source.now - source.readAt) / 1000))
   const warnings = snapshot?.meta.warnings ?? []
   const layout = configuration.layout
   const persist = (next: OpsConfiguration) => {
@@ -61,7 +61,7 @@ export default function OpsWorkspace(props: WorkspaceProps) {
     return error
   }
   const setLayout = (next: OpsLayout) => { persist({ ...configuration, layout: next }) }
-  const connections = useOpsConnections({ connections: configuration.connections, currentName: snapshot?.meta.instance_name ?? 'Current Brain', onSave: (connections) => persist({ ...configuration, connections }), onNavigate: (url) => {
+  const connections = useOpsConnections({ connections: configuration.connections, currentName: snapshot?.meta.instance_name ?? 'This Brain', onSave: (connections) => persist({ ...configuration, connections }), onNavigate: (url) => {
     const go = () => window.location.assign(url)
     if (props.onLeaveConversation) props.onLeaveConversation(go)
     else go()
@@ -123,8 +123,7 @@ export default function OpsWorkspace(props: WorkspaceProps) {
       notice={<>
         {error && <p className="q-ops-warning" role="alert">{error}</p>}
         {/* A failed read keeps the last snapshot and says how old it is, never shown as current. */}
-        {source.error && <p className="q-ops-warning" role="alert" data-ops-read-failed>{readFailureWords(source.error, !!snapshot, age)}</p>}
-        {source.guardReason && <p className="q-ops-warning q-ops-paused" role="status" data-ops-auto-paused>Auto-refresh paused: {source.guardReason} <button type="button" className="q-btn q-btn-sm" onClick={source.onPause}>Resume</button></p>}
+        <OpsStatus view={source.view} onAction={source.act} />
         {warnings.length > 0 && <p className="q-ops-notes" role="note" data-ops-warnings>Read API notes: {warnings.join(' | ')}</p>}
       </>}
       projections={configuration.boards} onNewProjection={() => setEditor({})}
@@ -135,8 +134,8 @@ export default function OpsWorkspace(props: WorkspaceProps) {
       refreshSettings={<><label>Auto-refresh <select className="q-select" aria-label="Auto-refresh interval" value={source.refreshSec} onChange={(e) => source.onRefreshSec(Number(e.target.value))}>{[0, 15, 30, 60, 120].map((s) => <option key={s} value={s}>{s === 0 ? 'Off' : `${s}s`}</option>)}</select></label><p className="q2-set-note">{source.paused ? 'Paused.' : source.countdown}</p></>}
       settings={<ProjectionSettings brainKey={props.brainKey} onApplied={applied} onApply={applyConfiguration} />}
       onEditProjection={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })}
-      monitor={<Monitor snapshot={snapshot} onInspect={setSelected} onBack={() => props.onMode('workspace')} onOpenConversation={openConversation} paused={source.paused} onPause={source.onPause} onRefresh={source.refresh} nextRefreshAt={source.nextRefreshAt} shortcutsBlocked={!!selected || !!editor || connections.editing} externalActivity={<ExternalSummary external={snapshot?.external} />} />}
-      inspector={<><Inspector expectation={selected} snapshot={snapshot} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} onGo={(c, post) => props.onOpenConversation(c, post)} onOpenInbox={props.onOpenInbox} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
+      monitor={<Monitor status={<OpsStatus view={source.view} onAction={source.act} />} snapshot={snapshot} onInspect={setSelected} onBack={() => props.onMode('workspace')} onOpenConversation={openConversation} paused={source.paused} onPause={source.onPause} onRefresh={source.refresh} nextRefreshAt={source.nextRefreshAt} shortcutsBlocked={!!selected || !!editor || connections.editing} externalActivity={<ExternalSummary external={snapshot?.external} />} />}
+      inspector={<><Inspector expectation={selected} snapshot={snapshot} onAnswered={source.refresh} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} onGo={(c, post) => props.onOpenConversation(c, post)} onOpenInbox={props.onOpenInbox} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
       renderSurface={(host) => host.surface.startsWith('board:') ? <Board {...host} items={items} selectedWorkId={selected ?? undefined} onEdit={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })} onClone={(id) => {
         const original = configuration.boards.find((b) => b.id === id)
         if (!original) return

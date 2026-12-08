@@ -150,6 +150,11 @@ impl Identity {
         }
     }
 
+    /// When this server process started (seconds since the epoch).
+    pub(super) fn started_at(&self) -> f64 {
+        self.started_at
+    }
+
     fn release(&self) -> Py {
         match (&self.build, &self.root) {
             (Some(build), Some(root)) => {

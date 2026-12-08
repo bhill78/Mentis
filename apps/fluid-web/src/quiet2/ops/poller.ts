@@ -41,10 +41,20 @@ export interface PollerState {
   loading: boolean
   nextRefreshAt: number | null
   reads: number
+  /** No snapshot yet and the last read failed: the next automatic attempt (bounded backoff). */
+  retryAt: number | null
+  retries: number
+  /** When the read in flight started (ms), so a slow first read can be said. */
+  readStartedAt: number | null
 }
 
 export function initialPollerState(refreshSec = 30, hidden = false): PollerState {
-  return { snapshot: null, error: null, failedAt: null, readAt: null, guardReason: null, manualPause: false, refreshSec, hidden, due: false, loading: false, nextRefreshAt: null, reads: 0 }
+  return { snapshot: null, error: null, failedAt: null, readAt: null, guardReason: null, manualPause: false, refreshSec, hidden, due: false, loading: false, nextRefreshAt: null, reads: 0, retryAt: null, retries: 0, readStartedAt: null }
+}
+
+/** Backoff before the n-th automatic retry of a first read (n from 0): 2, 4, 8, 16, then 30 s. */
+export function firstReadBackoffMs(n: number): number {
+  return Math.min(30_000, 2_000 * 2 ** Math.max(0, n))
 }
 
 export class OpsPoller {
@@ -70,6 +80,16 @@ export class OpsPoller {
     this.onChange(this.state)
   }
   private cancelTimer() { if (this.timer !== null) { this.clearTimer(this.timer); this.timer = null } }
+  private scheduleRetry() {
+    this.cancelTimer()
+    const ms = firstReadBackoffMs(this.state.retries)
+    this.set({ retryAt: this.now() + ms, retries: this.state.retries + 1, nextRefreshAt: null })
+    this.timer = this.setTimer(() => {
+      this.timer = null
+      if (this.state.hidden) this.set({ due: true, retryAt: null })
+      else void this.read()
+    }, ms)
+  }
   private schedule() {
     this.cancelTimer()
     if (this.disposed || this.paused) { this.set({ nextRefreshAt: null }); return }
@@ -100,26 +120,37 @@ export class OpsPoller {
     const controller = new AbortController()
     this.controller = controller
     let timedOut = false
+    let firstFailure = false
     const timeout = this.deadline = this.setTimer(() => { timedOut = true; controller.abort() }, this.deps.timeoutMs ?? 20_000)
-    this.set({ loading: true, due: false, nextRefreshAt: null })
+    this.set({ loading: true, due: false, nextRefreshAt: null, retryAt: null, readStartedAt: this.now() })
     try {
       // An abort (timeout, reload, unmount) ends the read even if the loader ignores its signal.
       const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
       const snapshot = await Promise.race([this.deps.load(controller.signal), aborted])
       if (this.disposed || this.controller !== controller) return
       const guard = this.deps.guardOf?.(snapshot) ?? null
-      this.set({ snapshot, error: null, failedAt: null, readAt: this.now(), guardReason: this.state.manualPause ? this.state.guardReason : guard, reads: this.state.reads + 1 })
+      this.set({ snapshot, error: null, failedAt: null, readAt: this.now(), guardReason: this.state.manualPause ? this.state.guardReason : guard, reads: this.state.reads + 1, retries: 0 })
     } catch (err: unknown) {
       if (this.disposed || this.controller !== controller) return
       const busy = timedOut || (err instanceof OpsReadError && (err.status === 503 || err.kind === 'Busy'))
       const message = timedOut ? 'Operations read timed out.' : err instanceof Error ? err.message : String(err)
-      this.set({ error: message, failedAt: this.now(), reads: this.state.reads + 1, guardReason: busy ? 'the server was busy or slow to answer; Resume reads again' : this.state.guardReason })
+      if (!this.state.snapshot) {
+        // Nothing to show yet: never sit empty and paused. Retry by itself, with bounded backoff.
+        this.set({ error: message, failedAt: this.now(), reads: this.state.reads + 1 })
+        firstFailure = true
+      } else {
+        this.set({ error: message, failedAt: this.now(), reads: this.state.reads + 1, guardReason: busy ? 'the server was busy or slow to answer; Resume reads again' : this.state.guardReason })
+      }
     } finally {
       this.clearTimer(timeout)
       if (this.deadline === timeout) this.deadline = null
       if (this.controller === controller) {
         this.controller = null
-        if (!this.disposed) { this.set({ loading: false }); this.schedule() }
+        if (!this.disposed) {
+          this.set({ loading: false, readStartedAt: null })
+          if (firstFailure && !this.state.manualPause) this.scheduleRetry()
+          else this.schedule()
+        }
       }
     }
   }
@@ -139,7 +170,7 @@ export class OpsPoller {
       this.controller?.abort(); this.controller = null
       void this.read()
     } else {
-      this.set({ manualPause: true })
+      this.set({ manualPause: true, retryAt: null })
       this.schedule()
     }
   }

@@ -844,6 +844,7 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
         execution: Some(
             json!({"runtimes":[{"kind":"codex","present":true,"version":"2","credentials":"SECRET"}]}),
         ),
+        pairing_error: None,
         capacity: Some(
             json!({"capacity":{"codex":{"windows":[{"label":"weekly","used_fraction":0.25}]}}}),
         ),
@@ -885,7 +886,10 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
     assert_eq!(snap["external"]["state"], "ready");
     assert_eq!(snap["external"]["machines"][0]["state"], "not_configured");
     assert_eq!(snap["external"]["machines"][1]["state"], "reported");
-    assert_eq!(snap["external"]["sources"][0]["report"]["records"][0]["id"], "coord");
+    assert_eq!(
+        snap["external"]["sources"][0]["report"]["records"][0]["id"],
+        "coord"
+    );
     assert_eq!(snap["external"]["sources"][0]["machine"], "Build machine");
     let m = &snap["mentis"]["machines_inventory"]["machines"][1];
     assert_eq!(m["name"], "Build machine");
@@ -1096,4 +1100,183 @@ async fn fresh_brain_has_owner_client_and_worker_gates_without_python() {
     assert!(front::owner::read_gated("GET", PATH));
     serving.abort();
     let _ = serving.await;
+}
+
+#[test]
+fn a_model_behind_the_moving_record_is_read_as_it_stands_with_its_lag_measured() {
+    use mentis_ops::current_work::NotCurrent;
+    use mentis_record::Position;
+    use mentis_server::handlers::ops_board::settle_model_read;
+    let at = |entry, operational, delivery| Position {
+        entry,
+        operational,
+        delivery,
+    };
+    let behind = || NotCurrent::Behind {
+        as_of: at(10, 100, 5),
+        record_at: at(12, 140, 5),
+    };
+    // Caught up at once: the current read, no lag.
+    assert_eq!(
+        settle_model_read(
+            || Ok::<_, NotCurrent>(1),
+            || Some((9, at(0, 0, 0))),
+            || None
+        ),
+        (Some(1), None)
+    );
+    // Behind once, caught up on the second wait: still current.
+    let mut n = 0;
+    let got = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 { Err(behind()) } else { Ok(2) }
+        },
+        || Some((9, at(0, 0, 0))),
+        || None,
+    );
+    assert_eq!(got, (Some(2), None));
+    // Behind twice: the model as it stands, its lag measured against the record now.
+    let (value, lag) = settle_model_read(
+        || Err::<i32, _>(behind()),
+        || Some((7, at(10, 100, 5))),
+        || Some(at(13, 150, 6)),
+    );
+    assert_eq!(value, Some(7));
+    let lag = lag.unwrap();
+    assert_eq!(lag.why, "behind");
+    assert_eq!(lag.changes_behind(), Some(3 + 50 + 1));
+    assert_eq!(
+        lag.words(),
+        "The record was moving faster than the Work model caught up; this snapshot shows the model as it stands, 54 record change(s) behind the record."
+    );
+    let j = lag.json();
+    assert_eq!(j["behind"], true);
+    assert_eq!(j["model_position"], "10.100.5");
+    assert_eq!(j["record_position"], "13.150.6");
+    assert_eq!(j["changes_behind"], 54);
+    // The record position unreadable now: the position at the ask is used.
+    let (_, lag) = settle_model_read(
+        || Err::<i32, _>(behind()),
+        || Some((7, at(10, 100, 5))),
+        || None,
+    );
+    assert_eq!(lag.unwrap().changes_behind(), Some(2 + 40));
+    // A failed update: the model as it stood, measured.
+    let (value, lag) = settle_model_read(
+        || Err::<i32, _>(NotCurrent::Failed("x".into())),
+        || Some((5, at(1, 1, 1))),
+        || Some(at(1, 4, 1)),
+    );
+    assert_eq!(value, Some(5));
+    let lag = lag.unwrap();
+    assert_eq!(lag.why, "failed");
+    assert!(
+        lag.words().contains("being rebuilt") && lag.words().contains("3 record change(s) behind")
+    );
+    // Never built: nothing to show, so Busy (None) and no invented snapshot.
+    assert_eq!(
+        settle_model_read(
+            || Err::<i32, _>(NotCurrent::NotReady),
+            || Some((5, at(0, 0, 0))),
+            || None
+        ),
+        (None, None)
+    );
+    assert_eq!(
+        settle_model_read(|| Err::<i32, _>(behind()), || None, || None),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_paired_node_not_linked_since_start_is_listed_as_such_without_re_pairing_advice() {
+    let root = fixture("machines-unlinked", 0);
+    let ctx = context(&root);
+    let live = |pairing_error: Option<String>, unlinked: bool| LiveSources {
+        server: Some(json!({"code":{"commit":"abc"},"draining":null})),
+        jobs: Some(json!({"running":[],"queued":[],"held_for_owner":[]})),
+        nodes: Some({
+            let mut nodes = vec![json!({"node":"node-ok","label":"Laptop","linked":true,
+                "facts":{"jobs":{"slots":2,"cpus":20,"platform":"windows-x64"},"machine":{"memory_total_mb":16077}},
+                "link":{"links":3,"linked_at":1796600000.0,"gone_at":null,"owed":false,"server_started_at":1796590000.0}})];
+            if unlinked {
+                nodes.push(json!({"node":"node-wsl","label":"Laptop WSL","linked":false,"facts":null,
+                    "link":{"not_linked_since_start":true,"server_started_at":1796590000.0,
+                        "paired_at":"2026-12-04T18:56:43+00:00","expires":"2027-12-04T18:56:43+00:00"}}));
+            }
+            nodes
+        }),
+        execution: None,
+        capacity: None,
+        external: None,
+        pairing_error,
+    };
+    let (status, snap) = parsed(answer_with_live(&ctx, &ask("window=48h"), live(None, true)));
+    assert_eq!(status, 200);
+    let machines = snap["mentis"]["machines_inventory"]["machines"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        machines.len(),
+        3,
+        "host + both nodes: the unlinked one is not dropped"
+    );
+    let ok = machines.iter().find(|m| m["id"] == "node-ok").unwrap();
+    assert_eq!(ok["connectivity"]["status"], "linked");
+    assert_eq!(
+        ok["hardware"]["memory_mb"], 16077,
+        "node RAM size from its hello"
+    );
+    assert!(
+        ok["connectivity"]["log_tail"]
+            .as_str()
+            .unwrap()
+            .contains("last linked 2026-")
+    );
+    let wsl = machines.iter().find(|m| m["id"] == "node-wsl").unwrap();
+    assert_eq!(wsl["name"], "Laptop WSL");
+    assert_eq!(
+        wsl["connectivity"]["status"],
+        "not linked since this server started"
+    );
+    let log = wsl["connectivity"]["log_tail"].as_str().unwrap();
+    assert!(
+        log.contains("paired 2026-12-04") && !log.contains("last used"),
+        "{log}"
+    );
+    assert!(
+        log.contains("not linked since this server started (2026-"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("never") && !log.contains("pair it again"),
+        "no claim or advice without evidence: {log}"
+    );
+    assert_eq!(
+        snap["mentis"]["machines_inventory"]["sources"]["paired_nodes_reported"],
+        true
+    );
+    // The pairing file unreadable: said, and the paired nodes are unreported, not "no nodes".
+    let (_, snap) = parsed(answer_with_live(
+        &ctx,
+        &ask("window=48h"),
+        live(Some("access denied".into()), false),
+    ));
+    assert_eq!(
+        snap["mentis"]["machines_inventory"]["sources"]["paired_nodes_reported"],
+        false
+    );
+    assert!(
+        snap["meta"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w
+                .as_str()
+                .unwrap()
+                .contains("pairing file could not be read; paired nodes")),
+        "{}",
+        snap["meta"]["warnings"]
+    );
 }

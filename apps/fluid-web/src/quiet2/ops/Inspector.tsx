@@ -11,6 +11,8 @@ import Inbox from '../needs/Inbox'
 import { NeedsItemRow } from '../GlobalDock'
 import { useNeedsBound } from '../needs/about'
 import { READ_ONLY } from '../live'
+import { leftNeedsYou, stillOwed } from './answered'
+import { modelLag } from './notes'
 import './inspector.css'
 
 /* THE OWNER'S OPEN DECISIONS ON THIS WORK, ANSWERABLE HERE (owner feedback
@@ -66,6 +68,8 @@ export interface InspectorProps {
   onGo?: (conversation: string, post?: string) => void
   /** Quiet's Needs You inbox, where what the snapshot did not carry is listed */
   onOpenInbox?: () => void
+  /** An ask shown here left Needs You (answered): the host reads the board again at once (D-5). */
+  onAnswered?: () => void
 }
 
 export async function loadWorkDetail(expectation: string, signal: AbortSignal): Promise<unknown> {
@@ -115,7 +119,7 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const item = snapshot?.mentis.items.find((i) => i.expectation === expectation)
   /* NOT ON THIS SNAPSHOT'S PAGE: its real status is the native detail's own (review F2) */
   const f = object(full)
-  const fallback: OpsWorkItem = { expectation, title: words(f.title, 'Work item outside current window'), column: '', column_reason: '', wait_category: '',
+  const fallback: OpsWorkItem = { expectation, title: words(f.title, snapshot ? 'Work item outside current window' : 'Work item'), column: '', column_reason: '', wait_category: '',
     wait_label: typeof f.status_words === 'string' ? f.status_words : 'Unknown', stage: typeof f.stage === 'string' ? f.stage : '', state: typeof f.state === 'string' ? f.state : undefined,
     group: typeof f.group === 'string' ? f.group : undefined, status_words: typeof f.status_words === 'string' ? f.status_words : undefined,
     origin: f.origin && typeof f.origin === 'object' ? f.origin as OpsWorkItem['origin'] : undefined, state_duration: null, is_stale_work: false }
@@ -144,7 +148,10 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const yours = useMemo(() => mine.filter((it) => it.kind === 'decision'), [mine])
   const otherAsks = useMemo(() => mine.filter((it) => it.kind !== 'decision'), [mine])
   const answerable = useMemo(() => new Set(mine.flatMap((it) => it.asks)), [mine])
-  const owedUnlisted = owed.filter((r) => !answerable.has(r.expectation))
+  /* asks answered while this inspector is open: never offered as owed again, even before the
+     next snapshot says so (D-5) */
+  const [answeredHere, setAnsweredHere] = useState<ReadonlySet<string>>(() => new Set())
+  const owedUnlisted = stillOwed(owed, answerable, answeredHere)
   const waitsOnYou = work.state === 'waiting-on-you' || /waiting on you/i.test(work.status_words ?? '') || /waiting on you/i.test(work.waiting_for ?? '')
   /* the details Needs You shows for its items (what each is about), from the same one answer */
   const [opened] = useState(() => Date.now())
@@ -153,11 +160,20 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   /* AN ANSWER GIVEN HERE (or anywhere) takes its question off Needs You: the
      work detail is read again, so the inspector says what the record now says */
   const shownAsks = useRef(new Set<string>())
+  const answeredRef = useRef(props.onAnswered); answeredRef.current = props.onAnswered
   useEffect(() => {
-    const gone = [...shownAsks.current].some((a) => !answerable.has(a))
-    shownAsks.current = new Set(answerable)
-    if (gone) retry((n) => n + 1)
-  }, [answerable])
+    // Answered only on positive evidence: a Needs You read that no longer lists an ask it listed
+    // (an ask leaving this Work's owed set is not evidence of an answer). No read, no inference.
+    if (needs === null) return
+    const listed = new Set(needs.flatMap((it) => it.asks))
+    const gone = leftNeedsYou(shownAsks.current, listed)
+    shownAsks.current = new Set([...[...shownAsks.current].filter((a) => listed.has(a)), ...answerable])
+    if (gone.length) {
+      setAnsweredHere((was) => new Set([...was, ...gone]))
+      retry((n) => n + 1)
+      answeredRef.current?.()
+    }
+  }, [answerable, needs])
   const othersOwe = openDecisionIds.filter((id) => !answerable.has(id) && decisions.find((d) => d.expectation === id)?.owed_by !== owner)
   const goDecision = (c: string, post?: string) => { if (props.onGo) { onClose(); props.onGo(c, post) } else { onClose(); onOpenConversation(c, post) } }
   const missing = error ? 'Detail unavailable (read failed)' : loading ? 'Loading detail…' : 'Not recorded'
@@ -203,9 +219,12 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const navigate = (beside: boolean, post?: string) => { if (conv) { onClose(); onOpenConversation(conv, post, beside) } }
   useLayer(<div className="q-shell q-ops-inspector-layer">
     <aside id={id} className="q-inspector" data-monitor={props.monitor || undefined} role="dialog" aria-modal="false" aria-labelledby={`${id}-title`}>
-      <header className="q-inspector-head"><div><span className="q-kicker">Native Mentis Work · {work.instance_name ?? snapshot?.meta.instance_name ?? 'Mentis'} · {expectation}</span><h2 id={`${id}-title`}>{work.title}</h2></div><button type="button" className="q-btn" aria-label="Close inspector" data-inspector-close onClick={onClose}>×</button></header>
+      <header className="q-inspector-head"><div><span className="q-kicker">Native Mentis Work · {work.instance_name ?? snapshot?.meta.instance_name ?? 'this Brain'} · {expectation}</span><h2 id={`${id}-title`}>{work.title}</h2></div><button type="button" className="q-btn" aria-label="Close inspector" data-inspector-close onClick={onClose}>×</button></header>
       <div className="q-inspector-body" aria-busy={loading}>
-        {!item && <p className="q-insp-muted" data-outside-snapshot>{snapshot?.meta.window === 'all' ? 'This Work is not among the Work this board snapshot holds, so it has no card here; its status below is read from the native work detail.' : 'Work item outside current window. Expand the time window to include it on the board.'}</p>}
+        {modelLag(snapshot) && <p className="q-insp-muted" role="note" data-model-behind>{modelLag(snapshot)!.words}</p>}
+        {item?.owed_status === 'unreported' && <p className="q-insp-muted" role="note" data-owed-unreported>What you owe under this Work could not be read in this snapshot; the record below is the native detail's own.</p>}
+        {!item && !snapshot && <p className="q-insp-muted" role="status" data-no-snapshot>The Operations snapshot has not been read yet (the server may be busy; it is retried). The status below is read from the native work detail.</p>}
+        {!item && snapshot && <p className="q-insp-muted" data-outside-snapshot>{snapshot.meta.window === 'all' ? 'This Work is not among the Work this board snapshot holds, so it has no card here; its status below is read from the native work detail.' : 'Work item outside current window. Expand the time window to include it on the board.'}</p>}
         {loading && <p className="q-insp-muted" role="status">Loading /api/work/{expectation}…</p>}
         {error && <div className="q-insp-error" role="alert">Could not load work detail: {error}{full !== undefined && <p>Showing previously loaded detail.</p>}<button type="button" className="q-btn" onClick={() => retry((n) => n + 1)}>Retry detail</button></div>}
         <div className="q-insp-actions">

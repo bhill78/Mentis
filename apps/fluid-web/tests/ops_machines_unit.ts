@@ -26,5 +26,5 @@ for (const b of hygieneBuckets) check(ny.includes(b.title.replace('>', '&gt;')),
 for (const text of ['No inference of abandonment', 'Open Needs You inbox', 'Open Conv beside', 'Turn ↗', 'Inspect Work']) check(ny.includes(text), `native row control ${text}`)
 check((ny.match(/<details[^>]+open=""/g) ?? []).length === 3, 'test bucket starts folded; other three open')
 const empty = renderToStaticMarkup(createElement(Machines, { ...host, snapshot: null }))
-check(empty.includes('No machines reported.') && empty.includes('Queued: unreported'), 'empty source distinguishes absent queue telemetry')
+check(empty.includes('Reading the Operations snapshot…') && empty.includes('Queued: unreported'), 'empty source distinguishes absent queue telemetry')
 console.log(`ops_machines_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)
