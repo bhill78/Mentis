@@ -79,3 +79,8 @@
   .q2 .q-shell .q-gdock, .q2 .q-shell .q-gdock.q-gdock-left { left: 8px; right: 8px; bottom: 8px; justify-content: center; }
   .q2 .q-shell .q-ops-set-dock, .q2 .q-shell .q-ops-set-dock.q-gdock-left { left: 8px; right: 8px; width: auto; bottom: 56px; }
 }
+
+/* A WORK LOCATED FROM A QUIET POST (locate.ts): its card, marked a moment */
+.q-shell .q-card-located { outline: 2px solid var(--accent); outline-offset: 2px; animation: q-ops-located 2.4s ease-out; }
+@keyframes q-ops-located { 0%, 40% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent); } 100% { box-shadow: none; } }
+@media (prefers-reduced-motion: reduce) { .q-shell .q-card-located { animation: none; } }

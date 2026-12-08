@@ -8,6 +8,8 @@ import { detailSummary, matchesProjection, mergedDetail, object, rows, strings, 
 import { store } from '../../fluid/store'
 import type { NeedsItem } from '../../needsItems'
 import Inbox from '../needs/Inbox'
+import { NeedsItemRow } from '../GlobalDock'
+import { useNeedsBound } from '../needs/about'
 import { READ_ONLY } from '../live'
 import './inspector.css'
 
@@ -24,6 +26,21 @@ export function decisionItemsFor(items: readonly NeedsItem[] | null | undefined,
   if (!items || !decisionIds.length) return []
   const want = new Set(decisionIds)
   return items.filter((it) => it.kind === 'decision' && it.asks.some((a) => want.has(a)))
+}
+
+/* EVERYTHING THE OWNER OWES ON THIS WORK (review F1): not only decisions. The record's own list
+   of what the viewer owes under the Work (the trunk status `you_owe`, carried by the board
+   snapshot as `owed`), the open decisions of its tree, and the Work itself where it is owed to
+   the owner -- each matched by exact id to Needs You's items of any kind (decision, input,
+   request), which are answered here with Quiet's own controls. */
+export interface OwedRow { expectation: string; expects?: string | null; turn?: string | null; number?: number | null; conversation?: string | null; asked_by_alias?: string | null; because?: string | null }
+export function owedRows(v: unknown): OwedRow[] {
+  return Array.isArray(v) ? v.filter((r): r is OwedRow => !!r && typeof r === 'object' && typeof (r as OwedRow).expectation === 'string') : []
+}
+export function owedItemsFor(items: readonly NeedsItem[] | null | undefined, ids: readonly string[]): NeedsItem[] {
+  if (!items || !ids.length) return []
+  const want = new Set(ids)
+  return items.filter((it) => it.asks.some((a) => want.has(a)) || want.has(it.key))
 }
 function useNeedsItemsHere(): { items: NeedsItem[] | null; owner: string | null } {
   useEffect(() => store.follow(), [])
@@ -47,6 +64,8 @@ export interface InspectorProps {
   monitor?: boolean
   /** go to a conversation (and post) in Quiet, from a decision's own links */
   onGo?: (conversation: string, post?: string) => void
+  /** Quiet's Needs You inbox, where what the snapshot did not carry is listed */
+  onOpenInbox?: () => void
 }
 
 export async function loadWorkDetail(expectation: string, signal: AbortSignal): Promise<unknown> {
@@ -94,7 +113,12 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const close = useRef(onClose); close.current = onClose
   const onDetail = useRef(props.onDetail); onDetail.current = props.onDetail
   const item = snapshot?.mentis.items.find((i) => i.expectation === expectation)
-  const fallback: OpsWorkItem = { expectation, title: words(object(full).title, 'Work item outside current window'), column: '', column_reason: '', wait_category: '', wait_label: 'Unknown', stage: '', state_duration: null, is_stale_work: false }
+  /* NOT ON THIS SNAPSHOT'S PAGE: its real status is the native detail's own (review F2) */
+  const f = object(full)
+  const fallback: OpsWorkItem = { expectation, title: words(f.title, 'Work item outside current window'), column: '', column_reason: '', wait_category: '',
+    wait_label: typeof f.status_words === 'string' ? f.status_words : 'Unknown', stage: typeof f.stage === 'string' ? f.stage : '', state: typeof f.state === 'string' ? f.state : undefined,
+    group: typeof f.group === 'string' ? f.group : undefined, status_words: typeof f.status_words === 'string' ? f.status_words : undefined,
+    origin: f.origin && typeof f.origin === 'object' ? f.origin as OpsWorkItem['origin'] : undefined, state_duration: null, is_stale_work: false }
   const work = item ?? fallback
   const detail = mergedDetail(work, full)
   const origin = { ...object(object(full).origin), ...work.origin }
@@ -114,8 +138,18 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
   const members = rows(detail.members).filter((m) => m.request !== expectation)
   const openDecisionIds = useMemo(() => decisions.filter((d) => !d.answered && typeof d.expectation === 'string').map((d) => d.expectation as string), [decisions])
   const { items: needs, owner } = useNeedsItemsHere()
-  const yours = useMemo(() => decisionItemsFor(needs, openDecisionIds), [needs, openDecisionIds])
-  const answerable = useMemo(() => new Set(yours.flatMap((it) => it.asks)), [yours])
+  const owed = useMemo(() => owedRows(work.owed), [work.owed])
+  const owedIds = useMemo(() => [...new Set([...openDecisionIds, ...owed.map((r) => r.expectation), expectation])], [openDecisionIds, owed, expectation])
+  const mine = useMemo(() => owedItemsFor(needs, owedIds), [needs, owedIds])
+  const yours = useMemo(() => mine.filter((it) => it.kind === 'decision'), [mine])
+  const otherAsks = useMemo(() => mine.filter((it) => it.kind !== 'decision'), [mine])
+  const answerable = useMemo(() => new Set(mine.flatMap((it) => it.asks)), [mine])
+  const owedUnlisted = owed.filter((r) => !answerable.has(r.expectation))
+  const waitsOnYou = work.state === 'waiting-on-you' || /waiting on you/i.test(work.status_words ?? '') || /waiting on you/i.test(work.waiting_for ?? '')
+  /* the details Needs You shows for its items (what each is about), from the same one answer */
+  const [opened] = useState(() => Date.now())
+  const listedKey = useMemo(() => (needs === null ? null : JSON.stringify(otherAsks.map((it) => it.key))), [needs, otherAsks])
+  const bound = useNeedsBound(opened, otherAsks.length ? listedKey : null)
   /* AN ANSWER GIVEN HERE (or anywhere) takes its question off Needs You: the
      work detail is read again, so the inspector says what the record now says */
   const shownAsks = useRef(new Set<string>())
@@ -171,7 +205,7 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
     <aside id={id} className="q-inspector" data-monitor={props.monitor || undefined} role="dialog" aria-modal="false" aria-labelledby={`${id}-title`}>
       <header className="q-inspector-head"><div><span className="q-kicker">Native Mentis Work · {work.instance_name ?? snapshot?.meta.instance_name ?? 'Mentis'} · {expectation}</span><h2 id={`${id}-title`}>{work.title}</h2></div><button type="button" className="q-btn" aria-label="Close inspector" data-inspector-close onClick={onClose}>×</button></header>
       <div className="q-inspector-body" aria-busy={loading}>
-        {!item && <p className="q-insp-muted">Work item outside current window. Expand the time window to include it on the board.</p>}
+        {!item && <p className="q-insp-muted" data-outside-snapshot>{snapshot?.meta.window === 'all' ? 'This Work is not among the Work this board snapshot holds, so it has no card here; its status below is read from the native work detail.' : 'Work item outside current window. Expand the time window to include it on the board.'}</p>}
         {loading && <p className="q-insp-muted" role="status">Loading /api/work/{expectation}…</p>}
         {error && <div className="q-insp-error" role="alert">Could not load work detail: {error}{full !== undefined && <p>Showing previously loaded detail.</p>}<button type="button" className="q-btn" onClick={() => retry((n) => n + 1)}>Retry detail</button></div>}
         <div className="q-insp-actions">
@@ -180,10 +214,14 @@ function OpenInspector(props: InspectorProps & { expectation: string; cache: Map
           <button type="button" className="q-btn" disabled={!conv} onClick={() => navigate(false)}>Mentis Conv ↗</button>
           {jsonUrl ? <a className="q-btn" href={jsonUrl} target="_blank" rel="noopener">JSON ↗</a> : <button type="button" className="q-btn" disabled>JSON ↗</button>}
         </div>
-        {(yours.length > 0 || openDecisionIds.length > 0) && <section className="q-insp-section q-insp-decisions" data-inspector-decisions aria-label="Open decisions on this Work">
-          <h3 className="q-kicker">Open decisions ({openDecisionIds.length}){yours.length > 0 && ` · ${yours.reduce((n, it) => n + Math.max(1, it.asks.length), 0)} for you`}</h3>
+        {(mine.length > 0 || openDecisionIds.length > 0 || owed.length > 0 || waitsOnYou) && <section className="q-insp-section q-insp-decisions" data-inspector-decisions aria-label="What this Work needs from you">
+          <h3 className="q-kicker">Needs you on this Work{mine.length > 0 && ` · ${mine.reduce((n, it) => n + (it.kind === 'decision' ? Math.max(1, it.asks.length) : 1), 0)}`}{openDecisionIds.length > 0 && ` · open decisions ${openDecisionIds.length}`}</h3>
           {yours.length > 0 && <ul className="q2-gdock-list q-insp-inbox"><Inbox items={yours} go={goDecision} readOnly={READ_ONLY} listed={needs !== null} /></ul>}
-          {needs === null && openDecisionIds.length > 0 && <p className="q-insp-muted" role="status">Reading what needs you…</p>}
+          {otherAsks.length > 0 && <ul className="q2-gdock-list q-insp-asks" data-inspector-asks>{otherAsks.map((it) => <NeedsItemRow key={it.key} it={it} about={bound.of(it)} aboutError={bound.errorOf(it)} rereading={bound.reading && !!bound.shown}
+            stale={bound.brainChanged} go={(c, post) => goDecision(c, post)} beside={null} openers={{ record: undefined, file: undefined }} remember={false} />)}</ul>}
+          {needs !== null && owedUnlisted.map((r) => <div className="q-insp-row" key={r.expectation} data-owed={r.expectation}><span className="q-insp-state" data-state="owner">Owed by you · {words(r.expects, 'request')}</span><div>{words(r.because, 'Asked of you under this Work')}{r.asked_by_alias ? ` — asked by ${alias(r.asked_by_alias)}` : ''}</div>{r.conversation && <button type="button" className="q-link-btn" onClick={() => goDecision(r.conversation!, r.turn ?? undefined)}>Go to the asking post to answer ↗</button>}</div>)}
+          {needs !== null && waitsOnYou && !mine.length && !owedUnlisted.length && <p className="q-insp-muted" data-owed-unmatched>The record says this Work waits on you, but what is owed was not in this snapshot.{props.onOpenInbox && <> <button type="button" className="q-link-btn" onClick={() => { onClose(); props.onOpenInbox?.() }}>Open Needs You ↗</button></>}</p>}
+          {needs === null && (openDecisionIds.length > 0 || owed.length > 0 || waitsOnYou) && <p className="q-insp-muted" role="status">Reading what needs you…</p>}
           {needs !== null && othersOwe.length > 0 && <p className="q-insp-muted">{othersOwe.length} open decision(s) here are owed by someone else; they are listed below.</p>}
         </section>}
         <section className="q-insp-section"><h3 className="q-kicker">Saved Board Projections ({boards.length})</h3><div className="q-insp-chips">{boards.length ? boards.map((b) => <button type="button" className="q-proj-chip" key={b.id} disabled={!props.onOpenProjection} onClick={() => { onClose(); props.onOpenProjection?.(b.id) }}>{b.name}</button>) : <span className="q-insp-muted">Not matched by any saved projection</span>}</div></section>

@@ -298,8 +298,9 @@ function Layer({ post }: { post: PostT }) {
             {works.map((w) => (
               <li key={`${w.work}:${w.relation}`}>
                 <button type="button" className="q2-ops-choose-row" data-ops-work={w.work} onClick={() => { setOpen(null); pageNow.openWork!(w.work) }}>
-                  <span className="q2-ops-choose-kind">{RELATION_WORDS[w.relation]}</span>
+                  <span className="q2-ops-choose-kind">{RELATION_WORDS[w.relation]}{w.who ? ` · ${w.who.split(', ').map((a) => '@' + a.replace(/^@/, '')).join(', ')}` : ''}</span>
                   <span className="q2-ops-choose-name">{w.title ? repairText(w.title) : w.work}</span>
+                  <span className="q2-ops-choose-meta">{[w.status, w.at ? ago(Date.parse(/Z|[+-]\d\d:\d\d$/.test(w.at) ? w.at : w.at + 'Z') / 1000) : null, w.work].filter(Boolean).join(' · ')}</span>
                 </button>
               </li>
             ))}

@@ -28,6 +28,10 @@ export default function OpsPlace(props: OpsPlaceProps) {
   const settingsOpener = useRef<HTMLElement | null>(null)
   const settingsPanel = useRef<HTMLDivElement>(null)
   const lastBoard = useRef<`board:${string}` | null>(null)
+  /* ABOUT THIS DATA takes focus when opened and gives it back to ⓘ when closed (review F3) */
+  const aboutPanel = useRef<HTMLElement>(null)
+  const aboutBtn = useRef<HTMLButtonElement>(null)
+  const closeAbout = () => { setAbout(false); aboutBtn.current?.focus() }
   const leave = useRef<ReturnType<typeof setTimeout> | null>(null)
   const row = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLElement>(null)
@@ -91,6 +95,7 @@ export default function OpsPlace(props: OpsPlaceProps) {
   const openSettings = (from: HTMLElement | null) => { settingsOpener.current = from; setSettings((s) => !s) }
   const closeSettings = () => { setSettings(false); if (settingsOpener.current?.isConnected) settingsOpener.current.focus() }
   useEffect(() => { if (settings) settingsPanel.current?.focus() }, [settings])
+  useEffect(() => { if (about) aboutPanel.current?.focus() }, [about])
   /* THE BOARD LAST LOOKED AT is where Boards returns to (D12), not always the first */
   const shownBoards = slots.map(content).filter((s): s is `board:${string}` => s.startsWith('board:'))
   if (shownBoards.length) lastBoard.current = shownBoards[0]
@@ -103,15 +108,15 @@ export default function OpsPlace(props: OpsPlaceProps) {
   const active = layout.arr === 'one' ? 'full_kanban' : layout.arr === 'three' ? 'three_col' : layout.paneListViewOverride.s1 ? 'conv_list' : 'kanban_conv'
   return <section className="q-shell" aria-label="Operations" tabIndex={-1} ref={root} data-ops-mode={mode} style={{ ['--q-ops-dim' as string]: `${look.dim}%` }}>
     <header className="q-top">
-      <div className="q-top-left">{brand}<span className="q-top-active">/ Operations</span><span className="q-pill">{snapshot?.meta.instance_name ?? 'Current Brain'}</span><span className="q-pill" role="status">{snapshot ? 'Snapshot' : 'Not connected'}</span><button type="button" className="q-btn q-ops-about-btn" aria-label="About this data" title="About this data: what the snapshot reports and does not" aria-expanded={about} onClick={() => setAbout(!about)}>ⓘ</button></div>
+      <div className="q-top-left">{brand}<span className="q-top-active">/ Operations</span><span className="q-pill">{snapshot?.meta.instance_name ?? 'Current Brain'}</span><span className="q-pill" role="status">{snapshot ? 'Snapshot' : 'Not connected'}</span><button type="button" ref={aboutBtn} className="q-btn q-ops-about-btn" aria-label="About this data" title="About this data: what the snapshot reports and does not" aria-expanded={about} onClick={() => setAbout(!about)} onKeyDown={(e) => { if (e.key === 'Escape' && about) { e.preventDefault(); e.stopPropagation(); closeAbout() } }}>ⓘ</button></div>
       <div className="q-top-center"><div className="q-seg" role="radiogroup" aria-label="Quiet workspace arrangement">{presets.map(([id, label]) => <button type="button" role="radio" aria-checked={mode === 'workspace' && active === id} data-coex={id} key={id} onClick={() => { update(opsPreset(id, (layout.primary.startsWith('board:') ? layout.primary : layout.surfaces.s1.startsWith('board:') ? layout.surfaces.s1 : 'board:board-sdlc-default') as `board:${string}`)); onMode('workspace') }}>{label}</button>)}</div><button className="q-btn" disabled={!props.monitor} onClick={() => onMode('monitor')}>Monitor</button></div>
       <div className="q-top-right">{props.instanceControls ?? <select className="q-select" aria-label="Switch Mentis instance" disabled><option>Current Brain</option></select>}<select className="q-select" aria-label="Work window" value={filters.window} disabled={!props.onFilters} onChange={(e) => props.onFilters?.({ ...filters, window: e.target.value as OpsFilters['window'] })}>{['24h', '48h', '7d', '14d', '30d', 'all'].map((w) => <option key={w}>{w}</option>)}</select><button className="q-btn" disabled={!props.onPause} onClick={props.onPause}>{props.paused ? 'Resume' : 'Pause (R11)'}</button><button className="q-btn" disabled={!props.onRefresh} onClick={props.onRefresh}>Refresh</button><button className="q-btn" aria-expanded={settings} onClick={(e) => openSettings(e.currentTarget)}>Settings ▾</button></div>
     </header>
     {error && <p className="q-ops-warning" role="alert">{error}</p>}
     {props.notice}
     <div className="q-ops-bar">{props.filterStrip ?? <><span>Active —</span><span>Dep Wait —</span><span>Review —</span><span>Blocked —</span><span>Needs You —</span><span>Machines —</span><span>External —</span><input aria-label="Search Operations" placeholder="Search work…" disabled /><select className="q-select" aria-label="Owner filter" disabled><option>All owners</option></select><span>Not connected</span></>}</div>
-    {about && <aside className="q-ops-about" role="dialog" aria-label="About this data" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setAbout(false) } }}>
-      <div className="q-mc-head">About this data<button type="button" className="q-btn" aria-label="Close About this data" onClick={() => setAbout(false)}>×</button></div>
+    {about && <aside className="q-ops-about" role="dialog" aria-label="About this data" tabIndex={-1} ref={aboutPanel} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAbout() } }}>
+      <div className="q-mc-head">About this data<button type="button" className="q-btn" aria-label="Close About this data" onClick={closeAbout}>×</button></div>
       <dl className="q-ops-about-kv">
         <dt>Instance</dt><dd>{snapshot?.meta.instance_name ?? 'Current Brain'}</dd>
         <dt>Brain</dt><dd className="q-ops-mono">{snapshot?.meta.brain_name ?? snapshot?.meta.brain_id ?? '—'}</dd>

@@ -14,6 +14,7 @@ import { filterWorkItems, type Detail } from './filter'
 import { enrichOpsItems, useOpsSource } from './source'
 import { useOpsConnections } from './OpsConnections'
 import { itemMatchesBoard } from './columns'
+import { bringIntoView, cardOf, filtersShowing, locateStep } from './locate'
 
 /* WHAT THE OWNER WAS LOOKING AT IN OPERATIONS, kept for the page's life per
    Brain (owner feedback 2026-12-07): going to a conversation in Quiet and
@@ -38,7 +39,8 @@ export default function OpsWorkspace(props: WorkspaceProps) {
   useEffect(() => { sessions.set(props.brainKey, { filters, selected, conversation }) }, [props.brainKey, filters, selected, conversation])
   /* A POST'S OPERATIONS MARK, pressed while Operations is already open (its
      conversation pane), locates the Work it names: inspected at once */
-  useEffect(() => { if (props.focusWork) setSelected(props.focusWork) }, [props.focusWork, props.focusAsked])
+  const [locating, setLocating] = useState<{ work: string; boardTried: boolean } | null>(() => props.focusWork ? { work: props.focusWork, boardTried: false } : null)
+  useEffect(() => { if (props.focusWork) { setSelected(props.focusWork); setLocating({ work: props.focusWork, boardTried: false }) } }, [props.focusWork, props.focusAsked])
   const [editor, setEditor] = useState<{ projection?: OpsProjection } | null>(null)
   const [details, setDetails] = useState(() => new Map<string, Detail>())
   const source = useOpsSource(filters.window)
@@ -70,6 +72,26 @@ export default function OpsWorkspace(props: WorkspaceProps) {
     return persist({ ...configuration, boards, layout: opsOpenSurface(layout, `board:${board.id}`, layout.arr !== 'one' && layout.primary === 'conv') })
   }
   const applied = (value: OpsConfiguration) => { setConfiguration(value); setError(null) }
+  /* LOCATE THE WORK A QUIET POST ASKED FOR (locate.ts): widen, unfilter, show a board, scroll */
+  useEffect(() => {
+    if (!locating || props.mode !== 'workspace') return
+    let frame = requestAnimationFrame(() => {
+      frame = 0
+      const el = cardOf(locating.work)
+      const step = locateStep(locating.work, source.snapshot, filters, items, !!el, locating.boardTried)
+      if (step === 'wait') return
+      if (step === 'window') { setFilters((f) => ({ ...f, window: 'all' })); return }
+      if (step === 'filters') { setFilters((f) => filtersShowing(f, source.snapshot?.mentis.items.find((i) => i.expectation === locating.work))); return }
+      if (step === 'board') {
+        setLocating({ ...locating, boardTried: true })
+        open(`board:${configuration.boards.find((b) => b.id === 'board-sdlc-default')?.id ?? configuration.boards[0]?.id ?? 'board-sdlc-default'}`, layout.arr !== 'one' && layout.primary === 'conv')
+        return
+      }
+      if (step === 'scroll' && el) bringIntoView(el, Math.min(440, window.innerWidth * 0.92))
+      setLocating(null)
+    })
+    return () => { if (frame) cancelAnimationFrame(frame) }
+  })
   const activeSurfaces = opsSlots(layout).map((s) => s === 'primary' ? layout.primary : layout.surfaces[s])
   const applyConfiguration = (value: OpsConfiguration): Promise<string | null> => new Promise((resolve) => {
     const nextSurfaces = opsSlots(value.layout).map((s) => s === 'primary' ? value.layout.primary : value.layout.surfaces[s])
@@ -101,7 +123,7 @@ export default function OpsWorkspace(props: WorkspaceProps) {
       settings={<ProjectionSettings brainKey={props.brainKey} onApplied={applied} onApply={applyConfiguration} />}
       projectionCounts={projectionCounts} onEditProjection={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })}
       monitor={<Monitor snapshot={snapshot} onInspect={setSelected} onBack={() => props.onMode('workspace')} onOpenConversation={openConversation} paused={source.paused} onPause={source.onPause} onRefresh={source.refresh} nextRefreshAt={source.nextRefreshAt} shortcutsBlocked={!!selected || !!editor || connections.editing} />}
-      inspector={<><Inspector expectation={selected} snapshot={snapshot} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} onGo={(c, post) => props.onOpenConversation(c, post)} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
+      inspector={<><Inspector expectation={selected} snapshot={snapshot} projections={configuration.boards} onClose={() => setSelected(null)} onOpenConversation={openConversation} onOpenProjection={(id) => open(`board:${id}`)} monitor={props.mode === 'monitor'} onDetail={(id, detail) => setDetails((previous) => new Map(previous).set(id, detail))} onGo={(c, post) => props.onOpenConversation(c, post)} onOpenInbox={props.onOpenInbox} />{editor && <BoardEditor snapshot={snapshot} projection={editor.projection} canDelete={configuration.boards.length > 1} onClose={() => setEditor(null)} onSave={saveBoard} onDelete={(id) => persist(withoutProjection(configuration, id))} />}</>}
       renderSurface={(host) => host.surface.startsWith('board:') ? <Board {...host} items={items} selectedWorkId={selected ?? undefined} onEdit={(id) => setEditor({ projection: configuration.boards.find((b) => b.id === id) })} onClone={(id) => {
         const original = configuration.boards.find((b) => b.id === id)
         if (!original) return

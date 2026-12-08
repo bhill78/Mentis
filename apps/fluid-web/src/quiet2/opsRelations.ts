@@ -22,7 +22,16 @@ import type { StatusFacts } from './status/status'
 import type { Id } from './sample'
 
 export type OpsRelation = 'request' | 'update' | 'delegation'
-export interface OpsWorkRef { work: Id; title: string | null; relation: OpsRelation }
+export interface OpsWorkRef {
+  work: Id; title: string | null; relation: OpsRelation
+  /** who carries it (the Work's agents, or who the delegated request asks), so two requests on
+   *  one post are told apart (review F4) */
+  who?: string | null
+  /** where it stands, in the server's words */
+  status?: string | null
+  /** its newest activity (ISO), where the overview says */
+  at?: string | null
+}
 
 /** Kinds that are asked under a Work and never head one (work_api.rs `ASKED_UNDER_WORK`). */
 const ASKED_UNDER_WORK = new Set(['decision', 'input'])
@@ -40,8 +49,9 @@ export function workRelationsOf(post: Id, facts: StatusFacts | null | undefined,
   const trunks = new Set<string>()
   for (const item of overview?.items ?? []) {
     trunks.add(item.expectation)
-    if (item.origin?.turn === post) add({ work: item.expectation, title: item.title, relation: 'request' })
-    if (item.update_turns?.some((u) => u.turn === post)) add({ work: item.expectation, title: item.title, relation: 'update' })
+    const about = { who: item.agents?.length ? item.agents.join(', ') : null, status: item.status_words ?? null, at: item.last_activity_at ?? null }
+    if (item.origin?.turn === post) add({ work: item.expectation, title: item.title, relation: 'request', ...about })
+    if (item.update_turns?.some((u) => u.turn === post)) add({ work: item.expectation, title: item.title, relation: 'update', ...about })
   }
   for (const e of facts?.expectations ?? []) {
     if (!e?.id || ASKED_UNDER_WORK.has(e.expects) || e.form) continue
@@ -49,7 +59,7 @@ export function workRelationsOf(post: Id, facts: StatusFacts | null | undefined,
     /* without the conversation's overview the trunks are not known, and a
        request is not called delegated on a guess */
     if (!overview) continue
-    add({ work: e.id, title: e.because ?? null, relation: 'delegation' })
+    add({ work: e.id, title: e.because ?? null, relation: 'delegation', who: e.of_alias ?? null, status: e.response_present ? 'Replied' : e.live_execution ? 'Running' : 'Open', at: null })
   }
   return out
 }

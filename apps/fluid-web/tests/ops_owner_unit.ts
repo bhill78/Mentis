@@ -8,7 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import OpsPlace from '../src/quiet2/ops/OpsPlace'
 import OpsSettings, { conversationSlot, withConversationReceded } from '../src/quiet2/ops/OpsSettings'
 import Card from '../src/quiet2/ops/Card'
-import { decisionItemsFor } from '../src/quiet2/ops/Inspector'
+import { decisionItemsFor, owedItemsFor, owedRows } from '../src/quiet2/ops/Inspector'
+import { filtersShowing, locateStep } from '../src/quiet2/ops/locate'
 import { opsPreset, type OpsWorkItem } from '../src/quiet2/ops/contract'
 import { defaultProjections } from '../src/quiet2/ops/projections'
 import { OPS_LOOK_DEFAULT, readOpsLook } from '../src/quiet2/ops/opsLook'
@@ -92,18 +93,44 @@ eq(decisionItemsFor(null, ['opr-d1']), [])
 
 /* -- Quiet post -> Work, only from the record's relations ------------------------------------ */
 const overview = { items: [
-  { expectation: 'opr-t1', title: 'Ship it', origin: { turn: 'ent-req', number: 3, conversation: 'ent-c', conversation_name: null }, update_turns: [{ turn: 'ent-upd', number: 9, conversation: 'ent-c', conversation_name: null }] },
+  { expectation: 'opr-t1', title: 'Ship it', agents: ['@Ada', '@Bo'], status_words: 'Building', last_activity_at: '2026-12-07T10:00:00', origin: { turn: 'ent-req', number: 3, conversation: 'ent-c', conversation_name: null }, update_turns: [{ turn: 'ent-upd', number: 9, conversation: 'ent-c', conversation_name: null }] },
   { expectation: 'opr-t2', title: 'Other', origin: { turn: 'ent-req2', number: 4, conversation: 'ent-c', conversation_name: null } },
 ] } as never
 const fact = (id: string, expects: string, extra: object = {}) => ({ id, expects, of: null, of_alias: null, by: 'p', by_alias: '@p', response_present: false, live_execution: false, ...extra })
-eq(workRelationsOf('ent-req', undefined, overview), [{ work: 'opr-t1', title: 'Ship it', relation: 'request' }])
-eq(workRelationsOf('ent-upd', undefined, overview), [{ work: 'opr-t1', title: 'Ship it', relation: 'update' }])
+const t1 = { who: '@Ada, @Bo', status: 'Building', at: '2026-12-07T10:00:00' }
+eq(workRelationsOf('ent-req', undefined, overview), [{ work: 'opr-t1', title: 'Ship it', relation: 'request', ...t1 }])
+eq(workRelationsOf('ent-upd', undefined, overview), [{ work: 'opr-t1', title: 'Ship it', relation: 'update', ...t1 }])
 eq(workRelationsOf('ent-plain', undefined, overview), []) // an ordinary post: nothing
 eq(workRelationsOf('ent-req', { addressees: [], expectations: [fact('opr-t1', 'reply')] }, overview).length, 1) // its own request is not doubled
-eq(workRelationsOf('ent-del', { addressees: [], expectations: [fact('opr-child', 'reply', { because: 'Review it' })] }, overview), [{ work: 'opr-child', title: 'Review it', relation: 'delegation' }])
+eq(workRelationsOf('ent-del', { addressees: [], expectations: [fact('opr-child', 'reply', { because: 'Review it', of_alias: '@Rev' })] }, overview), [{ work: 'opr-child', title: 'Review it', relation: 'delegation', who: '@Rev', status: 'Open', at: null }])
 eq(workRelationsOf('ent-ask', { addressees: [], expectations: [fact('opr-dec', 'decision'), fact('opr-in', 'input'), fact('opr-q', 'reply', { form: 'ent-form' })] }, overview), []) // asks are not Work
 eq(workRelationsOf('ent-del', { addressees: [], expectations: [fact('opr-child', 'reply')] }, null), []) // no overview: nothing claimed
 const both = { items: [{ expectation: 'opr-a', title: 'A', origin: { turn: 'ent-x' } }, { expectation: 'opr-b', title: 'B', origin: { turn: 'ent-y' }, update_turns: [{ turn: 'ent-x' }] }] } as never
 eq(workRelationsOf('ent-x', undefined, both).map((r) => `${r.work}:${r.relation}`), ['opr-a:request', 'opr-b:update']) // several: a chooser
+
+/* -- review round 2 --------------------------------------------------------------------------- */
+// F1: everything the owner owes on the Work, any kind, by exact id (the Work itself included)
+const kinds = [need('d', ['opr-dec']), need('r', ['opr-req'], 'request'), need('n', ['opr-in'], 'input'), need('x', ['opr-elsewhere'], 'request'), need('self', ['opr-work'], 'request')]
+eq(owedItemsFor(kinds, ['opr-dec', 'opr-req', 'opr-in', 'opr-work']).map((i) => i.key), ['d', 'r', 'n', 'self'])
+eq(owedItemsFor(kinds, []), [])
+eq(owedRows([{ expectation: 'opr-a', expects: 'result' }, { nope: 1 }, null, 'x']), [{ expectation: 'opr-a', expects: 'result' }])
+eq(owedRows(null), [])
+// F4: two requests on one post are told apart by who carries them
+const twice = { items: [{ expectation: 'opr-p', title: 'Same words', agents: ['@Ada'], status_words: 'Ended', origin: { turn: 'ent-z' } }, { expectation: 'opr-q', title: 'Same words', agents: ['@Bo'], status_words: 'Building', origin: { turn: 'ent-z' } }] } as never
+const rows2 = workRelationsOf('ent-z', undefined, twice)
+ok(rows2.length === 2 && rows2[0].who !== rows2[1].who && rows2[0].status !== rows2[1].status, 'chooser rows carry who and status')
+// F2: locate steps, in order
+const base = { search: 'zz', participant: '@x', waitFilter: 'review_waiting', window: '48h' as const, hideLoadHarness: true }
+const W = (window: string, ids: string[]) => ({ meta: { window, limitations: [] }, mentis: { items: ids.map((expectation) => ({ expectation, is_load_harness: expectation === 'opr-h' })), conversations: [] } }) as never
+eq(locateStep('opr-1', null, base, [], false, false), 'wait')
+eq(locateStep('opr-1', W('7d', []), base, [], false, false), 'wait') // a read of another window is not this one
+eq(locateStep('opr-1', W('48h', []), base, [], false, false), 'window')
+eq(locateStep('opr-1', W('all', []), { ...base, window: 'all' }, [], false, false), 'absent')
+eq(locateStep('opr-1', W('48h', ['opr-1']), base, [], false, false), 'filters')
+eq(locateStep('opr-1', W('48h', ['opr-1']), base, [{ expectation: 'opr-1' } as never], false, false), 'board')
+eq(locateStep('opr-1', W('48h', ['opr-1']), base, [{ expectation: 'opr-1' } as never], false, true), 'absent')
+eq(locateStep('opr-1', W('48h', ['opr-1']), base, [{ expectation: 'opr-1' } as never], true, false), 'scroll')
+eq(filtersShowing(base, { is_load_harness: true } as never), { search: '', participant: '', waitFilter: '', window: '48h', hideLoadHarness: false })
+eq(filtersShowing(base, undefined).hideLoadHarness, true)
 
 console.log(`ops_owner_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)

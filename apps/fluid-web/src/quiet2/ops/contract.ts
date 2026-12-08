@@ -65,6 +65,9 @@ export interface OpsWorkItem {
   replies?: unknown; claim?: unknown; why_unknown?: string; detached?: Record<string, unknown>[]
   matched_jobs?: Record<string, unknown>[] | null; blockers?: unknown; detail?: Record<string, unknown> | null
   links?: Record<string, string>; is_load_harness?: boolean; test_markers?: string[]; is_test_marked?: boolean
+  /** What the viewer owes under this Work (the trunk status `you_owe`); read only for Work that
+   *  waits on the viewer or carries an open decision; null where it could not be read. */
+  owed?: Record<string, unknown>[] | null
 }
 export interface OpsConversation { id: string; name: string; work_count?: number; post_count?: number; last_activity_ts?: number | null }
 export interface OpsSnapshot {
