@@ -190,59 +190,41 @@ pub const OPEN_GROUPS: [&str; 4] = ["needs_you", "in_flight", "returned", "unkno
 /// silently (`pagination.open_omitted` and a warning).
 pub const OPEN_MOST: usize = 500;
 
+/// The left-out buckets, in rank order. Their names say what the board itself would show.
+pub const SIGNAL_BUCKETS: [&str; 7] = [
+    "needs_you",
+    "moving",
+    "owed",
+    "blocked",
+    "returned_not_met",
+    "ended",
+    "not_started_or_parked",
+];
+
 /// How much an open item signals, lowest first, for choosing which open items a bounded snapshot
-/// keeps: Needs You; moving/active; owed (waiting on someone or something); returned, by group or by
-/// state (returned, claimed-not-met, claimed-partly, or stage ended); blocked; then not-started,
-/// unassigned and parked. Fields are the native item's own.
+/// keeps. It is the board's OWN classification ([`derive::classify_wait_state`], as the snapshot
+/// assigns it, without enrichment), so a wider window never shows less of what the board counts:
+/// Needs You / owner; Active / moving; Review / dependency (owed); Blocked; returned without its
+/// outcome met; other Completed / Ended; then Queued / not started / parked.
 pub fn open_signal(v: &Value) -> u8 {
-    let group = text(&v["group"]);
-    let stage = text(&v["stage"]);
-    let state = text(&v["state"]);
-    let running = v["executions"]["running"].as_u64().unwrap_or(0);
-    let failed = v["executions"]["failed"].as_u64().unwrap_or(0);
-    if group == "needs_you" {
-        0
-    } else if running > 0 || stage == "building" || matches!(state, "running" | "continuing") {
-        1
-    } else if v["decisions_open"].as_u64().is_some_and(|n| n > 0)
-        || matches!(
-            state,
-            "waiting-on-you"
-                | "waiting-on-child"
-                | "waiting-on-work"
-                | "waiting-detached"
-                | "claim-pending"
-        )
-        || matches!(
-            stage,
-            "awaiting_review" | "awaiting_owner" | "ready_to_deploy"
-        )
-    {
-        2
-    } else if group == "returned"
-        || matches!(state, "returned" | "claimed-not-met" | "claimed-partly")
-        || stage == "ended"
-    {
-        // Returned without its outcome met, whichever group the native list files it under (at
-        // `window=all` it is in_flight).
-        3
-    } else if group == "unknown"
-        || failed > 0
-        || matches!(stage, "blocked" | "unknown")
-        || matches!(
-            state,
-            "failed"
-                | "stopped-no-continuation"
-                | "handoff-failed"
-                | "consent-stopped"
-                | "not-resumed"
-                | "resumable-not-resumed"
-                | "started-no-end"
-        )
-    {
-        4
-    } else {
-        5
+    let (category, _, _) = derive::classify_wait_state(v, None, &json!({}), &json!({}));
+    match category.as_str() {
+        _ if text(&v["group"]) == "needs_you" => 0,
+        "owner_intervention" => 0,
+        "active_execution" => 1,
+        "review_waiting" | "dependency_waiting" => 2,
+        "infra_blocker" => 3,
+        "completed_ended"
+            if text(&v["group"]) == "returned"
+                || matches!(
+                    text(&v["state"]),
+                    "returned" | "claimed-not-met" | "claimed-partly"
+                ) =>
+        {
+            4
+        }
+        "completed_ended" => 5,
+        _ => 6,
     }
 }
 
@@ -265,7 +247,7 @@ pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Val
     let mut ranked = open.clone();
     ranked.sort_by_key(|i| open_signal(&all[*i])); // stable: native order within a rank
     let kept: BTreeSet<usize> = ranked.into_iter().take(open_kept).collect();
-    let mut omitted_by_signal = [0usize; 6];
+    let mut omitted_by_signal = [0usize; SIGNAL_BUCKETS.len()];
     for i in &open {
         if offset == 0 && !kept.contains(i) {
             omitted_by_signal[open_signal(&all[*i]) as usize] += 1;
@@ -289,9 +271,7 @@ pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Val
     let next = offset + history_returned;
     let page = json!({"open_total":open_total,"open_returned":open_kept,
         "open_omitted":if offset == 0 { open_total - open_kept } else { 0 },
-        "open_omitted_by_signal":{"needs_you":omitted_by_signal[0],"moving":omitted_by_signal[1],
-            "owed":omitted_by_signal[2],"returned":omitted_by_signal[3],"blocked":omitted_by_signal[4],
-            "not_started_or_parked":omitted_by_signal[5]},
+        "open_omitted_by_signal":SIGNAL_BUCKETS.iter().zip(omitted_by_signal).map(|(k, n)| ((*k).to_owned(), json!(n))).collect::<serde_json::Map<_, _>>(),
         "history_total":history_total,"history_returned":history_returned,
         "has_more":next < history_total,
         "next_offset":if next < history_total && next <= OFFSET_MOST { Some(next) } else { None }});
@@ -1155,24 +1135,17 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     );
     if page["open_omitted"].as_u64().is_some_and(|n| n > 0) {
         let by = &page["open_omitted_by_signal"];
-        let said: Vec<String> = [
-            "needs_you",
-            "moving",
-            "owed",
-            "returned",
-            "blocked",
-            "not_started_or_parked",
-        ]
-        .iter()
-        .filter_map(|k| {
-            by[k]
-                .as_u64()
-                .filter(|n| *n > 0)
-                .map(|n| format!("{n} {}", k.replace('_', " ")))
-        })
-        .collect();
+        let said: Vec<String> = SIGNAL_BUCKETS
+            .iter()
+            .filter_map(|k| {
+                by[k]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .map(|n| format!("{n} {}", k.replace('_', " ")))
+            })
+            .collect();
         warnings.push(format!(
-            "{} open Work item(s) beyond the {OPEN_MOST}-item snapshot bound are not shown ({}); the most signalling are kept, so counts are partial; narrow the window or use the native Work list",
+            "{} open Work item(s) beyond the {OPEN_MOST}-item snapshot bound are not shown ({}); the board keeps what it ranks first (Needs You, Active, Review, Blocked, returned, ended, then queued), so counts are partial; narrow the window or use the native Work list",
             page["open_omitted"],
             said.join(", ")
         ));

@@ -8,6 +8,7 @@ use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -428,7 +429,7 @@ fn page_work_bounds_open_items_explicitly_and_never_silently() {
     assert_eq!(page["open_omitted"], 5, "the remainder is declared");
     assert_eq!(
         page["open_omitted_by_signal"],
-        json!({"needs_you":0,"moving":0,"owed":0,"returned":0,"blocked":0,"not_started_or_parked":5}),
+        json!({"needs_you":0,"moving":0,"owed":0,"blocked":0,"returned_not_met":0,"ended":0,"not_started_or_parked":5}),
         "only the least signalling are left out, and the count says which"
     );
     assert_eq!(page["history_total"], 5);
@@ -495,29 +496,108 @@ fn work_returned_without_its_outcome_ranks_as_returned_whatever_its_group() {
     // At window=all the native list files returned work under in_flight.
     let returned = json!({"expectation":"ended-returned","group":"in_flight","stage":"ended","state":"returned"});
     let not_met = json!({"expectation":"not-met","group":"in_flight","stage":"ended","state":"claimed-not-met"});
+    let ended = json!({"expectation":"ended","group":"in_flight","stage":"ended","state":"ended"});
     let parked = json!({"expectation":"parked-returned","group":"in_flight","stage":"parked","state":"returned"});
     let idle = json!({"expectation":"idle","group":"in_flight","stage":"not_started","state":"unassigned"});
-    for v in [&returned, &not_met, &parked] {
-        assert_eq!(open_signal(v), 3, "{v}");
+    for v in [&returned, &not_met] {
+        assert_eq!(open_signal(v), 4, "returned not met: {v}");
     }
-    assert_eq!(open_signal(&json!({"group":"returned","stage":"ended"})), 3);
-    assert_eq!(open_signal(&idle), 5);
+    assert_eq!(open_signal(&json!({"group":"returned","stage":"ended"})), 4);
+    assert_eq!(open_signal(&ended), 5, "ended");
+    // The board shows a parked item as Queued/Parked, and it is ranked and worded so.
+    assert_eq!(open_signal(&parked), 6);
+    assert_eq!(open_signal(&idle), 6);
     let mut all: Vec<Value> = (0..OPEN_MOST)
         .map(|i| json!({"expectation":format!("idle-{i}"),"group":"in_flight","stage":"not_started","state":"unassigned"}))
         .collect();
     all.push(returned);
+    all.push(ended);
     all.push(
         json!({"expectation":"parked-only","group":"in_flight","stage":"parked","state":"owed"}),
     );
     let (items, page) = page_work(&all, 0, 60);
-    assert!(
-        items.iter().any(|i| i["expectation"] == "ended-returned"),
-        "kept over not-started work"
-    );
+    for kept in ["ended-returned", "ended"] {
+        assert!(
+            items.iter().any(|i| i["expectation"] == kept),
+            "{kept} kept over not-started work"
+        );
+    }
     // What is left out is worded by what it is.
-    assert_eq!(page["open_omitted"], 2);
-    assert_eq!(page["open_omitted_by_signal"]["returned"], 0);
-    assert_eq!(page["open_omitted_by_signal"]["not_started_or_parked"], 2);
+    assert_eq!(page["open_omitted"], 3);
+    assert_eq!(page["open_omitted_by_signal"]["returned_not_met"], 0);
+    assert_eq!(page["open_omitted_by_signal"]["ended"], 0);
+    assert_eq!(page["open_omitted_by_signal"]["not_started_or_parked"], 3);
+}
+
+fn blocked_item(id: &str) -> Value {
+    json!({"expectation":id,"group":"in_flight","stage":"blocked","state":"failed","executions":{"failed":1}})
+}
+
+#[test]
+fn ended_work_never_outranks_blocked_work_at_the_bound() {
+    use mentis_server::handlers::ops_board::{OPEN_MOST, page_work};
+    // Native order: newest first, and ended work is newer than the one blocked item.
+    let mut all: Vec<Value> = (0..OPEN_MOST + 20)
+        .map(|i| json!({"expectation":format!("ended-{i}"),"group":"in_flight","stage":"ended","state":"returned"}))
+        .collect();
+    all.push(blocked_item("the-blocked-one"));
+    let (items, page) = page_work(&all, 0, 60);
+    assert!(
+        items.iter().any(|i| i["expectation"] == "the-blocked-one"),
+        "blocked work dropped"
+    );
+    assert_eq!(page["open_omitted"], 21);
+    assert_eq!(page["open_omitted_by_signal"]["blocked"], 0);
+    assert_eq!(page["open_omitted_by_signal"]["returned_not_met"], 21);
+}
+
+#[test]
+fn every_item_a_narrow_board_shows_is_kept_when_the_bound_applies() {
+    use mentis_ops::ops_view::classify_wait_state;
+    use mentis_server::handlers::ops_board::{OPEN_MOST, page_work};
+    // What a 48h board would show: the signalling open Work, a mix of every kind it counts.
+    let mut shown = vec![
+        json!({"expectation":"ny","group":"needs_you","stage":"awaiting_owner","state":"waiting-on-you","decisions_open":1}),
+        json!({"expectation":"owner","group":"in_flight","stage":"awaiting_owner","state":"claimed-partly","decisions_open":1}),
+        json!({"expectation":"active","group":"in_flight","stage":"building","state":"running","executions":{"running":1}}),
+        json!({"expectation":"review","group":"returned","stage":"ended","state":"claim-pending"}),
+        json!({"expectation":"dep","group":"in_flight","stage":"building","state":"waiting-on-child"}),
+        json!({"expectation":"unknown","group":"unknown","stage":"unknown","state":"unknown"}),
+    ];
+    shown.extend((0..40).map(|i| blocked_item(&format!("blocked-{i}"))));
+    // At `all`, far more: ended/returned work, and not-started, parked and unassigned work.
+    let mut all: Vec<Value> = Vec::new();
+    all.extend((0..700).map(|i| json!({"expectation":format!("ended-{i}"),"group":"in_flight","stage":"ended","state":"returned"})));
+    all.extend((0..900).map(|i| json!({"expectation":format!("idle-{i}"),"group":"in_flight","stage":"not_started","state":"unassigned"})));
+    all.extend((0..40).map(|i| json!({"expectation":format!("parked-{i}"),"group":"in_flight","stage":"parked","state":"owed"})));
+    // Interleave the shown items at the end of native order, where a plain cut would drop them.
+    all.extend(shown.iter().cloned());
+    let (items, page) = page_work(&all, 0, 60);
+    let kept: BTreeSet<&str> = items
+        .iter()
+        .map(|i| i["expectation"].as_str().unwrap())
+        .collect();
+    for v in &shown {
+        let id = v["expectation"].as_str().unwrap();
+        let (category, _, _) = classify_wait_state(v, None, &json!({}), &json!({}));
+        assert_ne!(
+            category, "completed_ended",
+            "{id}: the fixture's shown items are open signals"
+        );
+        assert!(
+            kept.contains(id),
+            "{id} ({category}) shown at 48h but dropped at all"
+        );
+    }
+    assert_eq!(page["open_returned"], OPEN_MOST);
+    let by = &page["open_omitted_by_signal"];
+    for signal in ["needs_you", "moving", "owed", "blocked"] {
+        assert_eq!(by[signal], 0, "{signal} left out");
+    }
+    // 1686 open - 500 kept = 1186 left out: the 940 not started/parked and 246 of the ended ones.
+    assert_eq!(page["open_omitted"], 1186);
+    assert_eq!(by["not_started_or_parked"], 940);
+    assert_eq!(by["returned_not_met"], 246);
 }
 
 #[test]
