@@ -9,7 +9,6 @@ mod support;
 
 use mentis_ops::current_work::CurrentWork;
 use mentis_record::{Brain, BrainOpener, ReadClass, ReadScope, RecordError, RecordReader};
-use mentis_ops::current_work::items::Projector as _;
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
@@ -582,14 +581,15 @@ fn an_item_the_record_was_too_slow_for_is_projected_again_and_answered() {
         let kept = CurrentWork::new();
         let flaky = std::sync::Arc::new(Flaky {
             inner: KeptItems::new(dir.clone()),
-            fails: std::sync::Mutex::new(1),
+            // a batch's expiry is read again alone once (`project_each`): the record too slow for both
+            fails: std::sync::Mutex::new(if permanent { 1 } else { 2 }),
             permanent,
             failed: Default::default(),
         });
         kept.set_projector(flaky.clone());
         kept.refresh(&brain).unwrap();
         let failed = flaky.failed.lock().unwrap().clone();
-        assert_eq!(failed.len(), 1, "one projection failed");
+        assert!(!failed.is_empty() && failed.iter().all(|id| *id == failed[0]), "one item failed: {failed:?}");
         // while it is held failed, the Brain-wide page is not worded here
         assert!(
             mentis_server::handlers::work::work_json(&brain, &kept, &dir, "").is_none(),
