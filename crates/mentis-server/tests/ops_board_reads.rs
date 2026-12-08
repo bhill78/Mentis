@@ -1190,6 +1190,191 @@ fn a_model_behind_the_moving_record_is_read_as_it_stands_with_its_lag_measured()
 }
 
 #[test]
+fn a_refused_record_position_read_is_unchecked_currency_never_a_failed_rebuilding_model() {
+    // TEST live (N-1): idle, no agents, concurrent readers. The record's own position read was
+    // refused (read path busy) and the board said {why:"failed"} / "being rebuilt".
+    use mentis_ops::current_work::NotCurrent;
+    use mentis_record::Position;
+    use mentis_server::handlers::ops_board::settle_model_read;
+    let at = |entry, operational, delivery| Position {
+        entry,
+        operational,
+        delivery,
+    };
+    let refused = || Err::<i32, _>(NotCurrent::Unchecked("busy".into()));
+    // Refused twice, and the record measured afterwards is where the model is: no lag at all.
+    assert_eq!(
+        settle_model_read(
+            refused,
+            || Some((7, at(10, 100, 5))),
+            || Some(at(10, 100, 5))
+        ),
+        (Some(7), None)
+    );
+    // ...or the model past the position read (it moved on in between): still no lag.
+    assert_eq!(
+        settle_model_read(
+            refused,
+            || Some((7, at(10, 101, 5))),
+            || Some(at(10, 100, 5))
+        ),
+        (Some(7), None)
+    );
+    // Refused once, current on the second try: the current read.
+    let mut n = 0;
+    let got = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 { refused() } else { Ok(2) }
+        },
+        || Some((9, at(0, 0, 0))),
+        || None,
+    );
+    assert_eq!(got, (Some(2), None));
+    // The model measured behind afterwards: its measured lag, as unchecked, never "failed".
+    let (value, lag) = settle_model_read(
+        refused,
+        || Some((7, at(10, 100, 5))),
+        || Some(at(10, 104, 5)),
+    );
+    assert_eq!(value, Some(7));
+    let lag = lag.unwrap();
+    assert_eq!(lag.why, "unchecked");
+    assert_eq!(lag.changes_behind(), Some(4));
+    let words = lag.words();
+    assert!(words.contains("could not be confirmed"), "{words}");
+    assert!(words.contains("4 record change(s) behind"), "{words}");
+    assert!(
+        !words.contains("rebuilt") && !words.contains("failed"),
+        "{words}"
+    );
+    let j = lag.json();
+    assert_eq!(j["why"], "unchecked");
+    assert_eq!(j["changes_behind"], 4);
+    // Nothing measurable afterwards either: "not confirmed current", no amount invented.
+    let (value, lag) = settle_model_read(refused, || Some((7, at(10, 100, 5))), || None);
+    assert_eq!(value, Some(7));
+    let lag = lag.unwrap();
+    assert_eq!(lag.why, "unchecked");
+    assert_eq!(lag.changes_behind(), None);
+    assert!(
+        lag.words().contains("not confirmed current"),
+        "{}",
+        lag.words()
+    );
+    assert!(!lag.words().contains("rebuilt"));
+    assert_eq!(lag.json()["changes_behind"], Value::Null);
+    // Review F3: measured Behind on the first attempt, refused on the second and afterwards:
+    // the measured amount is kept, worded as unchecked.
+    let mut n = 0;
+    let (value, lag) = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 {
+                Err::<i32, _>(NotCurrent::Behind {
+                    as_of: at(10, 100, 5),
+                    record_at: at(10, 103, 5),
+                })
+            } else {
+                refused()
+            }
+        },
+        || Some((7, at(10, 100, 5))),
+        || None,
+    );
+    assert_eq!(value, Some(7));
+    let lag = lag.unwrap();
+    assert_eq!((lag.why, lag.changes_behind()), ("unchecked", Some(3)));
+    assert!(lag.words().contains("as last measured"), "{}", lag.words());
+    // ...but where the model has since reached that earlier position, nothing is measured now:
+    // no "0 behind", and no claim of currency either.
+    let mut n = 0;
+    let (_, lag) = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 {
+                Err::<i32, _>(NotCurrent::Behind {
+                    as_of: at(10, 100, 5),
+                    record_at: at(10, 103, 5),
+                })
+            } else {
+                refused()
+            }
+        },
+        || Some((7, at(10, 103, 5))),
+        || None,
+    );
+    let lag = lag.unwrap();
+    assert_eq!((lag.why, lag.changes_behind()), ("unchecked", None));
+    assert!(lag.words().contains("not confirmed current"));
+    // A model ahead on one counter but behind on another is behind (positions are partly
+    // ordered): measured lag, not "no lag".
+    let (_, lag) = settle_model_read(
+        refused,
+        || Some((7, at(10, 105, 4))),
+        || Some(at(10, 100, 5)),
+    );
+    assert_eq!(lag.unwrap().changes_behind(), Some(1));
+    // Never built: still Busy, nothing invented.
+    assert_eq!(
+        settle_model_read(refused, || None, || Some(at(1, 1, 1))),
+        (None, None)
+    );
+    // A genuine failed update keeps "failed" (Rebuilding), even when the record is measured at
+    // the model's position.
+    let (value, lag) = settle_model_read(
+        || Err::<i32, _>(NotCurrent::Failed("pass failed".into())),
+        || Some((5, at(1, 1, 1))),
+        || Some(at(1, 1, 1)),
+    );
+    assert_eq!(value, Some(5));
+    let lag = lag.unwrap();
+    assert_eq!(lag.why, "failed");
+    assert!(lag.words().contains("being rebuilt"));
+}
+
+#[test]
+fn a_reconnected_node_link_log_reads_in_order_never_as_gone() {
+    let root = fixture("machines-reconnected", 0);
+    let ctx = context(&root);
+    let live = LiveSources {
+        server: Some(json!({"code":{"commit":"abc"},"draining":null})),
+        jobs: Some(json!({"running":[],"queued":[],"held_for_owner":[]})),
+        // The real relink order (Mars::attach then link_ended): the new link's time is set first
+        // and the replaced link's end a few ms LATER. Node B has the same times but went away.
+        nodes: Some(vec![
+            json!({"node":"node-a","label":"Node A","linked":true,"facts":null,
+                "link":{"links":2,"linked_at":1796600000.251,"gone_at":1796600000.257,"owed":false}}),
+            json!({"node":"node-b","label":"Node B","linked":false,"facts":null,
+                "link":{"links":1,"linked_at":1796600000.251,"gone_at":1796600000.259,"owed":false}}),
+        ]),
+        execution: None,
+        capacity: None,
+        external: None,
+        pairing_error: None,
+    };
+    let (status, snap) = parsed(answer_with_live(&ctx, &ask("window=48h"), live));
+    assert_eq!(status, 200);
+    let machines = snap["mentis"]["machines_inventory"]["machines"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let log = |id: &str| {
+        machines.iter().find(|m| m["id"] == id).unwrap()["connectivity"]["log_tail"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = log("node-a");
+    assert!(a.starts_with("previous link ended 2026-"), "{a}");
+    assert!(a.contains(" · last linked 2026-"), "{a}");
+    assert!(!a.contains("gone"), "{a}");
+    let b = log("node-b");
+    assert!(b.starts_with("last linked 2026-"), "{b}");
+    assert!(b.contains(" · link ended 2026-"), "{b}");
+}
+
+#[test]
 fn a_paired_node_not_linked_since_start_is_listed_as_such_without_re_pairing_advice() {
     let root = fixture("machines-unlinked", 0);
     let ctx = context(&root);

@@ -224,7 +224,9 @@ fn from_model(
         if let Some((cursor, got, trunks, ids)) = held {
             let failed = match why {
                 NotCurrent::Failed(failed) => Some(failed),
-                NotCurrent::Behind { .. } | NotCurrent::NotReady => None,
+                NotCurrent::Behind { .. } | NotCurrent::NotReady | NotCurrent::Unchecked(_) => {
+                    None
+                }
             };
             match standing(record, cursor, trunks, &ids, asked.conversation, failed) {
                 Ok(Some(standing)) => {

@@ -418,7 +418,8 @@ fn outstanding(
                     let (record_at, failed) = match why {
                         NotCurrent::Behind { record_at, .. } => (Some(record_at), None),
                         NotCurrent::Failed(failed) => (None, Some(failed)),
-                        NotCurrent::NotReady => (None, None),
+                        // the record's position is read again below: measured, not a failure
+                        NotCurrent::NotReady | NotCurrent::Unchecked(_) => (None, None),
                     };
                     behind = Some((cursor, record_at, failed));
                     items.map_err(python_words)?

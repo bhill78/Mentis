@@ -140,10 +140,26 @@ ok(workspaceSource.includes('onAnswered={source.refresh}'), 'and the host reads 
   const rebuilding = snap([], { model: { behind: true, why: 'failed', changes_behind: null } })
   eq(opsFreshness(rebuilding, 1_005_000, false, null), { label: 'Rebuilding', tone: 'stale' })
   eq(opsFreshness(snap([], { model: { behind: false } }), 1_005_000, false, null).label, 'Live · 5s', 'not behind: Live')
+  // N-1: the record busy (its position unread) is unchecked currency, never "Rebuilding" or "Live".
+  const unchecked = snap([], { model: { behind: true, why: 'unchecked', changes_behind: null } })
+  eq(opsFreshness(unchecked, 1_005_000, false, null), { label: 'Not confirmed current', tone: 'stale' })
+  eq(modelLag(unchecked)?.words, 'The record was busy (its readers were all in use), so this snapshot is not confirmed current; counts and states may lag.')
+  const uncheckedBehind = snap([], { model: { behind: true, why: 'unchecked', changes_behind: 4 } })
+  eq(opsFreshness(uncheckedBehind, 1_005_000, false, null), { label: 'Unconfirmed · 4 behind', tone: 'stale' })
+  eq(modelLag(uncheckedBehind)?.words, 'The record was busy (its readers were all in use), so currency could not be confirmed; as last measured, the Work model was 4 record changes behind the record.')
+  for (const s of [unchecked, uncheckedBehind]) {
+    const words = `${opsFreshness(s, 1_005_000, false, null).label} ${modelLag(s)?.words}`
+    eq(/Rebuilding|rebuilt|Live/.test(words), false, `unchecked never reads as Rebuilding or Live: ${words}`)
+    const monU = renderToStaticMarkup(createElement(Monitor, { snapshot: s, onInspect: () => {}, onBack: () => {} }))
+    eq(/Rebuilding|Live · /.test(monU), false, 'the Monitor says neither Rebuilding nor Live')
+  }
+  has(renderToStaticMarkup(createElement(Monitor, { snapshot: unchecked, onInspect: () => {}, onBack: () => {} })), 'Not confirmed current')
   const mon = renderToStaticMarkup(createElement(Monitor, { snapshot: behind, onInspect: () => {}, onBack: () => {} }))
   has(mon, 'Behind · 54 changes'); eq(/Live · /.test(mon), false, 'the Monitor does not say Live')
   const host = { slot: 'primary' as const, surface: 'surface:needs_you' as const, filters: { search: '', participant: '', waitFilter: '', window: '48h' as const, hideLoadHarness: true }, listView: false, totalPanes: 1, onInspect: () => {}, onOpenConversation: () => {}, onRecede: () => {}, onClose: () => {}, onOpenInbox: () => {} }
   has(renderToStaticMarkup(createElement(NeedsYou, { ...host, snapshot: behind })), 'data-model-behind')
+  const nyU = renderToStaticMarkup(createElement(NeedsYou, { ...host, snapshot: unchecked }))
+  has(nyU, 'not confirmed current'); eq(/being rebuilt/.test(nyU), false, 'Needs You does not say "being rebuilt" for unchecked currency')
   // Review L2: no "none" claims before the first snapshot or when the sub-read failed.
   const nyNone = renderToStaticMarkup(createElement(NeedsYou, { ...host, snapshot: null }))
   has(nyNone, 'Reading the Operations snapshot…'); eq(nyNone.includes('No Needs You items'), false)

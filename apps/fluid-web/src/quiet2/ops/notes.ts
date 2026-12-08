@@ -137,6 +137,13 @@ export function modelLag(snapshot: OpsSnapshot | null): { label: string; words: 
   if (!m || m.behind !== true) return null
   const n = typeof m.changes_behind === 'number' ? m.changes_behind : null
   const changes = n === null ? 'an unmeasured amount' : `${n} record change${n === 1 ? '' : 's'}`
+  // The record was busy (its readers were all in use): the model is not known to be wrong, only
+  // not confirmed current. Never "Rebuilding", never "Live".
+  if (m.why === 'unchecked') {
+    return n === null
+      ? { label: 'Not confirmed current', words: 'The record was busy (its readers were all in use), so this snapshot is not confirmed current; counts and states may lag.' }
+      : { label: `Unconfirmed · ${n} behind`, words: `The record was busy (its readers were all in use), so currency could not be confirmed; as last measured, the Work model was ${changes} behind the record.` }
+  }
   return m.why === 'failed'
     ? { label: n === null ? 'Rebuilding' : `Rebuilding · ${n} behind`, words: `The Work model is being rebuilt; this shows it as it stood, ${changes} behind the record.` }
     : { label: n === null ? 'Behind' : `Behind · ${n} change${n === 1 ? '' : 's'}`, words: `The Work model was ${changes} behind the record when this was read; counts and states may lag.` }

@@ -98,6 +98,10 @@ pub enum NotCurrent {
     Behind { as_of: Position, record_at: Position },
     /// The last pass failed; the next one rebuilds.
     Failed(String),
+    /// The record's own position could not be read just now (its readers were all in use, a
+    /// refusal at once), so the model's currency was not checked. Nothing about the model is
+    /// known to be wrong. Only [`mentis_record::RecordError::Busy`] gives this.
+    Unchecked(String),
 }
 
 /// The kept current work of one Brain.
@@ -604,10 +608,21 @@ impl CurrentWork {
         wait: Duration,
         read: impl FnOnce(&Model) -> T,
     ) -> Result<T, NotCurrent> {
+        // The record's position refused because its readers are all in use is not a failed
+        // model: currency is unchecked, unless the model's last pass did fail. Any other
+        // refusal (SQLite, the deletion-ledger gate) is a failure, in its own words.
         let target = reader
             .read_scope(ReadClass::Foreground)
             .map(|scope| scope.position())
-            .map_err(|e| NotCurrent::Failed(e.to_string()))?;
+            .map_err(|e| match (self.failed(), e) {
+                (Some(why), _) => NotCurrent::Failed(why),
+                (None, e @ mentis_record::RecordError::Busy { .. }) => {
+                    NotCurrent::Unchecked(e.to_string())
+                }
+                (None, e) => {
+                    NotCurrent::Failed(format!("the record's position could not be read: {e}"))
+                }
+            })?;
         if !self.is_kept() {
             self.refresh(reader)
                 .map_err(|e| NotCurrent::Failed(e.to_string()))?;
