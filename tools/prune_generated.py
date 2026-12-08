@@ -28,7 +28,9 @@ in it, it is permanent or depended on, or its path has an `evidence` segment (a 
 run's `basetemp` is evidence). Just before each deletion the process table and the tree's top
 entries are read again; if the unit is named now or the tree was written since, it is skipped.
 Brain copies, `node_modules` and venvs keep the unit rule. Under a `--build-root` (source trees:
-`/home/dev/src`) ONLY this rule applies: no unit is ever removed whole.
+`/home/dev/src`) ONLY this rule applies: no unit is ever removed whole. A unit of a wholly
+reproducible root (`cargo-target`: one CARGO_TARGET_DIR per builder or reviewer) that Cargo uses as
+its target directory is such a Rust target itself: it goes once idle 24 h, with the same checks.
 
 TEMP ROOTS (2026-12-07: ~10,000 leaked test temp folders in R11's %TEMP%). In a `--temp-root` only
 a folder whose name starts with `mentis-`, `magnet-route-` or `pytest-of-` (`--temp-prefix`
@@ -438,8 +440,13 @@ def is_build_output(p: pathlib.Path) -> bool:
     if low in PYTEST_TEMP or low.startswith("pytest-of-"):
         return True
     if low == "target":
-        return any(os.path.lexists(p / m) for m in ("CACHEDIR.TAG", ".rustc_info.json"))
+        return is_cargo_dir(p)
     return False
+
+
+def is_cargo_dir(p: pathlib.Path) -> bool:
+    """A folder Cargo uses as a target directory: it writes these two files at its top."""
+    return any(os.path.lexists(p / m) for m in ("CACHEDIR.TAG", ".rustc_info.json"))
 
 
 def in_evidence(path) -> bool:
@@ -574,10 +581,12 @@ def _protected_never(path) -> bool:
     return any(x.lower() in low for x in NEVER)
 
 
-def idle_build(row, unit, now, hours, refs) -> None:
-    """Turn `row` (a unit kept as active) into a prune of its build output idle over `hours`."""
+def idle_build(row, unit, now, hours, refs, whole=False) -> None:
+    """Turn `row` (a unit kept as active) into a prune of its build output idle over `hours`.
+    `whole`: the unit itself is one Cargo target directory (a CARGO_TARGET_DIR under a
+    wholly reproducible root), so it is the build output judged."""
     dirs = []
-    for d in build_dirs(unit):
+    for d in ([unit] if whole else build_dirs(unit)):
         if (_protected_never(d) or permanent_mark(d) or in_evidence(d)
                 or any(inside(p, unit) and inside(d, p) for p in PERMANENT)
                 or (refs is not None and depended_on(d, refs))):
@@ -650,7 +659,12 @@ def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=(), refs=Non
                                dirs=[str(unit)], bytes=tree_bytes(unit))
                 elif age_days < days:
                     row["why"] = f"changed {age_days:.1f} days ago"
-                    idle_build(row, unit, now, build_idle_hours, refs)
+                    # A CARGO_TARGET_DIR of its own (C:\Work\Mentis-env\cargo-target\<name>, where
+                    # builders and reviewers are told to build) IS a Rust target: the 24 h rule
+                    # applies to it as to a `target` in a checkout (2026-12-07: one idle 1.3 days
+                    # was kept for the 3-day unit rule; 12-05: 108 GB in that root).
+                    idle_build(row, unit, now, build_idle_hours, refs,
+                               whole=root.name.lower() in WHOLLY_REPRODUCIBLE and is_cargo_dir(unit))
                 else:
                     dirs = ([unit] if root.name.lower() in WHOLLY_REPRODUCIBLE
                             else reproducible_dirs(unit))
