@@ -341,9 +341,19 @@ def http_json(url: str, timeout=15.0):
     return json.loads(http(url, timeout).decode("utf-8"))
 
 
+#: The addresses whose listener on a port clashes with an environment's server, which binds the
+#: loopback: the loopback itself and the wildcards. A listener on another address only shares the
+#: number (fleet recovery 2026-12-07: `tailscale serve` holds TEST's 8780 on the tailnet address,
+#: and taking the first listener of any address made TEST's front unrecognisable, so a deploy was
+#: refused as "serving something no recorded release matches").
+CLASHING_ADDRESSES = ("127.0.0.1", "0.0.0.0", "::1", "::")
+
+
 def port_owner(port: int):
+    addrs = ",".join(f"'{a}'" for a in CLASHING_ADDRESSES)
     out = ps(f"(Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction "
-             f"SilentlyContinue | Select-Object -First 1).OwningProcess", check=False)
+             f"SilentlyContinue | Where-Object {{ @({addrs}) -contains $_.LocalAddress }} | "
+             f"Select-Object -First 1).OwningProcess", check=False)
     return int(out) if out.isdigit() else None
 
 
