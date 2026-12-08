@@ -78,6 +78,7 @@ fn why_forwarded(reader: &dyn RecordReader, args: &Map<String, Value>) -> String
     let request = ReadRequest {
         args: ResolveArgs {
             reference: reference.to_owned(),
+            ..Default::default()
         },
         cursor: None,
         limit: None,

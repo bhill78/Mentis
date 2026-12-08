@@ -28,6 +28,7 @@ pub(crate) mod status;
 mod words;
 pub use words::Told;
 pub(crate) use words::{referenced_posts_block, reply_target_block, repr as quoted_repr};
+pub(crate) use words::{in_reply_to_py, work_py};
 pub(crate) use words::{handed_answer_words, resumed_words as handed_handover_words};
 pub(crate) use words::words as told_in;
 pub(crate) use words::words as resume_words;

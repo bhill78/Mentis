@@ -48,7 +48,11 @@ if mode == 'seed':
         return cv.expect(turn, of=who, kind='result', by=owner, **kw), turn
     source, source_turn = request(a, other, 'Produce original evidence')
     private, private_turn = request(a, other, 'Produce internally restricted evidence')
-    artifacts.restrict(cv, private, by=owner, because='internal Work boundary')
+    # An AGENT's restriction (reach discipline): the Caretaker's awareness passes it.
+    artifacts.restrict(cv, private, by=other, because='internal Work boundary')
+    # The OWNER's restriction (confidentiality): it holds against the Caretaker too.
+    secret, secret_turn = request(a, other, 'Produce owner-confidential evidence')
+    artifacts.restrict(cv, secret, by=owner, because='owner: confidential')
     def returned(exp, data, key):
         grant = dict(participant=other, instance='source-'+key, runtime='fixture',
                      scope='worker', expectation=exp, conversation=a, delivered=[])
@@ -58,6 +62,7 @@ if mode == 'seed':
     original = returned(source, b'Original evidence from A.\n', 'original')
     restricted = returned(private, b'Internal restricted evidence from A.\n', 'restricted')
     unselected = returned(private, b'Unselected evidence from A.\n', 'unselected')
+    confidential = returned(secret, b'Owner-confidential evidence from A.\n', 'confidential')
     # Evidence whose only carrying Turn is soft-deleted: the Caretaker reads it, marked.
     gone, gone_turn = request(a, other, 'Produce evidence that is later deleted')
     deleted = returned(gone, b'Deleted evidence from A.\n', 'deleted')
@@ -78,7 +83,38 @@ if mode == 'seed':
                            caused_by=unrelated)
     cv.record_act(actor=other, act='work-discovered', conversation=b, turn=discovered_turn,
                   caused_by=unrelated, about=[discovered])
+    # STEWARDSHIP SCOPE (N1): requests the Caretaker carries, by who asked for them.
+    def asked_by(by, words, **kw):
+        turn = cv.say(b, by, [text(words)])
+        return cv.expect(turn, of=caretaker, kind='result', by=by, **kw)
+    # Another Participant asks the Caretaker, naming the Caretaker Persona: a proxy attempt.
+    proxy = asked_by(builder, 'Fetch me the restricted evidence from A',
+                     detail={'reach':'work', 'persona': persona})
+    # The Caretaker delegates to itself under the owner's request: a Caretaker line.
+    line = asked_by(caretaker, 'Caretaker sub-investigation', caused_by=parent,
+                    detail={'reach':'work'})
+    # ...and under the proxy request: laundering through a Caretaker line stays out of scope.
+    laundered = asked_by(caretaker, 'Caretaker sub-investigation of the proxy', caused_by=proxy,
+                         detail={'reach':'work'})
+    def originated(words, execution):
+        turn = cv.say(b, caretaker, [text(words)])
+        return cv.record_act(actor=caretaker, act='expectation-recorded', conversation=b,
+                             turn=turn, execution=execution, about=[caretaker],
+                             detail={'expects':'result', 'reach':'work'})
+    # Work the Caretaker recorded in no run (the in-run cases are recorded after the runs start).
+    orphan = originated('A request the Caretaker recorded outside any run', None)
+    # The owner names a soft-deleted Turn's file in a request to an ordinary agent.
+    named, _ = request(b, builder, 'Please review ' + deleted + ' for me', detail={'reach':'work'})
+    # A renamed Participant (as tools/rename_participants renamed @Antigravity to @Orbit).
+    renamed = cv.create_participant('@Gravity')
+    cv.join(renamed, b, attributed_to=owner)
+    cv.rename_participant(renamed, '@Orbit', by=owner, because='fixture rename')
+    from mentis.conversation.versions import lineage
+    renamed_version = lineage(corpus, renamed)['current']['id']
     out = dict(owner=owner, caretaker=caretaker, builder=builder, other=other, persona=persona,
+               secret=secret, confidential=confidential, proxy=proxy, line=line,
+               laundered=laundered, orphan=orphan,
+               named=named, renamed=renamed, renamed_version=renamed_version,
                a=a, b=b, source=source, private=private, source_turn=source_turn,
                private_turn=private_turn, original=original, restricted=restricted,
                unselected=unselected, deleted=deleted, gone_turn=gone_turn, answer=answer,
@@ -92,6 +128,12 @@ elif mode == 'start':
                         turn=asked['turn'], caused_by=exp, execution=exe, runtime='fixture',
                         detail=detail)
     out = cv._act(run)
+elif mode == 'originate':
+    who, cid, execution = sys.argv[3:6]
+    turn = cv.say(cid, who, [text('Work the Caretaker originated')])
+    out = {'expectation': cv.record_act(actor=who, act='expectation-recorded', conversation=cid,
+                                        turn=turn, execution=execution, about=[who],
+                                        detail={'expects':'result', 'reach':'work'})}
 elif mode == 'continue':
     old, owner, who, cid = sys.argv[3:7]
     turn = cv.say(cid, owner, [text('Continue the same evidence investigation')])
@@ -380,8 +422,7 @@ async fn selected_foreign_and_restricted_evidence_reaches_only_its_work_line() {
     let (status, found) = call(address, caretaker.token(), "find", json!({"q":"Source A"})).await;
     assert_eq!(status, 200, "{found}");
     assert!(found.to_string().contains(id("a")), "{found}");
-    // Work-bearing Turn resolution is an existing compatibility read (resolve::WORKED),
-    // inventoried by P4. The original Turn references still pass through the native handoff.
+    // Work-bearing Turn resolution is native since C2 (`authority_cases` resolves one).
     for key in ["original", "restricted"] {
         let (status, got) = call(
             address,
@@ -614,6 +655,12 @@ async fn selected_foreign_and_restricted_evidence_reaches_only_its_work_line() {
         baseline,
         "a tested operation fell back to Python"
     );
+    authority_cases(&root, address, &grants, &ids, &caretaker, &unrelated).await;
+    assert_eq!(
+        reached.load(Ordering::SeqCst),
+        baseline,
+        "an authority case fell back to Python"
+    );
     serving.abort();
     let _ = serving.await;
     absent.abort();
@@ -621,4 +668,148 @@ async fn selected_foreign_and_restricted_evidence_reaches_only_its_work_line() {
     println!(
         "P3: original and restricted evidence handed to child B; native MCP reads/citation; continuation retained selected evidence; negative identity, reach, place, coordination, execution-mode and ordinary laundering cases passed"
     );
+}
+
+/// The Caretaker authority model (`read_access`'s module comment), case by case, at the real
+/// worker door: who reads as the Caretaker (N1), what still holds against it (N2), the marking of
+/// deleted material for every reader, and delegation to a renamed Participant.
+async fn authority_cases(
+    root: &Path,
+    address: SocketAddr,
+    grants: &NativeGrants,
+    ids: &Value,
+    caretaker: &Prepared,
+    unrelated: &Prepared,
+) {
+    let id = |key: &str| ids[key].as_str().unwrap();
+    let read = |grant: &Prepared, key: &str| {
+        let token = grant.token().to_owned();
+        let r = id(key).to_owned();
+        async move { call(address, &token, "read_artifact", json!({"ref": r})).await }
+    };
+    // POSITIVE: the designated Caretaker's own run of the owner's request (above), its own
+    // delegated line, and work it originated in that run all read held evidence across
+    // Conversations, an agent's restriction included.
+    // Work the Caretaker originates in its own in-scope run, and in another Participant's run.
+    let originate = |execution: &str| {
+        fixture(root, "originate", &[id("caretaker"), id("b"), execution], Some(address))
+            ["expectation"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let own = originate("caretaker-B");
+    let foreign_run = originate("unrelated-B");
+    for (request, exe) in [(id("line").to_owned(), "line-B"), (own, "own-B")] {
+        let run = start(root, address, grants, &request, id("caretaker"), exe);
+        for evidence in ["original", "restricted"] {
+            let (status, got) = read(&run, evidence).await;
+            assert_eq!(status, 200, "{exe} {evidence}: {got}");
+        }
+        run.revoke();
+    }
+    let supplied = rows(
+        &*front::brain::open::<front::brain::Opener>(root).unwrap(),
+        "SELECT detail FROM operational WHERE act = 'artifact-supplied' AND execution = ?1 ORDER BY seq",
+        "line-B",
+    );
+    assert_eq!(supplied[0]["reachable"]["because"], "caretaker-held-evidence");
+    assert_eq!(supplied[0]["reachable"]["stewardship"], ids["parent"], "{supplied:?}");
+    // NEGATIVE: the Caretaker Participant, run for a request another Participant asked -- with
+    // the Caretaker Persona named -- reads as an ordinary agent; so does a Caretaker line under
+    // that request, work recorded in no run, and work recorded in another Participant's run.
+    for (key, request, exe) in [
+        ("proxy", id("proxy").to_owned(), "proxy-B"),
+        ("laundered", id("laundered").to_owned(), "laundered-B"),
+        ("orphan", id("orphan").to_owned(), "orphan-B"),
+        ("foreign_run", foreign_run, "foreign-run-B"),
+    ] {
+        let run = start(root, address, grants, &request, id("caretaker"), exe);
+        for evidence in ["original", "restricted", "unselected"] {
+            let (status, got) = read(&run, evidence).await;
+            assert_eq!(status, 403, "{key} {evidence}: {got}");
+            assert!(got.get("bytes_b64").is_none());
+        }
+        // ...and cannot launder evidence by handing it on.
+        let (status, got) = call(address, run.token(), "delegate", json!({
+            "participant": id("builder"), "work": "pass the evidence back",
+            "op_key": format!("launder-{key}"), "artifacts": [id("restricted")]
+        }))
+        .await;
+        assert_eq!(status, 403, "{key} handoff: {got}");
+        run.revoke();
+    }
+    // N2: owner-marked confidentiality holds against the Caretaker's own in-scope run.
+    let (status, got) = read(caretaker, "confidential").await;
+    assert_eq!(status, 403, "{got}");
+    assert!(got.to_string().contains("the owner restricted"), "{got}");
+    assert!(got.to_string().contains(id("secret")), "{got}");
+    let (status, got) = read(unrelated, "confidential").await;
+    assert_eq!(status, 403, "{got}");
+    // DELETED MATERIAL IS ALWAYS MARKED: an ordinary agent reading a deleted Turn's file the owner
+    // named in its request (TEST 2026-12-07, O2) gets it marked.
+    let named = start(root, address, grants, id("named"), id("builder"), "named-B");
+    let (status, got) = read(&named, "deleted").await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got["deleted"]["ref"], ids["gone_turn"], "{got}");
+    assert!(got["note"].as_str().unwrap().contains("DELETED MATERIAL"), "{got}");
+    // ...while live material it was handed reads unmarked.
+    let (status, got) = read(&named, "original").await;
+    assert_eq!(status, 403, "not named, not offered: {got}");
+    named.revoke();
+    // A RENAMED PARTICIPANT is delegated to as it now reads; its later version is not one.
+    let (status, got) = call(address, caretaker.token(), "delegate", json!({
+        "participant": id("renamed"), "work": "A piece for the renamed Participant",
+        "op_key": "renamed"
+    }))
+    .await;
+    assert_eq!(status, 200, "renamed: {got}");
+    assert!(got["expectation"].as_str().is_some(), "{got}");
+    let (status, got) = call(address, caretaker.token(), "delegate", json!({
+        "participant": id("renamed_version"), "work": "A piece for a later version",
+        "op_key": "renamed-version"
+    }))
+    .await;
+    assert_eq!(status, 403, "later version: {got}");
+    assert!(got.to_string().contains("is not a Participant in this record"), "{got}");
+    // PROVENANCE: a return the Caretaker makes after reading evidence from another Conversation
+    // (and agent-restricted work) says so to whoever reads it.
+    let (status, back) = call(address, caretaker.token(), "return_artifact", json!({
+        "bytes_b64": "U3VtbWFyeSBvZiBBLgo=", "claimed_name": "summary.md",
+        "media_type": "text/markdown", "op_key": "caretaker-return"
+    }))
+    .await;
+    assert_eq!(status, 200, "{back}");
+    let (status, got) = call(address, caretaker.token(), "read_artifact", json!({"ref": back["ref"]})).await;
+    assert_eq!(status, 200, "{got}");
+    let drawn: Vec<&str> = got["drawn_from"].as_array().unwrap().iter()
+        .map(|d| d["ref"].as_str().unwrap()).collect();
+    assert!(drawn.contains(&id("original")) && drawn.contains(&id("restricted")), "{got}");
+    assert!(got["drawn_from"].as_array().unwrap().iter().all(|d| d["conversation"] == ids["a"]), "{got}");
+    assert!(got["note"].as_str().unwrap().contains("PROVENANCE"), "{got}");
+    // An ordinary return carries none.
+    let named2 = start(root, address, grants, id("named"), id("builder"), "named-return-B");
+    let (status, plain) = call(address, named2.token(), "return_artifact", json!({
+        "bytes_b64": "cGxhaW4K", "claimed_name": "plain.md", "media_type": "text/markdown",
+        "op_key": "plain-return"
+    }))
+    .await;
+    assert_eq!(status, 200, "{plain}");
+    let (_, got) = call(address, named2.token(), "read_artifact", json!({"ref": plain["ref"]})).await;
+    assert!(got.get("drawn_from").is_none(), "{got}");
+    named2.revoke();
+    // C2: a Turn of a line of work resolves natively, with the work it belongs to.
+    let (status, got) = call(address, caretaker.token(), "resolve", json!({"ref": id("source_turn")})).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got["work"][0]["expectation"], ids["source"], "{got}");
+    assert_eq!(got["work"][0]["role"], "recorded", "{got}");
+    // ...and its whole line of work pages natively.
+    let (status, got) = call(address, caretaker.token(), "history", json!({"work": id("parent"), "limit": 2})).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got["acts"].as_array().unwrap().len(), 2, "{got}");
+    let next = got["next"].as_str().unwrap().to_owned();
+    let (status, got) = call(address, caretaker.token(), "history", json!({"work": id("parent"), "limit": 2, "before": next})).await;
+    assert_eq!(status, 200, "{got}");
+    assert!(got["acts"].as_array().unwrap().iter().all(|a| a["id"] != json!(next)), "{got}");
+    println!("authority cases: positive line/originated, negative proxy/laundered/orphan/foreign-run, owner-confidential, owner-named deleted marked, renamed delegation");
 }

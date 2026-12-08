@@ -4,6 +4,38 @@
 //! `artifacts::Grant` (which intentionally has no caller-supplied corpus field). Keep that
 //! owner/corpus constraint outside this internal Conversation exception. Revocation remains
 //! the live grant table's responsibility; durable run ends are checked again here.
+//!
+//! # Who reads as the Caretaker (the authority model; `mentis/read_access.py` is its twin)
+//!
+//! Caretaker awareness -- reading held evidence across Conversations, past ordinary
+//! Conversation boundaries and evidence offering -- belongs to a run only when all three hold,
+//! each read from the record, never from a name, a Persona or a claim:
+//!
+//! 1. EXECUTION IDENTITY. The grant is the live, authenticated grant of a dispatched run (never a
+//!    hand-started session) whose committed `execution-started` act names the same Participant,
+//!    execution, runtime, request, Conversation and Turn, and which has not ended, been stopped
+//!    or had its execution reused.
+//! 2. DESIGNATION. That Participant is the one the Brain's single standing intake designation
+//!    names (`agent_post_intake::designated`), in a Brain with a recorded owner. The Persona the
+//!    run wears is NOT consulted: a Persona is chosen by whoever asks, so it can confer nothing.
+//! 3. STEWARDSHIP SCOPE. The request the run carries lies in the Caretaker's stewardship
+//!    ([`stewardship`]): walking its request lineage upward, every request is the Caretaker's own
+//!    (a Caretaker line: the Caretaker delegating to itself, or work the Caretaker recorded in a
+//!    run that was itself in scope) until one the OWNER asked for (a post, a continuation, an
+//!    intake request addressed to nobody, or a finding the owner explicitly chose to pursue and
+//!    nobody else picked up). A request PICKED UP is judged first by its latest pick-up: by the
+//!    owner, in scope; by the Caretaker in a run of its own, follow that run's request; by
+//!    anybody else, out. A request any other Participant asked for -- a delegation, an agent's
+//!    post, a finding it recorded -- ends the walk out of scope, whoever asked that Participant. So nobody acquires
+//!    the Caretaker's reach by delegating to the Caretaker, with any Persona: that run reads as
+//!    an ordinary agent, with what its requester offered it. And what an in-scope run returns
+//!    flows back only up a line whose every requester is the Caretaker or the owner.
+//!
+//! What awareness reaches is decided in `artifacts::reachable`: ordinary Conversation
+//! boundaries, offering and agent-chosen restrictions do not bind it; the owner's own
+//! restriction of work (owner-marked confidentiality), erasure/purge, missing or corrupt bytes,
+//! and the connector/credential boundary (acquired material keeps `read_source`) still do.
+//! Deleted material is read marked, and is never handed on.
 
 use std::path::Path;
 
@@ -18,6 +50,9 @@ pub enum ReadAccess {
         owner: String,
         designation: String,
         participant: String,
+        /// Where the stewardship walk found the owner's word: the request the owner asked for
+        /// (or the finding the owner chose to pursue) at the top of this Caretaker line.
+        origin: String,
     },
     Ordinary {
         reason: &'static str,
@@ -42,6 +77,27 @@ fn ordinary(reason: &'static str) -> ReadAccess {
 /// Read only, in the same transaction as the evidence admission. Never cache this across calls,
 /// put it on a child grant, or use it to admit an operation.
 pub(crate) fn caretaker(rec: &mut Rec<'_, '_>, grant: &Grant) -> R<ReadAccess> {
+    let key = format!(
+        "{}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}",
+        grant.scope,
+        grant.participant,
+        grant.execution,
+        grant.runtime,
+        grant.expectation,
+        grant.conversation,
+        grant.run
+    );
+    if let Some((held, access)) = &rec.read_access
+        && *held == key
+    {
+        return Ok(access.clone());
+    }
+    let access = resolved(rec, grant)?;
+    rec.read_access = Some((key, access.clone()));
+    Ok(access)
+}
+
+fn resolved(rec: &mut Rec<'_, '_>, grant: &Grant) -> R<ReadAccess> {
     // A manual session must not acquire awareness even if it somehow names the Participant.
     if grant.scope == crate::session_grant::SESSION_SCOPE {
         return Ok(ordinary("a hand-started session is not a Caretaker run"));
@@ -101,10 +157,14 @@ pub(crate) fn caretaker(rec: &mut Rec<'_, '_>, grant: &Grant) -> R<ReadAccess> {
             designation,
             participant: designated,
             ..
-        } if designated == participant => ReadAccess::Caretaker {
-            owner,
-            designation,
-            participant: designated,
+        } if designated == participant => match stewardship(rec, request, &owner, &designated)? {
+            Ok(origin) => ReadAccess::Caretaker {
+                owner,
+                designation,
+                participant: designated,
+                origin,
+            },
+            Err(reason) => ordinary(reason),
         },
         Designated::Carries { .. } => ordinary("run Participant is not the designated Caretaker"),
         Designated::Nobody {
@@ -117,6 +177,135 @@ pub(crate) fn caretaker(rec: &mut Rec<'_, '_>, grant: &Grant) -> R<ReadAccess> {
             candidates,
         },
     })
+}
+
+/// How far up a request lineage the stewardship walk reads. A real line is a handful of levels.
+const MOST_LEVELS: usize = 64;
+
+/// STEWARDSHIP SCOPE: `Ok(origin)` when `request` lies in the designated Caretaker's stewardship,
+/// else `Err(why)`. See the module comment for the rule. Read-only, bounded, fail-closed: a
+/// lineage that leaves the record, loops, or runs past [`MOST_LEVELS`] is out of scope.
+///
+/// Each request is judged by WHO ASKED FOR IT, read as `delegate` reads it: its `actor`, except a
+/// finding the owner explicitly chose to pursue (`owner_selected`), which the owner asked for.
+/// Acts between requests (an outcome that recorded discovered work, say) are walked through by
+/// `caused_by` and judge nothing. A request the Caretaker recorded with no request above it is
+/// followed to the run it was recorded in (its `execution`'s start), so work the Caretaker
+/// originates is in scope exactly when the run that originated it was.
+pub(crate) fn stewardship(
+    rec: &mut Rec<'_, '_>,
+    request: &str,
+    owner: &str,
+    caretaker: &str,
+) -> R<Result<String, &'static str>> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut cur = Some(request.to_owned());
+    while let Some(id) = cur.take().filter(|c| !c.is_empty()) {
+        if seen.contains(&id) || seen.len() >= MOST_LEVELS {
+            return Ok(Err("the request lineage loops or is too deep to read as stewardship"));
+        }
+        seen.push(id.clone());
+        let Some(act) = rec.act(Some(&id))? else {
+            return Ok(Err("the request lineage leaves the record"));
+        };
+        if !act.is(crate::turns::EXPECTATION) {
+            cur = act.caused_by.clone();
+            continue;
+        }
+        // A PICKED-UP REQUEST IS CARRIED FOR WHOEVER PICKED IT UP (review B1, 2026-12-07): the
+        // picker chooses the carrier and the instructions, and the results belong to the picker's
+        // Work (`picked_up_under`). So the LATEST pick-up is judged first, before the request's
+        // own actor and before the owner's choice to pursue it: by the owner, in scope; by the
+        // Caretaker, from a run of its own, the walk continues to the request that run carried;
+        // by anybody else, out -- whatever the owner chose, and whatever standing follow-up
+        // permission let it be picked up.
+        if let Some(last) = crate::artifacts::pick_ups(rec, &act)?.pop() {
+            match last.actor.as_deref() {
+                Some(who) if who == owner => return Ok(Ok(act.id)),
+                Some(who) if who == caretaker => {
+                    let under = last.detail_text("picked_up_under")?;
+                    let execution = last.detail_text("execution")?.or(last.execution.clone());
+                    match run_request(rec, execution.as_deref(), last.seq, caretaker)? {
+                        Some(carried) if Some(&carried) == under.as_ref() => {
+                            cur = Some(carried);
+                            continue;
+                        }
+                        _ => {
+                            return Ok(Err(
+                                "the Caretaker picked this up in no run of its own carrying the \
+                                 request it was picked up under",
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Ok(Err(
+                        "another Participant picked this request up for the Caretaker: it reads \
+                         as an ordinary agent's",
+                    ));
+                }
+            }
+        }
+        // Nobody picked it up: the owner's own choice to pursue a finding is the owner's word.
+        if crate::artifacts::is_finding(rec, &act)?
+            && let Some(chosen) = crate::session_work::owner_selected(rec, &act.id)?
+            && rec.act(Some(&chosen))?.and_then(|a| a.actor).as_deref() == Some(owner)
+        {
+            return Ok(Ok(act.id));
+        }
+        match act.actor.as_deref() {
+            Some(who) if who == owner => return Ok(Ok(act.id)),
+            Some(who) if who == caretaker => {
+                if act.caused_by.as_deref().is_some_and(|c| !c.is_empty()) {
+                    cur = act.caused_by.clone();
+                    continue;
+                }
+                // Recorded by the Caretaker with no request above it: the run it was recorded in.
+                if act.execution.as_deref().is_none_or(str::is_empty) {
+                    return Ok(Err(
+                        "a request the Caretaker recorded outside any run of its own",
+                    ));
+                }
+                let Some(carried) =
+                    run_request(rec, act.execution.as_deref(), act.seq, caretaker)?
+                else {
+                    return Ok(Err(
+                        "a request the Caretaker recorded in no run of its own the record holds",
+                    ));
+                };
+                cur = Some(carried);
+            }
+            _ => {
+                return Ok(Err(
+                    "the request was asked of the Caretaker by another Participant, not by the \
+                     owner or a Caretaker line: it reads as an ordinary agent's",
+                ));
+            }
+        }
+    }
+    Ok(Err("the request lineage names no request"))
+}
+
+/// The request carried by the Caretaker's own run of `execution` that was current at `seq` (its
+/// last `execution-started` before it, which must be the Caretaker's), or `None`.
+fn run_request(
+    rec: &mut Rec<'_, '_>,
+    execution: Option<&str>,
+    seq: i64,
+    caretaker: &str,
+) -> R<Option<String>> {
+    let Some(execution) = execution.filter(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    let started = rec
+        .of_execution(execution)?
+        .into_iter()
+        .filter(|a| a.is("execution-started") && a.seq < seq)
+        .next_back();
+    Ok(started
+        .filter(|s| s.actor.as_deref() == Some(caretaker))
+        .and_then(|s| s.caused_by)
+        .filter(|c| !c.is_empty()))
 }
 
 /// Inspect awareness using an existing trusted read scope. This helper authenticates no token:

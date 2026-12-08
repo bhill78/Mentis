@@ -323,11 +323,21 @@ pub fn run<O: ReadOp>(
         return Err(past_its_deadline::<O>());
     }
     let mut scope = reader.read_scope(class)?;
+    run_on(op, scope.as_mut(), request)
+}
+
+/// [`run`] in a read scope the caller holds, so what the caller reads beside the op reads the same
+/// snapshot (the worker door's native `resolve` of a Turn of work reads its `work` so).
+pub fn run_on<O: ReadOp>(
+    op: &O,
+    scope: &mut dyn mentis_record::ReadScope,
+    request: &ReadRequest<O::Args>,
+) -> Result<ReadAnswer<O::Row>, OpError> {
     if Instant::now() >= request.deadline {
         return Err(past_its_deadline::<O>());
     }
     let mut bounded = UntilDeadline {
-        scope: scope.as_mut(),
+        scope,
         deadline: request.deadline,
         passed: false,
         erased_seen: false,

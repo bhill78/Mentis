@@ -264,19 +264,26 @@ def caretaker_seed(root):
     objective, objective_turn = request(b, caretaker, "Investigate selected evidence")
     unrelated, unrelated_turn = request(b, ordinary, "Ordinary unrelated work")
     private, source_turn = request(a, ordinary, "Internal restricted work")
-    artifacts.restrict(cv, private, by=owner, because="internal restriction")
+    # AN AGENT'S restriction of work (reach discipline): the Caretaker's awareness passes it.
+    artifacts.restrict(cv, private, by=ordinary, because="internal restriction")
+    # THE OWNER'S restriction (owner-marked confidentiality): it holds against the Caretaker.
+    confidential, confidential_turn = request(a, ordinary, "Owner-confidential work")
+    artifacts.restrict(cv, confidential, by=owner, because="owner: confidential")
     evidence = {}
 
-    def returned(name, data, *, turn=source_turn, cid=a, restricted=True):
+    def returned(name, data, *, turn=source_turn, cid=a, restricted=True, under=None):
         got = artifacts.hold(corpus, cv, data, act=artifacts.RETURNED, actor=ordinary,
                              source="execution:source-run", door="agent-return",
                              execution="source-run", runtime="codex", conversation=cid,
-                             turn=turn, caused_by=private if restricted else None,
+                             turn=turn,
+                             caused_by=under or (private if restricted else None),
                              claimed_name=name, claimed_media_type="text/plain")
         evidence[name] = got
         return got["admission"]
 
     returned("restricted", "Original evidence é — 完整\n".encode())
+    returned("confidential", b"owner confidential evidence", turn=confidential_turn,
+             under=confidential)
     returned("foreign", b"foreign unrestricted", restricted=False)
     returned("missing", b"missing evidence")
     returned("corrupt", b"corrupt evidence")
@@ -334,6 +341,7 @@ def caretaker_seed(root):
         ref("participant", ordinary), ref("evidence", deleted_turn),
         ref("file", swept["acq words_md"]),
         ref("other", "uninterpreted external path"),
+        ref("file", evidence["deleted-turn"]["admission"]),
     ]})["id"]
     for turn in (objective_turn, unrelated_turn):
         cv.record_act(actor=owner, act="agent-request-routed", conversation=b, turn=turn,
@@ -352,6 +360,7 @@ def caretaker_seed(root):
     corpus.close()
     print(json.dumps({"owner": owner, "caretaker": caretaker, "ordinary": ordinary,
                       "designation": designation, "a": a, "b": b, "private": private,
+                      "confidential": confidential,
                       "source_turn": source_turn, "deleted_turn": deleted_turn,
                       "deleted_conversation": deleted_conv, "evidence": evidence,
                       "grants": grants, "workspace": workspace, "acquired": swept}))

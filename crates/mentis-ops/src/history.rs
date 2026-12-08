@@ -1,8 +1,19 @@
 //! `history` with no `set`: `Surface.history`, `worker.py:1744`. `participant` is the actor asked
 //! about, a filter, and has nothing to do with who is calling.
 //!
-//! Python has no continuation here, so `more` stays `None` and no cursor meaning is promised. The
+//! STABLE PAGING (Caretaker C2, 2026-12-07): acts come newest first, in the record's append order
+//! (`seq`), and `before` names the last act of the page already read: the next page is the acts
+//! the same filters keep that were recorded before it. Acts recorded later never move an older
+//! page, so walking back with `before` reads every matching act exactly once. `not_returned`
+//! counts what is still older than the page; the door says `next` while it is not zero. `more`
+//! stays `None`: the cursor is the act id the caller already holds, not an opaque one. The
 //! deleted marking's sentence is the door's: the row holds `deleted` and `deleted_material`.
+//!
+//! WORK AND EXECUTION (C2): `work` names an act -- normally a request -- and reads it and every
+//! act caused by it, transitively (its delegations and their runs, results, returns, deliveries,
+//! claims and permissions), and every act of each run started in it; `execution` reads one run's
+//! acts. The other filters then narrow either, and both together read that run's acts within the
+//! work.
 
 use std::collections::HashMap;
 
@@ -35,6 +46,28 @@ const BY_ACTOR: &str = act_rows!("WHERE actor = ?1 ");
 const IN_CONVERSATION: &str = act_rows!("WHERE conversation = ?1 ");
 const ON_TURN: &str = act_rows!("WHERE turn = ?1 ");
 const IN_CONVERSATION_ON_TURN: &str = act_rows!("WHERE conversation = ?1 AND turn = ?2 ");
+/// One run's acts, by `idx_operational_execution`.
+const OF_EXECUTION: &str = act_rows!("WHERE execution = ?1 ");
+/// A line of work: the act, everything caused by it transitively (`idx_operational_caused_by`
+/// per level), and every act of each run started in it (`idx_operational_execution`). Every step
+/// is driven from the work itself (`CROSS JOIN` keeps the tree outermost), so its cost follows the
+/// size of the work, never the Brain's (`work_plan_is_scoped_by_the_work` checks the plan).
+pub const OF_WORK: &str = concat!(
+    "WITH RECURSIVE tree(id) AS (SELECT id FROM operational WHERE id = ?1 ",
+    "UNION SELECT o.id FROM tree t CROSS JOIN operational o ON o.caused_by = t.id), ",
+    "runs(execution) AS (SELECT DISTINCT o.execution FROM tree t CROSS JOIN operational o ",
+    "ON o.id = t.id WHERE o.act = 'execution-started' AND o.execution IS NOT NULL ",
+    "AND o.execution != '') ",
+    "SELECT ",
+    act_columns!(),
+    ", json_valid(about) AND json_valid(detail), seq FROM operational ",
+    "WHERE id IN (SELECT id FROM tree) ",
+    "UNION SELECT ",
+    act_columns!(),
+    ", json_valid(about) AND json_valid(detail), seq FROM operational ",
+    "WHERE execution IN (SELECT execution FROM runs) ",
+    "ORDER BY seq DESC"
+);
 
 /// `producing_act`: the first `produced` link to each artifact whose act exists.
 const PRODUCING: &str = concat!(
@@ -75,6 +108,12 @@ pub struct HistoryArgs {
     pub conversation: Option<String>,
     pub turn: Option<String>,
     pub participant: Option<String>,
+    /// A line of work, by the act that began it (normally a request).
+    pub work: Option<String>,
+    /// One run, by its execution.
+    pub execution: Option<String>,
+    /// The last act of the page already read: the acts recorded before it.
+    pub before: Option<String>,
 }
 
 /// What a deleted Turn or Conversation an artifact came in on says about it.
@@ -115,6 +154,9 @@ pub struct HistoryPage {
     pub acts: Vec<ActRow>,
     pub matched: u64,
     pub not_returned: u64,
+    /// `before` named no act these filters keep: the door refuses, saying so.
+    #[serde(skip)]
+    pub before_unknown: bool,
 }
 
 /// `if conversation:`: an empty filter is no filter.
@@ -146,8 +188,16 @@ impl ReadOp for History {
         let limit = limit as usize;
         let args = &request.args;
         let participant = given(&args.participant);
-        let (statement, params): (&'static str, Vec<Param<'_>>) =
-            match (given(&args.conversation), given(&args.turn)) {
+        let (conversation, turn) = (given(&args.conversation), given(&args.turn));
+        let (work, execution) = (given(&args.work), given(&args.execution));
+        let before = given(&args.before);
+        // With `work` or `execution`, that statement scopes the read and the other filters narrow
+        // it row by row (Python: the same filters in its statement, or on the work's acts).
+        let narrowed = work.is_some() || execution.is_some();
+        let (statement, params): (&'static str, Vec<Param<'_>>) = match (work, execution) {
+            (Some(work), _) => (OF_WORK, vec![Param::Text(work)]),
+            (None, Some(execution)) => (OF_EXECUTION, vec![Param::Text(execution)]),
+            (None, None) => match (conversation, turn) {
                 (None, None) => match participant {
                     Some(actor) => (BY_ACTOR, vec![Param::Text(actor)]),
                     None => (ALL, Vec::new()),
@@ -158,12 +208,19 @@ impl ReadOp for History {
                     IN_CONVERSATION_ON_TURN,
                     vec![Param::Text(conversation), Param::Text(turn)],
                 ),
-            };
+            },
+        };
 
         let mut acts: Vec<Act> = Vec::new();
         let mut matched = 0u64;
+        let mut older = 0u64;
+        let mut passed = before.is_none();
         let mut unreadable = false;
         scope.query(statement, &params, &mut |row| {
+            // Python decodes every act of a work it read before narrowing it.
+            if work.is_some() {
+                unreadable |= !matches!(row.value(COLUMNS)?, Value::Integer(1));
+            }
             // Python reads the actor's acts only (`actor=` in its statement), so an act of anybody
             // else is never handed to `json.loads`, and can't make the answer Python's to say.
             if let Some(wanted) = participant
@@ -171,15 +228,44 @@ impl ReadOp for History {
             {
                 return Ok(Flow::Continue);
             }
+            if narrowed
+                && ((conversation.is_some() && text(row, 4)?.as_deref() != conversation)
+                    || (turn.is_some() && text(row, 5)?.as_deref() != turn)
+                    // `work` and `execution` together: that run's acts within the work.
+                    || (work.is_some()
+                        && execution.is_some()
+                        && text(row, 6)?.as_deref() != execution))
+            {
+                return Ok(Flow::Continue);
+            }
             unreadable |= !matches!(row.value(COLUMNS)?, Value::Integer(1));
             matched += 1;
+            if !passed {
+                passed = text(row, 0)?.as_deref() == before;
+                return Ok(Flow::Continue);
+            }
             if acts.len() < limit {
                 acts.push(Act::read(row, 0)?);
+            } else {
+                older += 1;
             }
             Ok(Flow::Continue)
         })?;
         if unreadable {
             return Err(python_says("an act this can't read"));
+        }
+        if !passed {
+            return Ok(ReadAnswer {
+                rows: vec![HistoryPage {
+                    acts: Vec::new(),
+                    matched,
+                    not_returned: 0,
+                    before_unknown: true,
+                }],
+                as_of,
+                more: None,
+                not_searched: Vec::new(),
+            });
         }
 
         let mut actors: Vec<Id> = acts
@@ -241,12 +327,12 @@ impl ReadOp for History {
                 deleted_material: mark.map(|(artifact, _)| artifact.clone()),
             });
         }
-        let not_returned = matched.saturating_sub(rows.len() as u64);
         Ok(ReadAnswer {
             rows: vec![HistoryPage {
                 acts: rows,
                 matched,
-                not_returned,
+                not_returned: older,
+                before_unknown: false,
             }],
             as_of,
             more: None,

@@ -1327,3 +1327,156 @@ pub(crate) fn words(rec: &mut Rec<'_, '_>, parent: &str, resumed_act: &str) -> R
         because: format!("resumed ({resumed_act}): {why}"),
     })
 }
+
+// -- a post's work identity as `resolve` says it (`threads.describe_request`, `work_identity`) ---
+//
+// Caretaker C2 (2026-12-07): `resolve` of a Turn of a line of work is answered natively, with the
+// same readings the run's own words above are made of, as the values Python's `resolve` puts in
+// `work` and `in_reply_to`.
+
+/// `list(value or ())[:most]`: a list's first items; nothing for an empty or absent one.
+fn first_items(value: Option<&Py>, most: usize) -> R<Py> {
+    Ok(match value {
+        None | Some(Py::None) => Py::List(Vec::new()),
+        Some(Py::List(items)) => Py::List(items.iter().take(most).cloned().collect()),
+        Some(other) if !other.truthy() => Py::List(Vec::new()),
+        Some(_) => return fwd("claimed evidence that isn't a list"),
+    })
+}
+
+/// `_status(cv, exp)` as a dict.
+fn status_py(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<(String, Py)>> {
+    let Some(state) = status(rec, expectation)? else {
+        return Ok(vec![("state".into(), Py::str("unknown"))]);
+    };
+    let carrier_alias = match state.carrier.as_deref().filter(|c| !c.is_empty()) {
+        Some(carrier) => Py::str(alias(rec, carrier)?),
+        None => Py::None,
+    };
+    let mut out = vec![
+        ("state".to_owned(), Py::str(state.state)),
+        ("carrier".to_owned(), Py::opt_str(state.carrier.as_deref())),
+        ("carrier_alias".to_owned(), carrier_alias),
+    ];
+    if let Some(claim) = &state.claim {
+        out.push((
+            "claim".into(),
+            pyjson::dict([
+                ("act", Py::str(&claim.id)),
+                ("result", claim.detail_get("result")?.cloned().unwrap_or(Py::None)),
+                ("summary", claim.detail_get("summary")?.cloned().unwrap_or(Py::None)),
+                ("evidence", first_items(claim.detail_get("evidence")?, 6)?),
+                ("results", first_items(claim.detail_get("results")?, 6)?),
+            ]),
+        ));
+    }
+    Ok(out)
+}
+
+/// `threads.describe_request(cv, exp_id, role)`.
+pub(crate) fn describe_request_py(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    role: Option<&str>,
+) -> R<Py> {
+    let exp = rec.act(Some(expectation))?;
+    let turn = exp.as_ref().and_then(|e| e.turn.clone());
+    let opened = opening(rec, turn.as_deref(), 120)?.map(|(w, _)| w).unwrap_or_default();
+    let mut row: Vec<(String, Py)> = vec![("expectation".into(), Py::str(expectation))];
+    if let Some(role) = role.filter(|r| !r.is_empty()) {
+        row.push(("role".into(), Py::str(role)));
+    }
+    row.push(("turn".into(), Py::opt_str(turn.as_deref())));
+    row.push(("opening".into(), Py::str(opened)));
+    row.extend(status_py(rec, expectation)?);
+    if let Some(exp) = exp.filter(|e| e.is(EXPECTATION)) {
+        if let Some(up) = delegated_by_py(rec, &exp)? {
+            row.push(("delegated".into(), up));
+        }
+        let returned: Vec<Py> = rec
+            .children(expectation)?
+            .iter()
+            .filter(|a| a.is(ARTIFACT_RETURNED) && a.about.truthy())
+            .filter_map(|a| a.about_first().ok().flatten().cloned())
+            .take(8)
+            .collect();
+        if !returned.is_empty() {
+            row.push(("returned".into(), Py::List(returned)));
+        }
+    }
+    Ok(Py::Dict(row))
+}
+
+/// `threads._delegated_by(cv, exp)`.
+fn delegated_by_py(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Py>> {
+    let Some(caused) = exp.caused_by.clone().filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    if crate::artifacts::delegation(rec, exp)?.is_none() {
+        return Ok(None);
+    }
+    let Some(parent) = rec.act(Some(&caused))?.filter(|p| p.is(EXPECTATION)) else {
+        return Ok(None);
+    };
+    let by_alias = match exp.actor.as_deref().filter(|a| !a.is_empty()) {
+        Some(actor) => Py::str(alias(rec, actor)?),
+        None => Py::None,
+    };
+    let parent_opening = opening(rec, parent.turn.as_deref(), 120)?
+        .map(|(w, _)| w)
+        .unwrap_or_default();
+    let mut out: Vec<(String, Py)> = vec![
+        ("turn".into(), Py::opt_str(exp.turn.as_deref())),
+        ("by".into(), Py::opt_str(exp.actor.as_deref())),
+        ("by_alias".into(), by_alias),
+        ("parent".into(), Py::str(&parent.id)),
+        ("parent_turn".into(), Py::opt_str(parent.turn.as_deref())),
+        ("parent_opening".into(), Py::str(parent_opening)),
+    ];
+    for (key, value) in status_py(rec, &parent.id)? {
+        if key == "state" || key == "claim" {
+            out.push((format!("parent_{key}"), value));
+        }
+    }
+    Ok(Some(Py::Dict(out)))
+}
+
+/// `[describe_request(cv, r, role) for r in requests_of_post(cv, turn)]`: what `resolve` says as a
+/// post's `work`; empty where it recorded and answered no request.
+pub(crate) fn work_py(rec: &mut Rec<'_, '_>, turn: &str) -> R<Vec<Py>> {
+    let mut out = Vec::new();
+    for (request, role) in requests_of_post(rec, turn)? {
+        out.push(describe_request_py(rec, &request, Some(role))?);
+    }
+    Ok(out)
+}
+
+/// `{k: work_identity(cv, target)[k] for k in (turn, number, author, author_alias, at, opening,
+/// requests) if k in it}`: what `resolve` says as `in_reply_to`, or `None` where the post it
+/// replies to recorded and answered no request.
+pub(crate) fn in_reply_to_py(rec: &mut Rec<'_, '_>, target: &str) -> R<Option<Py>> {
+    let requests = work_py(rec, target)?;
+    if requests.is_empty() {
+        return Ok(None);
+    }
+    let Some(entry) = rec.entry(target)? else {
+        return Ok(Some(pyjson::dict([("turn", Py::str(target))])));
+    };
+    let Some((words, deleted)) = opening(rec, Some(target), OPENING)? else {
+        return Ok(Some(pyjson::dict([("turn", Py::str(target))])));
+    };
+    let number = turn_number(rec, target)?.map_or(Py::None, Py::int);
+    let author_alias = match entry.attributed_to.as_deref() {
+        Some(author) => Py::str(alias(rec, author)?),
+        None => Py::str("None"),
+    };
+    Ok(Some(pyjson::dict([
+        ("turn", Py::str(target)),
+        ("number", number),
+        ("author", Py::opt_str(entry.attributed_to.as_deref())),
+        ("author_alias", author_alias),
+        ("at", Py::Float(entry.recorded_at)),
+        ("opening", Py::str(if deleted { String::new() } else { words })),
+        ("requests", Py::List(requests)),
+    ])))
+}

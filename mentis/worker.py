@@ -2256,7 +2256,9 @@ class Surface:
 
     def history(self, *, conversation: str | None = None, turn: str | None = None,
                 participant: str | None = None, limit: int = PAGE,
-                view: str | None = None) -> dict:
+                view: str | None = None, work: str | None = None,
+                execution: str | None = None,
+                before: str | None = None) -> dict:
         """Operational acts, as recorded. Who did what, where, and with what.
 
         THE ONLY PLACE RUNTIME AND MODEL COME FROM. An act records the runtime
@@ -2270,29 +2272,59 @@ class Surface:
         a page of permission bookkeeping (56,698 characters of it, on
         2026-11-11). `view="acts"` gives the acts as before; a `turn` or
         `participant` filter means acts, as it always did.
+
+        WORK, EXECUTION AND STABLE PAGING (Caretaker C2, 2026-12-07; the Rust
+        twin is `mentis_ops::history`). `work` names an act -- normally a
+        request -- and reads it, every act caused by it transitively, and every
+        act of each run started in it; `execution` reads one run's acts; the
+        other filters narrow either. `before` names the last act (or post) of
+        the page already read, and the page is what the same filters keep
+        that was recorded before it, in append order: a later act never moves
+        an older page. `not_returned` counts what is still older, and `next`
+        names where the next page starts while it is not zero.
         """
         view = str(view).strip() if isinstance(view, str) else view
         if view not in (None, "", "acts", "posts"):
             return {"refused": True, "asked": "history",
                     "why_not": f"`view` is 'posts' or 'acts', not {view!r}"}
         if view == "posts" or (not view and conversation and not turn
-                               and not participant):
+                               and not participant and not work
+                               and not execution):
             if not conversation:
                 return {"refused": True, "asked": "history",
                         "why_not": "posts are read per Conversation: name "
                                    "`conversation`"}
-            return self._history_posts(conversation, limit)
-        kw: dict[str, Any] = {"newest_first": True}
-        if conversation:
-            kw["conversation"] = conversation
-        if turn:
-            kw["turn"] = turn
-        if participant:
-            # SCOPED BY THE INDEX (`idx_operational_actor`), never by reading every act in
-            # the Brain to keep one actor's (owner, 2026-11-28: no whole-Brain scans). The
-            # Rust door reads the same statement (`mentis-ops` `history::BY_ACTOR`).
-            kw["actor"] = participant
-        acts = self.cv.history(**kw)
+            return self._history_posts(conversation, limit, before)
+        if work:
+            acts = self._work_acts(work)
+            acts = [a for a in acts
+                    if (not participant or a.get("actor") == participant)
+                    and (not conversation or a.get("conversation") == conversation)
+                    and (not turn or a.get("turn") == turn)
+                    # with `execution` too: that run's acts within the work
+                    and (not execution or a.get("execution") == execution)]
+        else:
+            kw: dict[str, Any] = {"newest_first": True}
+            if conversation:
+                kw["conversation"] = conversation
+            if turn:
+                kw["turn"] = turn
+            if execution:
+                kw["execution"] = execution
+            if participant:
+                # SCOPED BY THE INDEX (`idx_operational_actor`), never by reading every act in
+                # the Brain to keep one actor's (owner, 2026-11-28: no whole-Brain scans). The
+                # Rust door reads the same statement (`mentis-ops` `history::BY_ACTOR`).
+                kw["actor"] = participant
+            acts = self.cv.history(**kw)
+        matched = len(acts)
+        if before:
+            at = next((i for i, a in enumerate(acts) if a.get("id") == before), None)
+            if at is None:
+                return {"refused": True, "asked": "history",
+                        "why_not": "`before` names no act these filters "
+                                   "keep; read from the newest again"}
+            acts = acts[at + 1:]
         rows = []
         gone: dict[str, dict | None] = {}
         for a in acts[:limit]:
@@ -2329,10 +2361,44 @@ class Surface:
                     if gone[r]:
                         rows[-1].update(gone[r], deleted_material=r)
                         break
-        return {"acts": rows, "matched": len(acts),
-                "not_returned": max(0, len(acts) - len(rows))}
+        out = {"acts": rows, "matched": matched,
+               "not_returned": max(0, len(acts) - len(rows))}
+        if out["not_returned"] and rows:
+            out["next"] = rows[-1]["id"]
+        return out
 
-    def _history_posts(self, conversation: str, limit: int) -> dict:
+    def _work_acts(self, work: str) -> list[dict]:
+        """A line of work, newest first in append order: the act `work`
+        names, every act caused by it transitively, and every act of each run
+        started in it. One statement per level, then the runs' acts at once
+        (the Rust twin reads the same set in one recursive statement)."""
+        tree: dict[str, tuple[int, dict]] = {}
+        first = self.corpus.operational(id=work)
+        if not first:
+            return []
+        order = self.corpus.operational_order([work])
+        tree[work] = (order.get(work, 0), first[0])
+        frontier = [work]
+        while frontier:
+            nxt = []
+            for seq, a in self.corpus.operational_under(frontier):
+                if a["id"] not in tree:
+                    tree[a["id"]] = (seq, a)
+                    nxt.append(a["id"])
+            frontier = nxt
+        runs = sorted({a["execution"] for _, a in tree.values()
+                       if a["act"] == "execution-started" and a.get("execution")})
+        if runs:
+            extra = [a for a in self.corpus.operational(execution=runs)
+                     if a["id"] not in tree]
+            seqs = self.corpus.operational_order([a["id"] for a in extra])
+            for a in extra:
+                tree[a["id"]] = (seqs.get(a["id"], 0), a)
+        return [a for _, a in sorted(tree.values(), key=lambda p: p[0],
+                                     reverse=True)]
+
+    def _history_posts(self, conversation: str, limit: int,
+                       before: str | None = None) -> dict:
         """A Conversation's posts, newest first: each its reference, number,
         author, time, what it replies to and its first line. The words in
         full are `resolve`'s; the acts are `history view=acts`."""
@@ -2340,6 +2406,14 @@ class Surface:
         from mentis.conversation import threads
         posts = sorted(self.cv.contributions(conversation),
                        key=lambda e: e.get("recorded_at") or 0, reverse=True)
+        matched = len(posts)
+        if before:
+            at = next((i for i, e in enumerate(posts) if e["id"] == before), None)
+            if at is None:
+                return {"refused": True, "asked": "history",
+                        "why_not": "`before` names no post of this "
+                                   "Conversation; read from the newest again"}
+            posts = posts[at + 1:]
         rows = []
         for e in posts[:limit]:
             try:
@@ -2357,12 +2431,15 @@ class Surface:
                 row["said"] = _post_preview(
                     flow_text((now.get("body") or {}).get("parts")), 200)
             rows.append(row)
-        return {"view": "posts", "conversation": conversation, "posts": rows,
-                "matched": len(posts),
-                "not_returned": max(0, len(posts) - len(rows)),
-                "note": "posts, newest first; read one in full with resolve. "
-                        "Who ran what, on which runtime and model, and the "
-                        "permission bookkeeping are history view=acts."}
+        out = {"view": "posts", "conversation": conversation, "posts": rows,
+               "matched": matched,
+               "not_returned": max(0, len(posts) - len(rows)),
+               "note": "posts, newest first; read one in full with resolve. "
+                       "Who ran what, on which runtime and model, and the "
+                       "permission bookkeeping are history view=acts."}
+        if out["not_returned"] and rows:
+            out["next"] = rows[-1]["turn"]
+        return out
 
     def find(self, q: str, limit: int = PAGE, *, here: str | None = None) -> dict:
         """Locate things by identity, by coordinate, or by name. Identities out.
@@ -3139,7 +3216,15 @@ TOOLS = [
             "operational acts as recorded: who did what, in which Conversation "
             "or Turn, on which runtime, under which execution. This is where "
             "the answer to 'which runtime or model actually did this work' "
-            "comes from. Filter by conversation, turn or participant. With "
+            "comes from. Filter by conversation, turn or participant; `work` "
+            "(a request, opr-...) reads that whole line of work -- the "
+            "request, everything caused by it (delegations, their runs, "
+            "results, returns, deliveries, claims) and every act of the runs "
+            "started in it -- and `execution` one run's acts (both together: "
+            "that run's acts within the work). Pages are "
+            "stable: `next` names the last item of a page that has more, and "
+            "`before=<next>` reads the page after it, whatever was recorded "
+            "since. With "
             "`set` (a response set, ent-...) it says instead what was written "
             "into that set after `since` -- answers, marked-ready, own words, "
             "interpretations and the replies to them -- oldest "
@@ -3156,6 +3241,15 @@ TOOLS = [
                 "conversation": {"type": "string"},
                 "turn": {"type": "string"},
                 "participant": {"type": "string"},
+                "work": {"type": "string",
+                         "description": "a request (opr-...): the acts of "
+                                        "its whole line of work"},
+                "execution": {"type": "string",
+                              "description": "one run's acts, by its "
+                                             "execution"},
+                "before": {"type": "string",
+                           "description": "the `next` an earlier page "
+                                          "returned: the page after it"},
                 "view": {"type": "string", "enum": ["posts", "acts"],
                          "description": "posts (the default for a "
                                         "Conversation alone): its posts, "
@@ -4678,11 +4772,15 @@ ACT_TOOLS = [
         "name": "read_artifact",
         "description": (
             "Get the bytes of an artifact Mentis holds, by its reference "
-            "(adm-...). The Brain's designated Caretaker, in an authenticated "
-            "run carrying authorized work, can read held evidence across its "
-            "owner's Conversations, including internally restricted returns. "
-            "This read access gives no authority to act in another Conversation "
-            "or to hand out unrelated work. For other participants, this is "
+            "(adm-...). The Brain's designated Caretaker, in its own "
+            "authenticated run of work the owner asked for (directly, or "
+            "through a line of Caretaker work), can read held evidence across "
+            "the owner's Conversations, including returns an agent restricted; "
+            "not returns of work the owner restricted, nor erased material. A "
+            "Caretaker run another participant asked for reads as an ordinary "
+            "agent. This read access gives no authority to act in another "
+            "Conversation or to hand out unrelated work. For other "
+            "participants, this is "
             "one you were offered (what your request was made with "
             "or referenced, what earlier runs of this work returned, what "
             "work you delegated and waited on returned, what work you declared "
@@ -4701,6 +4799,8 @@ ACT_TOOLS = [
             "acquired file is read with read_source. Images over 5 MB are "
             "supplied to Caretaker as complete original files for local "
             "inspection; other callers receive a refusal with the size. "
+            "Material that came in on a deleted Turn or Conversation is "
+            "marked `deleted`, however it was reached: mark what uses it. "
             "Unavailable evidence is refused, with "
             "the reason. Find references with resolve on the Turns. The bytes "
             "are written into your working directory under .mentis-artifacts/ "
@@ -5494,7 +5594,10 @@ def _result(surface: Surface, name: str, args: dict, *,
                                turn=args.get("turn"),
                                participant=args.get("participant"),
                                limit=int(args.get("limit") or PAGE),
-                               view=args.get("view"))
+                               view=args.get("view"),
+                               work=args.get("work"),
+                               execution=args.get("execution"),
+                               before=args.get("before"))
     if name == "find":
         return surface.find(args.get("q", ""), int(args.get("limit") or PAGE))
     if name == "kinds":
@@ -6000,6 +6103,9 @@ def _session_carries(cv, expectation, actor) -> bool:
 # own can name work in another line, and a manifest's refusal can quote a ref.
 
 _WITHHELD_REACH = "outside this run's reach"
+_DELETED_REFERENCE = ("DELETED MATERIAL: this names a post or Conversation "
+                      "that has been deleted, or material that came in on "
+                      "one. Mark any passage that uses it as deleted material.")
 _WITHHELD_TEXT = ("free text, which may name anything and cannot be judged "
                   "against this run's reach")
 _UNREADABLE = "the saved workspace cannot be read; it was left as it is"
@@ -6091,6 +6197,41 @@ def _reference_reach(surface: Surface, grant: dict):
             return artifact(cite.parse(ref).ref if "@" in ref else ref)
         except cite.Malformed:
             return _WITHHELD_REACH
+
+    def deleted(kind, ref):
+        # The Caretaker is told references to deleted posts and Conversations
+        # (ordinary runs are not told them at all), and THE REFERENCE THEN
+        # SAYS SO (owner ruling opr-b234b23b6ba5; review N4). Rust:
+        # `workspace_objects::Reach::deleted_ref`.
+        # An ARTIFACT reference is marked for every reader told it whose
+        # material came in on a deleted Turn or Conversation, as
+        # `read_artifact` marks its bytes (review N2 of C2).
+        if (kind not in ("conversation", "chat", "magnet", "other", "participant")
+                and not ref.startswith(("live:", "brain:", "ent-"))):
+            try:
+                admission = cite.parse(ref).ref if "@" in ref else ref
+            except cite.Malformed:
+                return False
+            return (admission.startswith("adm-")
+                    and artifacts.deleted_from(corpus, cv, admission) is not None)
+        if not awareness:
+            return False
+        if kind in ("conversation", "chat"):
+            named = ref
+        elif kind in ("magnet", "other", "participant"):
+            named = None
+        elif ref.startswith("live:"):
+            named = ref.split(":", 2)[1]
+        elif ref.startswith("brain:"):
+            named = ref[6:]
+        elif ref.startswith("ent-"):
+            named = ref
+        else:
+            named = None
+        return (bool(named) and bool(corpus.read([named]))
+                and not artifacts._live(corpus, named))
+
+    why.deleted = deleted
     return why
 
 
@@ -6103,6 +6244,8 @@ def _within_reach(corpus, reference: dict, why) -> tuple[dict, bool]:
     if because:
         p["source"], lost = {"kind": src["kind"], "withheld": True,
                              "reason": because}, True
+    elif getattr(why, "deleted", None) and why.deleted(src["kind"], src["ref"]):
+        p["source"] = {**src, "deleted": True, "note": _DELETED_REFERENCE}
     because = why("participant", p["by"]) if "by" in p else None
     if because:
         del p["by"]
@@ -6113,6 +6256,12 @@ def _within_reach(corpus, reference: dict, why) -> tuple[dict, bool]:
         if because:
             del p["brain"]
             p["brain_withheld"], lost = because, True
+    # The reference itself names a deleted post or Conversation the Caretaker
+    # is told: said (`deleted` and the note), as its provenance source is.
+    if getattr(why, "deleted", None) and why.deleted(reference["kind"],
+                                                    reference["ref"]):
+        reference["deleted"] = True
+        reference["note"] = _DELETED_REFERENCE
     return reference, lost
 
 
@@ -7521,7 +7670,12 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             turn=cv.expectation_state(parent)["turn"], caused_by=parent,
             because=args.get("because") or "returned deliberately by the "
                                             "execution",
-            written_by=wrote)
+            written_by=wrote,
+            # WHERE A CARETAKER RETURN CAME FROM (C2 review): what this run
+            # read as held evidence from outside this Conversation or from
+            # restricted work, so readers of the return can see it.
+            more_detail=({"drawn_from": drawn} if (drawn := artifacts.caretaker_drawn(
+                surface.corpus, execution, parent, here)) else None))
         return {"ok": True, "ref": out["admission"], "digest": out["digest"],
                 "size": out["size"], "act": out["act"],
                 "note": "Mentis now holds these bytes. Refer to the artifact "
@@ -7551,11 +7705,21 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         from mentis.read_access import caretaker
         awareness = caretaker(surface.corpus, cv, grant)["caretaker"]
         answer, d = _artifact_bytes(surface, ref, why, download_large_image=awareness)
-        if why.get("because") == "caretaker-held-evidence":
-            marked = _deleted_marking(surface, ref)
-            if marked:
-                answer["deleted"] = marked["deleted"]
-                answer["note"] += " " + marked["note"]
+        # DELETED MATERIAL IS ALWAYS MARKED, however it was reached (owner
+        # ruling opr-b234b23b6ba5; TEST 2026-12-07 found an ordinary agent
+        # reading a deleted Turn's file the owner named, unmarked): held
+        # evidence, material the owner named, asked with or handed, and
+        # material held in the Conversation alike. The Rust twin is
+        # `artifacts::read_artifact`.
+        marked = _deleted_marking(surface, ref)
+        if marked:
+            answer["deleted"] = marked["deleted"]
+            answer["note"] += " " + marked["note"]
+        # A CARETAKER RETURN SAYS WHERE IT CAME FROM, to whoever reads it.
+        drawn = artifacts.drawn_marking(surface.corpus, cv, ref)
+        if drawn:
+            answer["drawn_from"] = drawn["drawn_from"]
+            answer["note"] += " " + drawn["note"]
         _act(artifacts.SUPPLIED, conversation=here, about=[ref],
              because="bytes sent to the execution's tool process on request; "
                      "whether they were used is not observed",

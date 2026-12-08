@@ -65,13 +65,23 @@ fn forward(why: &'static str) -> OpError {
     OpError::NotOwned { why: why.into() }
 }
 
+/// What `before` naming no post of the Conversation is refused with.
+pub const BEFORE_UNKNOWN_POST: &str =
+    "`before` names no post of this Conversation; read from the newest again";
+
 /// The posts of `conversation`, the newest `limit` of them, as Python's `history` answers them. A
 /// reference naming no Conversation holds none. `NotOwned` where a value is one Python reads its
 /// own way.
+///
+/// STABLE PAGING: `before` names the last post of the page already read, and the page is the
+/// posts after it in this order (newest first; posts of one moment in the order they were
+/// linked). A later post never moves an older page. `not_returned` counts the posts still after
+/// this page, and `next` names the page's last post while it is not zero.
 pub fn history_posts(
     scope: &mut dyn ReadScope,
     conversation: &str,
     limit: usize,
+    before: Option<&str>,
 ) -> Result<Py, OpError> {
     let mut posts: Vec<Post> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -120,6 +130,17 @@ pub fn history_posts(
     let matched = posts.len();
     // Newest first; posts of one moment keep the order they were linked in (a stable sort).
     posts.sort_by(|a, b| b.at.total_cmp(&a.at));
+    if let Some(before) = before.filter(|b| !b.is_empty()) {
+        let Some(at) = posts.iter().position(|p| p.id == before) else {
+            return Ok(pyjson::dict([
+                ("refused", Py::Bool(true)),
+                ("asked", Py::str("history")),
+                ("why_not", Py::str(BEFORE_UNKNOWN_POST)),
+            ]));
+        };
+        posts.drain(..=at);
+    }
+    let after = posts.len();
     posts.truncate(limit);
 
     let shown: Vec<Id> = posts.iter().map(|p| Id(p.id.clone())).collect();
@@ -160,14 +181,20 @@ pub fn history_posts(
         rows.push(row);
     }
     let returned = rows.len();
-    Ok(pyjson::dict([
+    let mut out = pyjson::dict([
         ("view", Py::str("posts")),
         ("conversation", Py::str(conversation)),
         ("posts", Py::List(rows)),
         ("matched", Py::int(matched)),
-        ("not_returned", Py::int(matched - returned)),
+        ("not_returned", Py::int(after - returned)),
         ("note", Py::str(NOTE)),
-    ]))
+    ]);
+    if after > returned
+        && let Some(last) = posts.last()
+    {
+        out.set("next", Py::str(&last.id));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

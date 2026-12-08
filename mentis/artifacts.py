@@ -204,7 +204,8 @@ def pictured(d: dict) -> dict:
 def hold(corpus, cv, data: bytes, *, act: str, actor, source: str, door: str,
          claimed_name=None, claimed_media_type=None, claimed_path=None,
          claimed_digest=None, execution=None, runtime=None, conversation=None,
-         turn=None, caused_by=None, because=None, written_by=None) -> dict:
+         turn=None, caused_by=None, because=None, written_by=None,
+         more_detail=None) -> dict:
     """Bytes first, then the record: Admission, act and `produced`, together.
 
     The bytes are written before anything names them, so no Admission can ever
@@ -235,7 +236,7 @@ def hold(corpus, cv, data: bytes, *, act: str, actor, source: str, door: str,
                             caused_by=caused_by, about=[adm], because=because,
                             detail={"digest": digest, "size": len(data),
                                     "claimed_name": claimed_name,
-                                    "new_blob": fresh})
+                                    "new_blob": fresh, **(more_detail or {})})
         corpus.write(body={"reason": "bytes crossed into Mentis"},
                      attributed_to=actor, written_by=written_by,
                      link={"from": aid, "to": adm, "relation": PRODUCED})
@@ -1267,36 +1268,88 @@ def reachable(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
     acquired = acquired_reach(corpus, ref)
     if acquired is not None:
         return acquired
+    # THE CARETAKER'S HELD EVIDENCE (`mentis.read_access` states the rule).
+    # What it does not admit falls through to the ordinary rules below, so
+    # awareness never loses reach an ordinary run in the same position has.
+    held = None
     if access["caretaker"]:
-        state = describe(corpus, ref, verify=False)["state"]
-        if state not in ("held", "held-but-missing", "held-but-corrupt"):
-            return None, f"it is {state}"
-        made = producing_act(corpus, cv, ref)
-        if not made or made["act"] not in (RETURNED, SUBMITTED):
-            return None, "it is not an artifact returned by a run or attached by a person"
-        return {"ref": ref, "because": "caretaker-held-evidence",
-                **{k: access[k] for k in ("owner", "designation", "participant")},
-                "conversation": made.get("conversation"), "turn": made.get("turn"),
-                "producer": {"act": made["id"], "kind": made["act"],
-                             "actor": made.get("actor"), "execution": made.get("execution"),
-                             "expectation": made.get("caused_by")},
-                "restriction": restriction_of(cv, made.get("caused_by"))}, ""
+        made, held = caretaker_evidence(corpus, cv, ref, access["owner"])
+        if made is not None:
+            return {"ref": ref, "because": "caretaker-held-evidence",
+                    **{k: access[k] for k in ("owner", "designation", "participant")},
+                    "stewardship": access["origin"],
+                    "conversation": made.get("conversation"), "turn": made.get("turn"),
+                    "producer": {"act": made["id"], "kind": made["act"],
+                                 "actor": made.get("actor"),
+                                 "execution": made.get("execution"),
+                                 "expectation": made.get("caused_by")},
+                    "restriction": restriction_of(cv, made.get("caused_by"))}, ""
+
+    def refused(why_not):
+        # A protection that held against the Caretaker is the one said.
+        return None, (f"{held}; and {why_not}" if held else why_not)
+
     for w in available(corpus, cv, grant):
         if w["ref"] == ref:
             return w, ""
     exp = grant.get("expectation")
     reach = reach_of(cv, exp)
     if reach["reach"] != REACH_CONVERSATION:
-        return None, (f"it was not offered to this execution, and "
-                      f"{reach['because']}")
+        return refused(f"it was not offered to this execution, and "
+                       f"{reach['because']}")
     here = reach["conversation"]
     if grant.get("conversation") and grant["conversation"] != here:
-        return None, "the grant and its request name different Conversations"
+        return refused("the grant and its request name different Conversations")
     got, why_not = in_conversation(corpus, cv, here, ref, reader=exp)
     if got is None:
-        return None, f"it was not offered to this execution, and {why_not}"
+        return refused(f"it was not offered to this execution, and {why_not}")
     got["reach"] = reach["because"]
     return got, ""
+
+
+def caretaker_evidence(corpus, cv, ref, owner) -> tuple[dict | None, str]:
+    """What the Caretaker's awareness reaches of held evidence: `(producing
+    act, "")`, or `(None, why_not)`. THE PROTECTIONS THAT STILL HOLD (owner
+    direction 2026-12-07, N2); ordinary Conversation boundaries, offering and
+    a restriction an AGENT chose for work it delegated do not:
+
+    * erasure and purge: only held material is reached (held, or held with
+      its bytes missing or corrupt, which `_artifact_bytes` then refuses);
+    * owner-marked confidentiality: a return made under work THE OWNER
+      restricted (`owner_restricted`) is refused; only that line reaches it;
+    * credentials and connectors: acquired material keeps `read_source`
+      (`acquired_reach` answers first) and no credential is record evidence;
+    * deleted material is reached, MARKED, and never handed on
+      (`deleted_handoff`).
+
+    The Rust twin is `artifacts::caretaker_evidence`."""
+    state = describe(corpus, ref, verify=False)["state"]
+    if state not in ("held", "held-but-missing", "held-but-corrupt"):
+        return None, f"it is {state}"
+    made = producing_act(corpus, cv, ref)
+    if not made or made["act"] not in (RETURNED, SUBMITTED):
+        return None, "it is not an artifact returned by a run or attached by a person"
+    barred = owner_restricted(cv, made.get("caused_by"), owner)
+    if barred:
+        return None, (f"it was returned under work the owner restricted "
+                      f"({barred}): the owner's restriction is "
+                      f"confidentiality, which holds against the Caretaker too")
+    return made, ""
+
+
+def owner_restricted(cv, expectation, owner) -> str | None:
+    """The request of this lineage the OWNER restricted (a RESTRICTED act the
+    owner recorded), or None. A restriction an agent recorded for work it
+    delegated is reach discipline, not the owner's confidentiality."""
+    seen = set()
+    cur = _expectation_act(cv, expectation)
+    while cur is not None and cur["id"] not in seen:
+        seen.add(cur["id"])
+        if any(a["act"] == RESTRICTED and a.get("actor") == owner
+               for a in cv.history(caused_by=cur["id"])):
+            return cur["id"]
+        cur = _expectation_act(cv, cur.get("caused_by"))
+    return None
 
 
 # -- what a Quick Ask may REACH ------------------------------------------------
@@ -1323,10 +1376,12 @@ def reachable(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
 # reach is unchanged, and `deleted_from` says, from the record, when what
 # this serves came in on a Turn or Conversation that has since been deleted;
 # the door marks the answer with it (`mentis.worker._deleted_marking`).
-# Ordinary dispatched agents retain `in_conversation`'s refusal. The designated
-# Caretaker reads held evidence with the same deleted-material marking, and
+# Ordinary dispatched agents retain `in_conversation`'s refusal for what is
+# merely held in their Conversation; whatever any reader does read of deleted
+# material -- named by the owner, offered, handed, or the Caretaker's held
+# evidence -- `read_artifact` marks (2026-12-07). The designated Caretaker
 # may not hand deleted material on, by delegation or in a reply
-# (`deleted_handoff`): its reader would see it unmarked.
+# (`deleted_handoff`).
 #
 # Missing, corrupt and purged answer exactly as they do for any reader. And
 # nothing is recorded: there is no SUPPLIED act for a Quick Ask (see
@@ -1677,3 +1732,51 @@ def _main(argv) -> int:
 if __name__ == "__main__":
     import sys
     raise SystemExit(_main(sys.argv[1:]))
+
+
+#: How many sources a return's Caretaker provenance names.
+DRAWN_MOST = 20
+
+
+def caretaker_drawn(corpus, execution, request, here) -> list[dict]:
+    """What THIS run read as the Caretaker's held evidence from outside its own
+    Conversation or from restricted work, in the order it read them: the
+    provenance a return it makes carries (`drawn_from` on its RETURNED act), so
+    a reader of that return in a shared Conversation can see where it came from
+    (C2 review). Empty for every other run. Rust: `artifacts::caretaker_drawn`."""
+    if not execution or not request:
+        return []
+    out, seen = [], set()
+    for a in corpus.operational(execution=execution, act=SUPPLIED):
+        if a.get("caused_by") != request:
+            continue
+        why = ((a.get("detail") or {}).get("reachable") or {})
+        if why.get("because") != "caretaker-held-evidence":
+            continue
+        if why.get("conversation") == here and not why.get("restriction"):
+            continue
+        if why.get("ref") in seen or len(out) >= DRAWN_MOST:
+            continue
+        seen.add(why.get("ref"))
+        out.append({"ref": why.get("ref"), "conversation": why.get("conversation"),
+                    "restriction": why.get("restriction")})
+    return out
+
+
+def drawn_marking(corpus, cv, ref) -> dict | None:
+    """The provenance a return carries when the Caretaker made it from
+    material outside its Conversation or from restricted work, as a read
+    shows it: `{"drawn_from", "note"}`, or None."""
+    made = producing_act(corpus, cv, ref)
+    drawn = ((made or {}).get("detail") or {}).get("drawn_from") if made else None
+    if not drawn:
+        return None
+    named = "; ".join(
+        f"{d.get('ref')} from {d.get('conversation')}"
+        + (f" (restricted work {d['restriction']})" if d.get("restriction") else "")
+        for d in drawn)
+    return {"drawn_from": drawn,
+            "note": ("PROVENANCE: the Caretaker returned this after reading "
+                     "material from outside this Conversation or from "
+                     f"restricted work: {named}. Say where it came from when "
+                     "you use it.")}

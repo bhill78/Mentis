@@ -50,7 +50,7 @@ def test_current_minted_run_and_handover_resolve_without_changing_operations(ide
     with corpus.atomic():
         assert caretaker(corpus, cv, grant) == {"caretaker": True,
             "owner": ids["owner"], "participant": ids["participant"],
-            "designation": ids["designation"]}
+            "designation": ids["designation"], "origin": grant["expectation"]}
         handed = {k: v for k, v in grant.items() if k != "corpus"}
         assert caretaker(corpus, cv, handed)["caretaker"]
     assert grant == before
