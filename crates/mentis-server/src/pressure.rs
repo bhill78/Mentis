@@ -60,7 +60,11 @@ pub fn within<T>(patience: Duration, f: impl FnOnce() -> T) -> T {
         let outer = cell.get();
         cell.replace(Some(outer.map_or(mine, |outer| outer.min(mine))))
     }));
-    f()
+    // A FULL POOL IS WAITED FOR, within the same deadline: a scope asked while the class is at its
+    // cap waits for a place of its own class (`mentis_record::waiting_for_places_until`) instead
+    // of being refused at once.
+    let deadline = DEADLINE.with(Cell::get).unwrap_or(mine);
+    mentis_record::waiting_for_places_until(deadline, f)
 }
 
 /// What is left of this thread's read patience: of [`within`]'s deadline, else [`READ_PATIENCE`].

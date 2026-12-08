@@ -330,3 +330,80 @@ fn drop_commits_and_returns_the_connection() {
         reader.connections_opened()
     );
 }
+
+/// perf-reads (2026-12-07): A FULL POOL IS WAITED FOR, WHERE THE ASKER SAYS UNTIL WHEN. A scope
+/// asked within `waiting_for_places_until` takes the first place of its own class that comes free
+/// before the deadline; past it, or asked by a thread already holding a place, it is refused at
+/// once as before.
+#[test]
+fn a_full_pool_is_waited_for_until_the_deadline_and_no_longer() {
+    let (reader, _db) = opened("waiting");
+    let reader = std::sync::Arc::new(reader);
+    let mut held: Vec<_> = (0..cap_of(ReadClass::Foreground))
+        .map(|_| reader.read_scope(ReadClass::Foreground).unwrap())
+        .collect();
+    // a place comes free 150 ms later: the waiting asker gets it
+    let asker = {
+        let reader = reader.clone();
+        std::thread::spawn(move || {
+            let asked = Instant::now();
+            let got = mentis_record::waiting_for_places_until(
+                Instant::now() + Duration::from_secs(5),
+                || reader.read_scope(ReadClass::Foreground).map(|mut s| count_entries(s.as_mut())),
+            );
+            (got, asked.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    drop(held.pop());
+    let (got, took) = asker.join().unwrap();
+    assert_eq!(got, Ok(Ok(3)));
+    assert!(took >= Duration::from_millis(100) && took < Duration::from_secs(2), "{took:?}");
+    // nobody frees a place: refused at the deadline, not before and not long after
+    held.push(reader.read_scope(ReadClass::Foreground).unwrap());
+    let (got, took) = std::thread::spawn({
+        let reader = reader.clone();
+        move || {
+            let asked = Instant::now();
+            let got = mentis_record::waiting_for_places_until(
+                Instant::now() + Duration::from_millis(300),
+                || reader.read_scope(ReadClass::Foreground).map(|_| ()),
+            );
+            (got, asked.elapsed())
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(got, Err(RecordError::Busy { class: "foreground" }));
+    assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(2), "{took:?}");
+    // without a deadline: at once, as ever
+    let asked = Instant::now();
+    assert!(reader.read_scope(ReadClass::Foreground).is_err());
+    assert!(asked.elapsed() < Duration::from_millis(100));
+    // another class is never kept waiting by this one
+    assert!(reader.read_scope(ReadClass::Agent).is_ok());
+    let stats = reader.pool_stats().unwrap();
+    let fg = stats.iter().find(|p| p.class == "foreground").unwrap();
+    assert!(fg.waited >= 1 && fg.refused >= 2, "{fg:?}");
+    // a thread holding a place does not wait for a second one (eight holders would wait for each
+    // other): it is refused at once even with a deadline
+    drop(held);
+    let (got, took) = std::thread::spawn({
+        let reader = reader.clone();
+        move || {
+            let mine: Vec<_> = (0..cap_of(ReadClass::Foreground))
+                .map(|_| reader.read_scope(ReadClass::Foreground).unwrap())
+                .collect();
+            let asked = Instant::now();
+            let got = mentis_record::waiting_for_places_until(Instant::now() + Duration::from_secs(5), || {
+                reader.read_scope(ReadClass::Foreground).map(|_| ())
+            });
+            drop(mine);
+            (got, asked.elapsed())
+        }
+    })
+    .join()
+    .unwrap();
+    assert!(got.is_err());
+    assert!(took < Duration::from_millis(100), "{took:?}");
+}
