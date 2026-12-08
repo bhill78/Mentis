@@ -33,6 +33,12 @@ export function mergedDetail(item: OpsWorkItem, full?: unknown): Detail {
   return { ...detailSummary(item.detail), ...detailSummary(full) }
 }
 
+/** Whether this item's workflows were read at all. `workflows: null` means the read did not
+ * happen or failed: unknown, which is neither "no named workflow" nor any named one (D2). */
+export function workflowKnown(item: OpsWorkItem): boolean {
+  return Array.isArray(detailSummary(item.detail).workflow_names) || Array.isArray(item.workflows)
+}
+
 export function itemWorkflows(item: OpsWorkItem): string[] {
   const names = strings(detailSummary(item.detail).workflow_names)
   return names.length ? names : item.workflows ?? []
@@ -61,6 +67,9 @@ export function matchesProjection(item: OpsWorkItem, board: OpsProjection): bool
   if (board.conversations.length && !board.conversations.includes(item.origin?.conversation ?? '')) return false
   if (board.participants.length && !(item.agents ?? []).some((a) => board.participants.includes(a))) return false
   const workflows = itemWorkflows(item)
+  // An unread workflow is not "no named workflow": a workflow-scoped board leaves it out and
+  // its disclosure counts it as unreported (notes.ts), instead of misfiling it (D2).
+  if (board.workflow && !workflowKnown(item)) return false
   if (board.workflow && (board.workflow === '__none__' ? workflows.length > 0 : !workflows.includes(board.workflow))) return false
   // Known values excluded by a custom projection stay excluded; an unknown value
   // remains visible in P3's Other column instead of disappearing silently.

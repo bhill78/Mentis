@@ -249,3 +249,15 @@
 }
 .q-shell .q-list-row:hover { background: var(--wash); }
 .q-shell .q-list-row.selected { background: var(--accent-wash); }
+
+/* ---- Board disclosure: hidden counts, paged history, empty explanation ---- */
+.q-shell .q-board-notes {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 12px 6px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.q-shell .q-board-notes .q-board-empty { color: var(--text-dim); }

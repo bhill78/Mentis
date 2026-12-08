@@ -727,6 +727,7 @@ function Quiet2Page() {
   const [firstAt] = useState<CentreAt>(() => (pick('content', ['sample', 'real', 'long'], 'real') !== 'sample' ? centreFor(opened.asked) : null))
   const [brainMain, setBrainMain] = useState<BrainMainState | null>(firstAt?.brain ?? null)
   const [operations, setOperations] = useState<OpsIntent | null>(firstAt?.operations ?? null)
+  const operationsRef = useRef(operations); operationsRef.current = operations
   const [opsInboxRequest, setOpsInboxRequest] = useState(0)
   /* AN ADDRESS THAT NAMES SOMETHING THIS BRAIN DOES NOT HOLD: said, above the
      conversation that is shown instead, until the reader goes somewhere. */
@@ -909,6 +910,15 @@ function Quiet2Page() {
   const goCentre = (to: CentreAt, then?: () => void) =>
     guarded(() => centre.go(to, then))
   const openOperations = () => goCentre({ operations: { mode: 'workspace' } })
+  /* A POST'S OPERATIONS MARK: the Work it names, located and inspected in
+     Operations. Already there (its conversation pane), the same entry is
+     only told which Work; from the conversation, Operations opens on it, and
+     Back returns to the conversation where it was read. */
+  const openWorkInOperations = (work: Id) => {
+    const to = { operations: { mode: 'workspace' as const, work, asked: Date.now() } }
+    if (operationsRef.current) centre.replace(to)
+    else goCentre(to)
+  }
   /** EVERY PLACE A TRANSITION ACTUALLY DISPLACES, asked in turn, and the move
    *  committed only once they all permit leaving (addendum §3, "One guarded
    *  commit per transition"). Any Stay leaves everything exactly as it is,
@@ -1613,7 +1623,13 @@ function Quiet2Page() {
   const brainTopKey = brainTop ? `${brainTop.page}:${'entry' in brainTop ? brainTop.entry : ''}:${brainMain!.stack.length}` : null
   /* a source, or Add a source, in the centre: one key for whichever page it is */
   const centreKey = brainTopKey ?? (sourceMain ? 'source:' + (sourceMain.view.page === 'source' ? sourceMain.view.col : 'add') : null)
+  const opsOn = !!operations
   useLayoutEffect(() => {
+    /* OPERATIONS COVERS THE PAGE and draws its own conversation pane: the
+       place kept for the conversation waits until Operations is left, and is
+       put back then (owner feedback 2026-12-07: switching workspaces keeps
+       the conversation's position) */
+    if (opsOn) return
     const pane = document.querySelector<HTMLElement>('.q2-conv')
     if (!pane) return
     if (centreKey) { pane.scrollTop = 0; return }
@@ -1646,7 +1662,7 @@ function Quiet2Page() {
       pane.removeEventListener('touchstart', stop)
       window.removeEventListener('keydown', stop)
     }
-  }, [centreKey])
+  }, [centreKey, opsOn])
   /* A RECORD ASKED FOR BY ADDRESS (`?record=ent-…`, what Copy link copies) is
      what the page opened on (`firstAt`), and its address STAYS: a refresh
      shows the record again and the address in the bar is the record's own
@@ -1831,6 +1847,7 @@ function Quiet2Page() {
        routine activity under it (owner's §3). Only the real conversation
        has a mapping to lend: the sample's posts are not recorded Turns. */
     results: isReal ? { of: resultsOf, host: resultsHost } : undefined,
+    openWork: isReal ? openWorkInOperations : undefined,
   }
   /* WHERE A RECORD'S LINKS GO while it is read in the main reading area.
      READ FROM THE GRAPH, every link goes through the SAME dispatcher the
@@ -2926,7 +2943,10 @@ function Quiet2Page() {
       <SelectionToolbar />
       {!operations && <GlobalDock key={opsInboxRequest} openNeeds={opsInboxRequest > 0} settings={settings} onOpenInSurface={dockInColumn} onOpenConversation={openFromDock} onOpenBeside={besideFromDock}
         onOpenRecord={recordFromDock} onOpenFile={fileFromDock} />}
-      {operations && <OpsWorkspace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode}
+      {/* Mounted once the Brain's identity is read (or known unreadable): keyed by it, an
+          earlier mount under 'page' was thrown away at once, aborting its first board read
+          and reading browser-local projections under the wrong key (D9). */}
+      {operations && (brain.key || brain.unread) && <OpsWorkspace key={brain.key ?? 'page'} brainKey={brain.key ?? 'page'} mode={operations.mode} focusWork={operations.work} focusAsked={operations.asked}
         onMode={(mode) => centre.replace({ operations: { mode } })}
         onExit={() => guarded(() => centre.back(null))}
         onLeaveConversation={(commit, stay) => guarded(commit, CENTRE, stay)}

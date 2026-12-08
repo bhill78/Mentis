@@ -23,7 +23,7 @@
 .q-ops-inspector-layer .q-insp-execution { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 11.5px; overflow-wrap: anywhere; }
 .q-ops-inspector-layer .q-insp-state { display: inline-block; padding: 1px 5px; border-radius: 4px; background: var(--wash); font-size: 10px; }
 .q-ops-inspector-layer .q-insp-state[data-state="answered"] { background: var(--ok-soft); color: var(--ok); }
-.q-ops-inspector-layer .q-insp-state[data-state="owner"] { background: var(--attention-soft); color: var(--attention); }
+.q-ops-inspector-layer .q-insp-state[data-state="owner"], .q-ops-inspector-layer .q-insp-state[data-state="owed"] { background: var(--attention-soft); color: var(--attention); }
 .q-ops-inspector-layer .q-insp-state[data-state="failed"] { background: var(--fail-soft); color: var(--fail); }
 .q-ops-inspector-layer .q-insp-state[data-state="running"] { background: var(--live-soft); color: var(--live); }
 .q-ops-inspector-layer .q-proj-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; background: var(--surface); color: var(--accent-ink); border: 1px solid var(--line); border-radius: 999px; font: 500 11px/1.2 var(--font); cursor: pointer; }

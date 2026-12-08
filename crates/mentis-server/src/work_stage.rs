@@ -526,6 +526,11 @@ fn stage(
         }
     }
     // -- 2. the owner's decision --------------------------------------------
+    // Owner feedback 2026-12-07: an open decision does not stop work that is still moving; it is
+    // said as building with the decision open, not as waiting on the owner.
+    if i.owed_n > 0 && impl_moving {
+        return Ok(building_with_owed(i.owed_n, head.clone()));
+    }
     if i.owed_n > 0 {
         return Ok(awaiting_owner(i.owed_n, "", head.clone()));
     }
@@ -955,6 +960,19 @@ fn awaiting_owner(owed_n: usize, tail: &str, head: Py) -> Py {
     )
 }
 
+/// Moving work with an open decision for the owner: "Building · 1 decision open for you".
+fn building_with_owed(owed_n: usize, head: Py) -> Py {
+    result(
+        "building",
+        format!(
+            "{WORDS_BUILDING} \u{b7} {owed_n} decision{} open for you",
+            if owed_n == 1 { "" } else { "s" }
+        ),
+        "computed",
+        evidence(vec![("head", head)]),
+    )
+}
+
 fn building(v: &str, head: Py) -> Py {
     result(
         "building",
@@ -1026,6 +1044,13 @@ fn plain(state: &Py, v: &str, i: &StageInputs<'_>, trunk: &str) -> R<Py> {
             "computed",
             evidence(vec![("blocked", blocked_ev(&why, None))]),
         ));
+    }
+    if i.owed_n > 0
+        && (RUNNING.contains(&v)
+            || (v == "started-no-end" && i.seen == Some("live"))
+            || (v == "waiting-on-work" && i.awaits == Some("moving")))
+    {
+        return Ok(building_with_owed(i.owed_n, Py::None));
     }
     if i.owed_n > 0 {
         return Ok(awaiting_owner(i.owed_n, "", Py::None));
@@ -1533,4 +1558,37 @@ pub fn verdict_of(text: Option<&str>) -> Option<&'static str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod owed_while_moving {
+    //! Owner feedback 2026-12-07: moving work with an open decision for the owner is building
+    //! with the decision open; work that is not moving still waits on the owner. The same rule
+    //! and words as `operational/stage.py` `_plain` (tests/test_stage_owed_while_moving.py).
+    use super::*;
+
+    fn stage(v: &str, owed_n: usize, seen: Option<&str>) -> (String, String) {
+        let state = pyjson::dict([("value", Py::str(v))]);
+        let i = StageInputs {
+            state: &state, everything: &[], children: &[], execs: &[], owed_n, met: false,
+            seen, awaits: None, now: 0.0,
+        };
+        let out = plain(&state, v, &i, "opr-t").unwrap_or_else(|_| panic!("plain"));
+        let get = |k: &str| out.get(k).and_then(Py::as_str).unwrap_or("").to_owned();
+        (get("stage"), get("stage_words"))
+    }
+
+    #[test]
+    fn running_with_one_decision_is_building() {
+        assert_eq!(stage("running", 1, None), ("building".into(), "Building \u{b7} 1 decision open for you".into()));
+        assert_eq!(stage("continuing", 2, None), ("building".into(), "Building \u{b7} 2 decisions open for you".into()));
+        assert_eq!(stage("started-no-end", 1, Some("live")), ("building".into(), "Building \u{b7} 1 decision open for you".into()));
+    }
+
+    #[test]
+    fn waiting_with_a_decision_still_needs_the_owner() {
+        assert_eq!(stage("waiting-on-you", 1, None), ("awaiting_owner".into(), "Needs your decision".into()));
+        assert_eq!(stage("waiting-on-you", 3, None), ("awaiting_owner".into(), "Needs your decision \u{b7} 3 open".into()));
+        assert_eq!(stage("failed", 1, None).0, "awaiting_owner");
+    }
 }
