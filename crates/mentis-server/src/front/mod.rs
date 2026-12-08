@@ -346,6 +346,18 @@ impl Shared {
         }
         held.as_ref().map(|pair| pair.0.clone())
     }
+
+    /// The writer if one is open, never opening one: what the record's log line reads.
+    fn writer_if_open(&self) -> Option<mentis_record::write::Writer> {
+        if let Some(door) = &self.write_door {
+            return Some(door.writer().clone());
+        }
+        self.writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|pair| pair.0.clone())
+    }
 }
 
 /// Held while a request is in hand, so a stop can wait for it.
@@ -919,9 +931,16 @@ fn spawn_latency_log(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(latency::LOG_EVERY);
         every.tick().await;
+        let mut record = latency::RecordLog::default();
         loop {
             every.tick().await;
             for line in shared.latency.lines_if_changed() {
+                say(&line);
+            }
+            let pools = shared.context.record.pool_stats();
+            let writer = shared.writer_if_open().map(|w| w.stats());
+            let kept = shared.context.current_work.stats();
+            if let Some(line) = record.line_if_changed(pools.as_deref(), writer.as_ref(), &kept) {
                 say(&line);
             }
         }

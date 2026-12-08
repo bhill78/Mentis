@@ -94,6 +94,68 @@ impl Latency {
     }
 }
 
+/// THE RECORD'S OWN COUNTS, beside the routes' latency: each reader pool (scopes begun, refused at
+/// its cap, ended past their limit, the most open at once), the writer (jobs, a full queue, the
+/// log held back by a reader, back-pressure) and the kept current work (its passes, and how long
+/// reads waited for it to be current). One `{"event":"record"}` line when any count moved, so a
+/// busy answer can be told from a slow one. Observation only: nothing reads it at run time.
+#[derive(Debug, Default)]
+pub struct RecordLog {
+    last: Option<String>,
+}
+
+impl RecordLog {
+    pub fn line_if_changed(
+        &mut self,
+        pools: Option<&[mentis_record::PoolStats]>,
+        writer: Option<&mentis_record::write::WriterStats>,
+        kept: &mentis_ops::current_work::Stats,
+    ) -> Option<String> {
+        let ms = |d: Duration| (d.as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+        let pools: serde_json::Map<String, serde_json::Value> = pools
+            .unwrap_or_default()
+            .iter()
+            .filter(|p| p.taken > 0 || p.refused > 0)
+            .map(|p| {
+                (
+                    p.class.to_owned(),
+                    serde_json::json!({
+                        "cap": p.cap, "taken": p.taken, "refused": p.refused,
+                        "expired": p.expired, "peak": p.peak, "in_use": p.in_use,
+                        "snapshot_wait_ms_max": p.snapshot_wait_micros_max as f64 / 1000.0,
+                    }),
+                )
+            })
+            .collect();
+        let writer = writer.map(|w| {
+            serde_json::json!({
+                "submitted": w.submitted, "committed": w.committed, "failed": w.failed,
+                "refused_full": w.refused_full, "queued": w.queued(),
+                "pinned_ms_max": w.pinned_ms_max, "backpressure": w.backpressure,
+                "checkpoints": w.checkpoints, "wal_frames": w.wal_frames,
+            })
+        });
+        let passes = kept.pass_count;
+        let kept = serde_json::json!({
+            "passes": passes, "builds": kept.builds, "updates": kept.updates, "failures": kept.failures,
+            "projected": kept.projected,
+            "pass_ms_total": ms(kept.pass_time), "pass_ms_max": ms(kept.pass_time_max),
+            "longest_pass": kept.longest_pass, "pass_ms_mean": if passes > 0 { ms(kept.pass_time) / passes as f64 } else { 0.0 },
+            "asked": kept.asked, "asked_wait_ms_total": ms(kept.asked_wait),
+            "asked_wait_ms_max": ms(kept.asked_wait_max), "asked_behind": kept.asked_behind,
+            "asked_not_ready": kept.asked_not_ready, "asked_failed": kept.asked_failed,
+            "transient_failures": kept.transient_failures, "retrying": kept.retrying,
+        });
+        let body = serde_json::json!({"pools": pools, "writer": writer, "kept": kept}).to_string();
+        if self.last.as_deref() == Some(body.as_str()) {
+            return None;
+        }
+        self.last = Some(body.clone());
+        // `event` first, as on a latency line
+        Some(format!("{{\"event\":\"record\",{}", &body[1..]))
+    }
+}
+
 /// What a request's time is filed under when no rule named it: `/api/worker` apart, because it is
 /// how an agent's calls are seen in the log, and the rest by family. A path never becomes a name,
 /// so the log can't grow with what is asked.

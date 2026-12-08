@@ -47,6 +47,20 @@ pub const WAIT: Duration = Duration::from_secs(2);
 /// How often the keeper brings the model up to date unasked (`current_work.MAINTAIN_S`).
 pub const MAINTAIN: Duration = Duration::from_secs(5);
 
+/// The longest an item whose projection the record was too busy or slow for waits before it is
+/// projected again ([`CurrentWork`]'s retries: [`MAINTAIN`], doubling to this).
+pub const RETRY_MOST: Duration = Duration::from_secs(300);
+
+/// Whether a projection's failure was only the record being busy or slow just then (its scope ran
+/// past its limit, its pool was full, SQLite's lock wait), not something about the item: such an
+/// item is projected again ([`CurrentWork`]'s retries), never held as Python's for good.
+pub fn transient(why: &str) -> bool {
+    why.contains(&mentis_record::RecordError::ScopeExpired.to_string())
+        || why.contains("readers are all in use")
+        || why.contains("database is locked")
+        || why.contains("database table is locked")
+}
+
 /// One moment of the kept model.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
@@ -77,6 +91,23 @@ pub struct Stats {
     /// The last build: from its start to its trunks, relations, obligations and items read.
     pub built_in: [Duration; 4],
     pub rebuilt_because: Vec<(String, u64)>,
+    /// Every pass's time (build, warm or update), in all and the longest, and which that was.
+    pub pass_count: u64,
+    pub pass_time: Duration,
+    pub pass_time_max: Duration,
+    pub longest_pass: &'static str,
+    /// Reads that asked the kept model to be current ([`CurrentWork::current`]), how long they
+    /// waited for it in all and at most, and those that were not answered from it.
+    pub asked: u64,
+    pub asked_wait: Duration,
+    pub asked_wait_max: Duration,
+    pub asked_behind: u64,
+    pub asked_not_ready: u64,
+    pub asked_failed: u64,
+    /// Projections the record was too busy or slow for, and the items waiting to be projected
+    /// again for that now.
+    pub transient_failures: u64,
+    pub retrying: usize,
 }
 
 impl Stats {
@@ -113,6 +144,12 @@ pub struct CurrentWork {
     stats: Mutex<Stats>,
     projector: RwLock<Option<Arc<dyn Projector>>>,
     warming: Mutex<VecDeque<Arc<crate::acts::Act>>>,
+    /// ITEMS THE RECORD WAS TOO BUSY OR SLOW FOR (perf-reads, 2026-12-07): each with its failures
+    /// in a row and when it is due again. Such an item was held as "Python words it" until a write
+    /// happened to reach it: one projection that outran its scope on a loaded machine (a start
+    /// beside a compile) left every Operations board busy, and `/api/work` forwarded, for as long
+    /// as the server ran. Now it is projected again at the first pass after it falls due.
+    retry: Mutex<std::collections::HashMap<String, (u32, Instant)>>,
     /// Passes begun, and passes finished: one keeper, so pass n begins after pass n-1 ends.
     began: std::sync::atomic::AtomicU64,
     passes: std::sync::atomic::AtomicU64,
@@ -218,7 +255,48 @@ impl CurrentWork {
     }
 
     pub fn stats(&self) -> Stats {
-        self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        stats.retrying = self.retry.lock().unwrap_or_else(|e| e.into_inner()).len();
+        stats
+    }
+
+    /// Note what these projections say of the record's load: an item it was too busy or slow for
+    /// is due again after a backoff; one projected, by any answer, is no longer.
+    fn note_retries(&self, projected: &[items::Projected]) {
+        let now = Instant::now();
+        let mut retry = self.retry.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = 0;
+        for p in projected {
+            match &p.item {
+                Err(why) if transient(why) => {
+                    failed += 1;
+                    let tries = retry.get(&p.id).map_or(0, |(n, _)| *n) + 1;
+                    let wait = MAINTAIN
+                        .saturating_mul(1 << (tries - 1).min(10))
+                        .min(RETRY_MOST);
+                    retry.insert(p.id.clone(), (tries, now + wait));
+                }
+                _ => {
+                    retry.remove(&p.id);
+                }
+            }
+        }
+        drop(retry);
+        if failed > 0 {
+            self.stats.lock().unwrap_or_else(|e| e.into_inner()).transient_failures += failed;
+        }
+    }
+
+    /// The items due to be projected again now.
+    fn retry_due(&self) -> Vec<String> {
+        let now = Instant::now();
+        self.retry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, (_, at))| *at <= now)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// The last failure, until a pass succeeds.
@@ -292,6 +370,8 @@ impl CurrentWork {
             relations,
         });
         *self.warming.lock().unwrap_or_else(|e| e.into_inner()) = every;
+        // every item is projected afresh by the warm that follows
+        self.retry.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
         stats.obligations += held;
@@ -314,6 +394,7 @@ impl CurrentWork {
                 return Err(error);
             }
         };
+        self.note_retries(&projected);
         self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut()
             .expect("core model").items.apply(projected);
         Ok(())
@@ -359,7 +440,8 @@ impl CurrentWork {
             }
             (moved, handles)
         });
-        if now == cursor && due.is_empty() && !moved && git.is_empty() {
+        let retry = self.retry_due();
+        if now == cursor && due.is_empty() && !moved && git.is_empty() && retry.is_empty() {
             if git_due
                 && let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut()
             {
@@ -417,6 +499,7 @@ impl CurrentWork {
             let mut touched: std::collections::HashSet<String> =
                 model.items.reached(refs.iter().map(String::as_str));
             touched.extend(due.iter().cloned());
+            touched.extend(retry.iter().cloned());
             touched.extend(git.iter().cloned());
             touched.extend(changed);
             if moved {
@@ -451,9 +534,16 @@ impl CurrentWork {
             model.obligations.apply(fresh);
             model.trunks = trunks;
             model.relations = relations;
+            if !forget.is_empty() {
+                let mut retry = self.retry.lock().unwrap_or_else(|e| e.into_inner());
+                for id in &forget {
+                    retry.remove(id);
+                }
+            }
             for id in &forget {
                 model.items.forget(id);
             }
+            self.note_retries(&projected);
             model.items.apply(projected);
             model.observed = observed;
             model.cursor = now;
@@ -472,12 +562,25 @@ impl CurrentWork {
     pub fn refresh_bounded(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
         let _one = self.updating.lock().unwrap_or_else(|e| e.into_inner());
         self.began.fetch_add(1, Ordering::AcqRel);
-        let got = match self.cursor() {
-            None => self.build(reader, "first"),
-            Some(_) if self.broken.load(Ordering::Acquire) => self.build(reader, "after a failure"),
-            Some(_) if self.is_warming() => self.warm(reader),
-            Some(cursor) => self.update(reader, cursor),
+        let began = Instant::now();
+        let (kind, got) = match self.cursor() {
+            None => ("build", self.build(reader, "first")),
+            Some(_) if self.broken.load(Ordering::Acquire) => {
+                ("build", self.build(reader, "after a failure"))
+            }
+            Some(_) if self.is_warming() => ("warm", self.warm(reader)),
+            Some(cursor) => ("update", self.update(reader, cursor)),
         };
+        {
+            let took = began.elapsed();
+            let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+            stats.pass_count += 1;
+            stats.pass_time += took;
+            if took > stats.pass_time_max {
+                stats.pass_time_max = took;
+                stats.longest_pass = kind;
+            }
+        }
         match &got {
             Ok(()) => {
                 self.broken.store(false, Ordering::Release);
@@ -500,6 +603,14 @@ impl CurrentWork {
         self.refresh_bounded(reader)?;
         while self.is_warming() { self.refresh_bounded(reader)?; }
         Ok(())
+    }
+
+    /// Make every item waiting to be projected again due now (a test, a measurement).
+    pub fn retries_overdue(&self) {
+        let now = Instant::now();
+        for (_, at) in self.retry.lock().unwrap_or_else(|e| e.into_inner()).values_mut() {
+            *at = now;
+        }
     }
 
     /// Make the pass that asks git again due now (a test, a measurement).
@@ -599,6 +710,28 @@ impl CurrentWork {
     /// `read` of it. Kept: the keeper is asked to catch up and this waits at most `wait`.
     /// Unkept (a test, a tool): brought up to date here.
     pub fn current<T>(
+        &self,
+        reader: &dyn RecordReader,
+        wait: Duration,
+        read: impl FnOnce(&Model) -> T,
+    ) -> Result<T, NotCurrent> {
+        let asked_at = Instant::now();
+        let got = self.current_after(reader, wait, read);
+        let waited = asked_at.elapsed();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.asked += 1;
+        stats.asked_wait += waited;
+        stats.asked_wait_max = stats.asked_wait_max.max(waited);
+        match &got {
+            Ok(_) => {}
+            Err(NotCurrent::Behind { .. }) => stats.asked_behind += 1,
+            Err(NotCurrent::NotReady) => stats.asked_not_ready += 1,
+            Err(NotCurrent::Failed(_)) => stats.asked_failed += 1,
+        }
+        got
+    }
+
+    fn current_after<T>(
         &self,
         reader: &dyn RecordReader,
         wait: Duration,

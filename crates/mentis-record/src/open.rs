@@ -1,7 +1,7 @@
 //! Opening a Brain, the class pools, and the one place a connection is opened.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -248,6 +248,16 @@ pub(crate) struct Pooled {
 struct PoolState {
     in_use: usize,
     idle: Vec<Pooled>,
+    peak: usize,
+}
+
+/// One class's counts ([`crate::PoolStats`]), apart from its pool's lock where they can be.
+#[derive(Default)]
+pub(crate) struct Counted {
+    taken: AtomicU64,
+    refused: AtomicU64,
+    expired: AtomicU64,
+    snapshot_wait_micros_max: AtomicU64,
 }
 
 /// What a reader and its scopes share. The lock goes when the last of them does, so no connection
@@ -256,6 +266,7 @@ pub(crate) struct Shared {
     db: PathBuf,
     epoch: Instant,
     pools: [Mutex<PoolState>; READER_CAPS.len()],
+    counted: [Counted; READER_CAPS.len()],
     opened: AtomicUsize,
     _lock: OpenLock,
 }
@@ -298,13 +309,16 @@ impl Shared {
         let held = {
             let mut pool = self.pool(class);
             if pool.in_use >= READER_CAPS[index_of(class)].1 {
+                self.counted[index_of(class)].refused.fetch_add(1, Ordering::Relaxed);
                 return Err(RecordError::Busy {
                     class: name_of(class),
                 });
             }
             pool.in_use += 1;
+            pool.peak = pool.peak.max(pool.in_use);
             pool.idle.pop()
         };
+        self.counted[index_of(class)].taken.fetch_add(1, Ordering::Relaxed);
         match held {
             Some(pooled) => Ok(pooled),
             None => self.connect().map_err(|error| {
@@ -314,6 +328,43 @@ impl Shared {
                 }
             }),
         }
+    }
+
+    /// A scope of `class` ended past its limit.
+    pub(crate) fn expired(&self, class: ReadClass) {
+        self.counted[index_of(class)].expired.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How long a scope of `class` waited for its snapshot.
+    pub(crate) fn snapshot_waited(&self, class: ReadClass, waited: std::time::Duration) {
+        let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+        self.counted[index_of(class)]
+            .snapshot_wait_micros_max
+            .fetch_max(micros, Ordering::Relaxed);
+    }
+
+    fn stats(&self) -> Vec<crate::PoolStats> {
+        READER_CAPS
+            .iter()
+            .enumerate()
+            .map(|(at, (class, cap))| {
+                let (in_use, peak) = {
+                    let pool = self.pool(*class);
+                    (pool.in_use, pool.peak)
+                };
+                let counted = &self.counted[at];
+                crate::PoolStats {
+                    class: name_of(*class),
+                    cap: *cap,
+                    taken: counted.taken.load(Ordering::Relaxed),
+                    refused: counted.refused.load(Ordering::Relaxed),
+                    expired: counted.expired.load(Ordering::Relaxed),
+                    peak,
+                    in_use,
+                    snapshot_wait_micros_max: counted.snapshot_wait_micros_max.load(Ordering::Relaxed),
+                }
+            })
+            .collect()
     }
 
     /// Gives up a place, and the connection with it unless it is in any doubt.
@@ -375,6 +426,10 @@ impl RecordReader for Reader {
 
     fn corpus_id(&self) -> &str {
         &self.corpus_id
+    }
+
+    fn pool_stats(&self) -> Option<Vec<crate::PoolStats>> {
+        Some(self.shared.stats())
     }
 }
 
@@ -453,6 +508,7 @@ fn reader(root: &Path, ledger_checked: bool) -> Result<Reader, OpenRefused> {
         db,
         epoch: Instant::now(),
         pools: Default::default(),
+        counted: Default::default(),
         opened: AtomicUsize::new(0),
         _lock: lock,
     });

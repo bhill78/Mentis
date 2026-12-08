@@ -254,6 +254,33 @@ pub trait RecordReader: Send + Sync + 'static {
 
     /// Durable identity, `corpus.corpus_id`. It moves with the corpus, unlike the path.
     fn corpus_id(&self) -> &str;
+
+    /// What each class's pool has done since the reader opened ([`PoolStats`]), where the reader
+    /// keeps count. Observation only: nothing decides by it.
+    fn pool_stats(&self) -> Option<Vec<PoolStats>> {
+        None
+    }
+}
+
+/// One class's reader pool, counted since the reader opened: what the front's log reports
+/// beside each route's latency, so a busy answer can be told from a slow one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    pub class: &'static str,
+    /// The class's cap ([`READER_CAPS`]).
+    pub cap: usize,
+    /// Scopes begun.
+    pub taken: u64,
+    /// Scopes refused at once because the class was at its cap ([`RecordError::Busy`]).
+    pub refused: u64,
+    /// Scopes ended because they ran past [`READ_SCOPE_LIMIT`].
+    pub expired: u64,
+    /// The most scopes open at once.
+    pub peak: usize,
+    /// In use now.
+    pub in_use: usize,
+    /// The longest a scope waited for SQLite to give it a snapshot, microseconds.
+    pub snapshot_wait_micros_max: u64,
 }
 
 /// Opening a Brain. The one way to get a [`RecordReader`].

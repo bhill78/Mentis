@@ -9,6 +9,7 @@ mod support;
 
 use mentis_ops::current_work::CurrentWork;
 use mentis_record::{Brain, BrainOpener, ReadClass, ReadScope, RecordError, RecordReader};
+use mentis_ops::current_work::items::Projector as _;
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
@@ -516,4 +517,96 @@ fn the_kept_build_on_the_brain_copy_is_timed() {
          ({}) in {answered:?}; an update with nothing new in {idle:?}",
         got.map_or("forwarded".into(), |b| format!("{} bytes", b.len()))
     );
+}
+
+/// The server's projector, with the record "too slow" for the first item of its first `fails`
+/// projections: that item comes back as a scope that ran past its limit (or, `permanent`, as words
+/// of the item's own).
+struct Flaky {
+    inner: std::sync::Arc<KeptItems>,
+    fails: std::sync::Mutex<u32>,
+    permanent: bool,
+    failed: std::sync::Mutex<Vec<String>>,
+}
+
+impl mentis_ops::current_work::items::Projector for Flaky {
+    fn project(
+        &self,
+        scope: &mut dyn ReadScope,
+        trunks: &[std::sync::Arc<mentis_ops::acts::Act>],
+        now: f64,
+        relations: &std::sync::Arc<mentis_ops::current_work::relations::Relations>,
+    ) -> Result<Vec<mentis_ops::current_work::items::Projected>, mentis_ops::OpError> {
+        let mut got = self.inner.project(scope, trunks, now, relations)?;
+        let mut fails = self.fails.lock().unwrap();
+        if *fails > 0 && !got.is_empty() {
+            *fails -= 1;
+            got[0].item = Err(if self.permanent {
+                "a shape this can't word".to_owned()
+            } else {
+                RecordError::ScopeExpired.to_string()
+            });
+            got[0].due = None;
+            self.failed.lock().unwrap().push(got[0].id.clone());
+        }
+        Ok(got)
+    }
+    fn thread_above(&self, scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<String>, mentis_ops::OpError> {
+        self.inner.thread_above(scope, turn)
+    }
+    fn root_of(&self, scope: &mut dyn ReadScope, id: &str) -> Result<String, mentis_ops::OpError> {
+        self.inner.root_of(scope, id)
+    }
+    fn git_moved(&self, asked: &[std::sync::Arc<mentis_ops::current_work::items::Projected>]) -> Vec<String> {
+        self.inner.git_moved(asked)
+    }
+    fn pass_ended(&self) {
+        self.inner.pass_ended()
+    }
+}
+
+/// perf-reads (2026-12-07): AN ITEM THE RECORD WAS TOO SLOW FOR IS PROJECTED AGAIN. On a loaded
+/// machine one projection that ran past its scope's limit was held as "Python words it" until a
+/// write happened to reach it: every Brain-wide `/api/work` forwarded and every Operations board
+/// was busy for as long as the server ran (the first start beside a compile, "busy for over 20
+/// minutes at low CPU"). Now it is due again after a backoff and the next pass projects it; an
+/// item that failed for its own reasons is not retried.
+#[test]
+fn an_item_the_record_was_too_slow_for_is_projected_again_and_answered() {
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "kept-work-transient");
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("transient.pickle");
+    assert_eq!(side(&["step", &brain_dir, &state.to_string_lossy(), "5", "init"]).trim(), "true");
+    let brain = Brain::open(&dir).unwrap();
+    for permanent in [false, true] {
+        let kept = CurrentWork::new();
+        let flaky = std::sync::Arc::new(Flaky {
+            inner: KeptItems::new(dir.clone()),
+            fails: std::sync::Mutex::new(1),
+            permanent,
+            failed: Default::default(),
+        });
+        kept.set_projector(flaky.clone());
+        kept.refresh(&brain).unwrap();
+        let failed = flaky.failed.lock().unwrap().clone();
+        assert_eq!(failed.len(), 1, "one projection failed");
+        // while it is held failed, the Brain-wide page is not worded here
+        assert!(
+            mentis_server::handlers::work::work_json(&brain, &kept, &dir, "").is_none(),
+            "an item held failed is Python's"
+        );
+        let stats = kept.stats();
+        assert_eq!(stats.retrying, usize::from(!permanent), "permanent={permanent}: {stats:?}");
+        assert_eq!(stats.transient_failures, u64::from(!permanent));
+        // nothing was written: the next pass, once the retry is due, projects it again
+        kept.retries_overdue();
+        kept.refresh(&brain).unwrap();
+        let answered = mentis_server::handlers::work::work_json(&brain, &kept, &dir, "");
+        if permanent {
+            assert!(answered.is_none(), "an item's own failure stays Python's until a write reaches it");
+        } else {
+            answered.expect("projected again, the page is worded here");
+            assert_eq!(kept.stats().retrying, 0);
+        }
+    }
 }

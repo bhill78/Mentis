@@ -333,7 +333,10 @@ impl Scope {
         class: ReadClass,
     ) -> Result<Scope, RecordError> {
         let pooled = shared.take(class)?;
-        let position = match fix_snapshot(&pooled.conn) {
+        let asked = Instant::now();
+        let fixed = fix_snapshot(&pooled.conn);
+        shared.snapshot_waited(class, asked.elapsed());
+        let position = match fixed {
             Ok(position) => position,
             Err(error) => {
                 // In doubt, so closed rather than pooled.
@@ -416,11 +419,20 @@ impl ReadScope for Scope {
         let live = Arc::clone(self.live.as_ref().expect("a scope has its connection"));
         let live: &Live = &live;
         let held = RefCell::new(Some(live.gate()));
-        under(&held, |gate| live.check(gate))?;
+        if let Err(error) = under(&held, |gate| live.check(gate)) {
+            if error == RecordError::ScopeExpired {
+                self.shared.expired(self.class);
+            }
+            return Err(error);
+        }
         self.statements += 1;
         let answer = run_statement(live, &held, sql, params, each);
         // Past the limit, every way out says so, whatever the statement or a callback came to.
-        under(&held, |gate| live.check(gate))?;
+        let checked = under(&held, |gate| live.check(gate));
+        let answer = checked.and(answer);
+        if matches!(answer, Err(RecordError::ScopeExpired)) {
+            self.shared.expired(self.class);
+        }
         answer
     }
 
