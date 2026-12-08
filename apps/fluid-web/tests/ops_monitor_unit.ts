@@ -46,4 +46,10 @@ const capped = renderToStaticMarkup(createElement(Monitor, { snapshot: many, onB
 check((capped.match(/data-inspect="active-/g) ?? []).length === 6, 'active work rows capped at original six')
 const absent = renderToStaticMarkup(createElement(Monitor, { snapshot: null, onBack() {}, onInspect() {} }))
 check(absent.includes('No snapshot returned.') && absent.includes('unreported/unreported'), 'missing snapshot is explicit')
+// a delegated Participant's run is named as theirs, its Persona beside it (ops-delegated: Magnet-Caretaker's
+// run read "Caretaker", its Persona, beside the Caretaker's own)
+const delegated = structuredClone(snapshot)
+delegated.mentis.working = { open: [{ runtime: 'claude', persona_name: 'Caretaker', name: 'Magnet-Caretaker', words: 'running' }] } as never
+const named = renderToStaticMarkup(createElement(Monitor, { snapshot: delegated, onBack() {}, onInspect() {} }))
+check(named.includes('<div class="q-mon-row-title">Magnet-Caretaker</div>') && named.includes('<span>Caretaker</span>'), 'run named by its Participant, Persona beside it')
 console.log(`ops_monitor_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)

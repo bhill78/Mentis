@@ -1471,6 +1471,9 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
                     "state",
                     "words",
                     "persona_name",
+                    // the Participant running it (`/api/working`'s `name`): a delegated
+                    // Participant's run is named as theirs, not by its Persona (ops-delegated)
+                    "name",
                     "for_expectation",
                     "expectation",
                     "node",
