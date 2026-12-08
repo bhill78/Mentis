@@ -179,7 +179,9 @@ export function formatPillText(item: WorkItem) {
   const staged = stageParts(item)
   if (staged) {
     const word = staged.word.toLowerCase()
-    const owedAlready = staged.stage === 'awaiting_owner' && owes !== null
+    /* what is owed is said once: by the coral count, never again in the stage's own words
+       ("Building · 1 decision open for you", work still moving with a decision open) */
+    const owedAlready = owes !== null && (staged.stage === 'awaiting_owner' || /\b(decisions?|questions?)\b[^·]*\bfor you\b/i.test(staged.detail))
     return { status: word, decisions: owes, extra: staged.detail && !owedAlready ? staged.detail : null }
   }
 
