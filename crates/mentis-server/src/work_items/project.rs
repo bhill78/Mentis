@@ -43,7 +43,9 @@ pub(super) const STALLED: [&str; 4] = [
     "consent-stopped",
 ];
 pub(super) const NOT_STARTED: [&str; 3] = ["owed", "unassigned", "resumed-no-run"];
-const RUN_LIVE: [&str; 5] = [
+/// `_RUN_LIVE` (`work_items::RUN_LIVE`): "running" is `working::run_state`'s live word.
+const RUN_LIVE: [&str; 6] = [
+    "running",
     "tool-running",
     "model-outstanding",
     "helper-outstanding",

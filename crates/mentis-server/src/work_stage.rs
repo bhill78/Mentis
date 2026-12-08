@@ -92,7 +92,8 @@ const ENDED: [&str; 6] = [
     "claimed-partly",
     "claimed-not-met",
 ];
-const LIVE_RUN: [&str; 3] = ["tool-running", "model-outstanding", "helper-outstanding"];
+/// `stage._LIVE_RUN`: `working::run_state`'s "running" and Mark III's three words.
+const LIVE_RUN: [&str; 4] = ["running", "tool-running", "model-outstanding", "helper-outstanding"];
 
 /// `_clip(text, n)`: words squeezed, cut to `n` code points with `…`.
 pub(crate) fn clip(text: &str, n: usize) -> String {

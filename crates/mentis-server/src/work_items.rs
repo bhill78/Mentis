@@ -15,7 +15,7 @@ pub(crate) mod project;
 
 pub use kept::{KeptItems, Observer, phases_us};
 pub use project::sections_us;
-pub(crate) use kept::front_observed as kept_front_observed;
+pub use kept::front_observed as kept_front_observed;
 
 use mentis_ops::conversation_window::TurnPlaces;
 use mentis_record::{Position, ReadScope};
@@ -507,15 +507,19 @@ fn exec_state(run: &str, ok: bool) -> &'static str {
     match run {
         "ended" | "completed" | "recovered" => "finished",
         "failed" => "failed",
-        "tool-running" | "model-outstanding" | "helper-outstanding" => "running",
+        "running" | "tool-running" | "model-outstanding" | "helper-outstanding" => "running",
         "not-launched" => "not_started",
         "runtime-ended" if !ok => "failed",
         _ => "unknown",
     }
 }
 
-/// `run_state`'s words for a run this process holds and has not seen end (`_RUN_LIVE`).
-const RUN_LIVE: [&str; 5] = [
+/// `run_state`'s words for a run this process holds and has not seen end (`_RUN_LIVE`). "running"
+/// (a live run with an event) is what `working::run_state` says since the headless core; the three
+/// after it are Mark III's, kept so an observation in their words still reads (ops-delegated: a
+/// live run was worded "unknown" / started-no-end while it ran).
+const RUN_LIVE: [&str; 6] = [
+    "running",
     "tool-running",
     "model-outstanding",
     "helper-outstanding",

@@ -548,7 +548,17 @@ def _runs(own, runtime, order):
     done = closed_starts(started + ends, pos)
     unended = [a for a in started if a["id"] not in done]
     instances = runtime.get("instances")
-    live = (lambda a: instances.get(a["execution"]) in _LIVE) \
+    held = runtime.get("runs") or {}
+
+    # LIVE BY ITS HANDLE, OR BY THE RUN ITSELF: a run this process holds,
+    # not ended, that MARS reports running is observed in progress whatever
+    # its handle's liveness says (`runs` decides "running",
+    # `web._runtime_observation`). ops-delegated: a child whose run the front
+    # held and reported running read "started-no-end".
+    def by_run(a):
+        o = held.get(a["id"]) if isinstance(held, dict) else None
+        return bool(o and o.get("running") and o.get("ended_at") is None)
+    live = (lambda a: instances.get(a["execution"]) in _LIVE or by_run(a)) \
         if instances is not None else (lambda a: False)
     # ...UNLESS THIS PROCESS OBSERVES IT RUNNING. An observed run is open
     # whatever ended around it: overlapping runs of one request are rare, but

@@ -104,8 +104,12 @@ STALLED = ("handoff-failed", "not-resumed", "resumable-not-resumed", "consent-st
 #: Nothing has run for it (or nothing since it was resumed): never In flight.
 NOT_STARTED = ("owed", "unassigned", "resumed-no-run")
 #: `run_state`'s words for a run this process holds and has not seen end.
-_RUN_LIVE = ("tool-running", "model-outstanding", "helper-outstanding",
-             "not-launched", "no-event")
+#: "running" (a live run with an event) is the word `runs.run_state` says
+#: since the headless core (10-27); the three before it are Mark III's, kept
+#: so a recorded observation in their words still reads (ops-delegated: a
+#: live run was worded "unknown" / started-no-end while it ran).
+_RUN_LIVE = ("running", "tool-running", "model-outstanding",
+             "helper-outstanding", "not-launched", "no-event")
 #: Why a scoped read left a trunk out, in the order `scope.left_out_by` says.
 LEFT_OUT = ("not_started", "inactive", "completed_earlier",
             "discovered_unassigned")
@@ -346,7 +350,8 @@ def _exec_state(rs: dict) -> str:
         return "finished"
     if s == "failed":
         return "failed"
-    if s in ("tool-running", "model-outstanding", "helper-outstanding"):
+    if s in ("running", "tool-running", "model-outstanding",
+             "helper-outstanding"):
         return "running"
     if s == "not-launched":
         return "not_started"

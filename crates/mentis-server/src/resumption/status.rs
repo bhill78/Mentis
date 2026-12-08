@@ -93,6 +93,16 @@ impl Observed {
             faulty: false,
         }
     }
+
+    /// The same observation with no handle's liveness and no held execution naming a request:
+    /// only the runs themselves (a test of what deciding "running" by the run reads).
+    #[doc(hidden)]
+    pub fn forget_handles(&mut self) {
+        if let Some(instances) = self.instances.as_mut() {
+            instances.clear();
+        }
+        self.held_for.clear();
+    }
 }
 
 /// `trunk_status`, as far as a work item reads it.
@@ -247,12 +257,21 @@ fn runs<'a>(
     both.extend(ends.iter().copied());
     let done = closed_starts(&both);
     let unended: Vec<&Act> = started.into_iter().filter(|a| !done.contains(&a.id)).collect();
+    // LIVE BY ITS HANDLE, OR BY THE RUN ITSELF: a run this process holds, that has not ended and
+    // that MARS reports running, is observed in progress whatever its handle's liveness says
+    // (`runtime["runs"]` is what decides "running", `web._runtime_observation`). ops-delegated: a
+    // child whose run the front held and reported running read "started-no-end".
     let live = |a: &Act| -> bool {
         observed.instances.as_ref().is_some_and(|i| {
             a.execution
                 .as_deref()
                 .and_then(|e| i.get(e))
                 .is_some_and(|l| LIVE.contains(&l.as_str()))
+        }) || observed.runs.as_ref().is_some_and(|runs| {
+            runs.get(&a.id).is_some_and(|o| {
+                o.get("running").is_some_and(Py::truthy)
+                    && o.get("ended_at").is_none_or(|e| matches!(e, Py::None))
+            })
         })
     };
     let open: Vec<&Act> = unended

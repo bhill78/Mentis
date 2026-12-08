@@ -460,7 +460,7 @@ impl Projector for KeptItems {
 /// What the front holding MARS observes of runs, in `web._runtime_observation`'s shape: each run
 /// it holds (`agents_runs`, the rows `/api/working` reads), each instance's liveness, and the
 /// requests its live executions name.
-pub(crate) fn front_observed(runs: &crate::mars::runs::Runs) -> Observed {
+pub fn front_observed(runs: &crate::mars::runs::Runs) -> Observed {
     let (active, rows) = runs.observed();
     let mut by_run = std::collections::HashMap::new();
     let mut faulty = false;

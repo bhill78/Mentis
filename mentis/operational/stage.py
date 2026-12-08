@@ -129,7 +129,9 @@ def _ended_words(state) -> str:
         return WORDS["ended"] + " · no outcome claimed · outcome block not valid"
     return WORDS["ended"] + (" · " + _ENDED_WORDS[v] if v in _ENDED_WORDS
                              else "")
-_LIVE_RUN = ("tool-running", "model-outstanding", "helper-outstanding")
+#: `runs.run_state`'s "running" and Mark III's three words (ops-delegated)
+_LIVE_RUN = ("running", "tool-running", "model-outstanding",
+             "helper-outstanding")
 
 
 # -- git ---------------------------------------------------------------------

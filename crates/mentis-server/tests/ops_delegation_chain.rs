@@ -1,0 +1,419 @@
+//! A native delegation chain read by Operations at every step (ops-delegated, 2026-12-08: TEST's
+//! Caretaker -> Magnet-Caretaker -> Dewey chain). The owner's request is carried by one agent, who
+//! delegates to a second and waits; the second delegates to a third and waits; the third runs
+//! briefly and returns; each parent is resumed in turn. Every act is written through the record's
+//! one writer in the shapes the delegate door writes, every run is held by the front's real run
+//! view (`mars::runs::Runs`) that `/api/working` reads, and the kept current-work model observes
+//! it as the server does (`work_items::kept_front_observed`). After every transition the board
+//! (`/fluid/api/operations/board`), `/api/work` and `/api/work/<id>` are read and asserted:
+//!
+//! - every request in the chain is a Work item -- the leaf delegated child too, which was in no
+//!   list and whose drawer answered 404 -- and opens by its id;
+//! - a child whose run is live is Running (`in_flight`), never `started-no-end` / `unknown` while
+//!   the front holds its run and reports an event;
+//! - the board's cards are the record's state at that step, never the step before.
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::{ActRecord, Writer, WriterConfig};
+use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_server::front::{self, snapshot::Snapshots};
+use mentis_server::handlers::{self, Ask, Context, Reply};
+use mentis_server::mars::runs::{NativeRun, Runs};
+use mentis_ops::overlay::ActiveExecution;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BOARD: &str = "/fluid/api/operations/board";
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+struct Chain {
+    root: PathBuf,
+    writer: Option<Writer>,
+    task: Option<mentis_record::write::WriterTask>,
+    owner: String,
+    conversation: String,
+    runs: Arc<Runs>,
+    ctx: Context,
+    at: f64,
+    n: usize,
+}
+
+fn fresh(name: &str) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ops-chain-{name}-{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("brain")
+}
+
+impl Chain {
+    /// `handles`: whether the observation names each run's handle (MARS instance) as live, as
+    /// the front holding MARS does; without, only the runs themselves are reported held and
+    /// running (a handle whose liveness this process does not hold).
+    fn new(name: &str, handles: bool) -> Chain {
+        let root = fresh(name);
+        Brain::create(&root).unwrap();
+        let (owner, conversation) = mentis_install::initialize_new_brain(&root).unwrap();
+        let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+        let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
+        let runs = Arc::new(Runs::new());
+        runs.native_drain(None, 0);
+        let current = mentis_ops::current_work::CurrentWork::new();
+        let held = runs.clone();
+        current.set_projector(mentis_server::work_items::KeptItems::observing(
+            root.clone(),
+            Arc::new(move || {
+                let mut observed = mentis_server::work_items::kept_front_observed(&held);
+                if !handles {
+                    observed.forget_handles();
+                }
+                observed
+            }),
+        ));
+        let ctx = Context {
+            dist: root.join("no-dist"),
+            brain: root.clone(),
+            brain_key: front::brain::key(&root, &*record),
+            record,
+            snapshots: Arc::new(Snapshots::held_without_record_for_server_test(runs.clone())),
+            window: Arc::new(mentis_ops::window::Window::new(&root, &root)),
+            runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+            current_work: current,
+        };
+        Chain {
+            root,
+            writer: Some(writer),
+            task: Some(task),
+            owner,
+            conversation,
+            runs,
+            ctx,
+            at: now() - 600.0,
+            n: 0,
+        }
+    }
+
+    fn id(&mut self, kind: &str) -> String {
+        self.n += 1;
+        format!("{kind}-chain{:04}", self.n)
+    }
+
+    fn act(&mut self, record: ActRecord) -> String {
+        self.at += 1.0;
+        let id = record.id.clone();
+        self.writer
+            .as_ref()
+            .unwrap()
+            .append_act(ActRecord {
+                at: self.at,
+                conversation: Some(self.conversation.clone()),
+                ..record
+            })
+            .unwrap();
+        id
+    }
+
+    /// A request carried by `carrier`, asked by `by` under `parent` (`None`: the owner's own).
+    fn request(&mut self, by: &str, carrier: &str, parent: Option<&str>, words: &str) -> String {
+        let id = self.id("opr");
+        let turn = self.id("ent-turn");
+        self.act(ActRecord {
+            id,
+            actor: by.into(),
+            act: "expectation-recorded".into(),
+            turn: Some(turn),
+            caused_by: parent.map(str::to_owned),
+            about: Some(Py::List(vec![Py::str(carrier)])),
+            // a delegated child names who it returns to and that they resume on its return
+            detail: Some(
+                pyjson::loads(
+                    &(match parent {
+                        None => json!({"expects": "result", "request": words}),
+                        Some(_) => json!({"expects": "result", "request": words,
+                                          "returns_to": by, "resume_on_return": true,
+                                          "reach": "work"}),
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            ),
+            ..ActRecord::default()
+        })
+    }
+
+    /// `delegate(..., return_to_me, resume_on_return)` by the carrier of `parent`: the child
+    /// request and the delegation, as the delegate door writes them.
+    fn delegate(&mut self, by: &str, to: &str, parent: &str, run: &(String, String), words: &str) -> String {
+        let child = self.request(by, to, Some(parent), words);
+        let id = self.id("opr");
+        self.act(ActRecord {
+            id,
+            actor: by.into(),
+            act: "work-delegated".into(),
+            execution: Some(run.1.clone()),
+            runtime: Some("claude".into()),
+            caused_by: Some(parent.into()),
+            about: Some(Py::List(vec![Py::str(&child)])),
+            detail: Some(
+                pyjson::loads(
+                    &json!({"return_expected": true, "resume_on_return": true,
+                            "requires": [], "reach": "work"})
+                    .to_string(),
+                )
+                .unwrap(),
+            ),
+            ..ActRecord::default()
+        });
+        child
+    }
+
+    /// A run of `expectation` by `carrier`: recorded started, then held by the front and reported
+    /// running with an event, as MARS reports it. Returns (run act, instance).
+    fn start(&mut self, carrier: &str, expectation: &str) -> (String, String) {
+        let run = self.id("opr-run");
+        let instance = format!("inst-{run}");
+        self.act(ActRecord {
+            id: run.clone(),
+            actor: carrier.into(),
+            act: "execution-started".into(),
+            execution: Some(instance.clone()),
+            runtime: Some("claude".into()),
+            caused_by: Some(expectation.into()),
+            ..ActRecord::default()
+        });
+        self.runs
+            .native_started(NativeRun {
+                run: run.clone(),
+                instance: instance.clone(),
+                opened_at: self.at,
+                active: ActiveExecution {
+                    reference: instance.clone(),
+                    participant: carrier.into(),
+                    conversation: Some(self.conversation.clone()),
+                    runtime: Some("claude".into()),
+                    persona: None,
+                    for_expectation: Some(expectation.into()),
+                },
+            })
+            .unwrap();
+        self.runs.native_performing(&run, self.at).unwrap();
+        self.runs.session_asked(&instance);
+        let session = format!("sess-{run}");
+        self.runs.session_opened(&instance, &session);
+        self.runs.update_at(
+            &session,
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal",
+                    "status": "pending"}),
+            self.at,
+        );
+        (run, instance)
+    }
+
+    /// The run returns: its end recorded, and the front lets it go.
+    fn end(&mut self, carrier: &str, run: &(String, String)) {
+        let id = self.id("opr");
+        self.act(ActRecord {
+            id,
+            actor: carrier.into(),
+            act: "result-returned".into(),
+            execution: Some(run.1.clone()),
+            runtime: Some("claude".into()),
+            caused_by: Some(run.0.clone()),
+            ..ActRecord::default()
+        });
+        self.runs.session_closed(&format!("sess-{}", run.0));
+        self.runs.native_ended(&run.0, self.at, None).unwrap();
+    }
+
+    fn board(&self) -> Value {
+        let ask = Ask {
+            gone: Arc::new(AtomicBool::new(false)),
+            method: "GET".into(),
+            path: BOARD.into(),
+            query: String::new(),
+            headers: vec![],
+        };
+        match (handlers::find("ops-board").unwrap().answer)(&self.ctx, &ask) {
+            Reply::Answer { status, body, .. } => {
+                assert_eq!(status, 200);
+                serde_json::from_slice(&body).unwrap()
+            }
+            other => panic!("the board did not answer: {other:?}"),
+        }
+    }
+
+    fn work(&self) -> Value {
+        let body = mentis_server::handlers::work::work_json(
+            &*self.ctx.record,
+            &self.ctx.current_work,
+            &self.root,
+            "",
+        )
+        .expect("/api/work answered natively");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    fn detail(&self, id: &str) -> Option<Value> {
+        mentis_server::handlers::work::detail_json(
+            &*self.ctx.record,
+            &self.ctx.current_work,
+            &self.root,
+            id,
+            "",
+        )
+        .map(|b| serde_json::from_str(&b).unwrap())
+    }
+
+    /// Every read at this step: the board current (no lag left to label), and each request in
+    /// `want` an item with that state on the board, in `/api/work` and in its own drawer.
+    fn expect(&self, step: &str, want: &[(&str, &str, &str)]) {
+        let board = self.board();
+        assert!(
+            board["mentis"]["model"]["behind"] != json!(true)
+                && board["warnings"].as_array().is_none_or(|w| w.iter().all(|w| {
+                    !w.as_str().unwrap_or("").contains("behind")
+                })),
+            "{step}: the board answered from a model behind the record: {:#}",
+            board["mentis"]["model"]
+        );
+        let items = board["mentis"]["items"].as_array().unwrap();
+        let work = self.work();
+        let listed = work["items"].as_array().unwrap();
+        for (id, state, group) in want {
+            let on_board = items
+                .iter()
+                .find(|i| i["expectation"] == *id)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{step}: {id} is not on the board; it shows {:?}",
+                        items.iter().map(|i| (&i["expectation"], &i["state"])).collect::<Vec<_>>()
+                    )
+                });
+            assert_eq!(
+                (on_board["state"].as_str(), on_board["group"].as_str()),
+                (Some(*state), Some(*group)),
+                "{step}: {id} on the board: {}",
+                on_board["status_words"]
+            );
+            assert_eq!(
+                on_board["conversation"]["id"].as_str().or(on_board["origin"]["conversation"].as_str()),
+                Some(self.conversation.as_str()),
+                "{step}: {id} is on the board under its Conversation"
+            );
+            let in_list = listed
+                .iter()
+                .find(|i| i["expectation"] == *id)
+                .unwrap_or_else(|| panic!("{step}: {id} is not in /api/work"));
+            assert_eq!(in_list["state"].as_str(), Some(*state), "{step}: {id} in /api/work");
+            if *state == "running" {
+                assert!(
+                    in_list["executions"]["running"].as_i64() >= Some(1),
+                    "{step}: {id}'s live run is counted running: {}",
+                    in_list["executions"]
+                );
+            }
+            let drawer = self
+                .detail(id)
+                .unwrap_or_else(|| panic!("{step}: /api/work/{id} is not answered (404)"));
+            assert_eq!(drawer["state"].as_str(), Some(*state), "{step}: /api/work/{id}");
+        }
+    }
+}
+
+impl Drop for Chain {
+    fn drop(&mut self) {
+        if let (Some(writer), Some(task)) = (self.writer.take(), self.task.take()) {
+            drop(writer);
+            task.join();
+        }
+    }
+}
+
+#[test]
+fn a_two_level_delegation_chain_reads_as_it_moves_at_every_step() {
+    chain(Chain::new("two-level", true));
+}
+
+/// The same chain where no handle's liveness names the runs, only the front's held runs report
+/// them running: a live child is still Running, never "started-no-end".
+#[test]
+fn a_run_held_and_reported_running_is_running_whatever_its_handle_says() {
+    chain(Chain::new("by-run", false));
+}
+
+fn chain(mut c: Chain) {
+    let owner = c.owner.clone();
+    let (caretaker, magnet, dewey) = ("ent-caretaker", "ent-magnet", "ent-dewey");
+
+    // the owner asks; the Caretaker runs
+    let root = c.request(&owner, caretaker, None, "Create me a magnet");
+    let a = c.start(caretaker, &root);
+    c.expect("owner's request running", &[(&root, "running", "in_flight")]);
+
+    // the Caretaker delegates to Magnet-Caretaker and ends its run, waiting on the child
+    let mid = c.delegate(caretaker, magnet, &root, &a, "Create the Magnet");
+    c.end(caretaker, &a);
+    let b = c.start(magnet, &mid);
+    c.expect(
+        "first-level child running, parent waiting",
+        &[(&mid, "running", "in_flight"), (&root, "waiting-on-child", "in_flight")],
+    );
+
+    // Magnet-Caretaker delegates to Dewey (the leaf), and its run ends while Dewey runs
+    let leaf = c.delegate(magnet, dewey, &mid, &b, "Drive the UI");
+    let d = c.start(dewey, &leaf);
+    c.expect(
+        "leaf delegated child running while its parent's run is still live",
+        &[(&leaf, "running", "in_flight"), (&mid, "running", "in_flight")],
+    );
+    // Magnet-Caretaker's run ends while Dewey runs: it waits on its child. Its own return is what
+    // the Caretaker waited for, so the Caretaker is resumed now -- as on TEST, where Caretaker's
+    // second run began at 16:50:25 while Dewey still ran until 16:51:14
+    c.end(magnet, &b);
+    c.expect(
+        "leaf running, its parent waiting on it",
+        &[(&leaf, "running", "in_flight"), (&mid, "waiting-on-child", "in_flight")],
+    );
+    let a2 = c.start(caretaker, &root);
+    c.expect(
+        "the owner's request resumed while the leaf still runs",
+        &[
+            (&root, "running", "in_flight"),
+            (&mid, "waiting-on-child", "in_flight"),
+            (&leaf, "running", "in_flight"),
+        ],
+    );
+    c.end(caretaker, &a2);
+
+    // Dewey returns; Magnet-Caretaker is resumed
+    c.end(dewey, &d);
+    let b2 = c.start(magnet, &mid);
+    c.expect(
+        "leaf returned, its parent resumed and running",
+        &[(&leaf, "returned", "returned"), (&mid, "running", "in_flight")],
+    );
+
+    // Magnet-Caretaker returns; the Caretaker is resumed again
+    c.end(magnet, &b2);
+    let a3 = c.start(caretaker, &root);
+    c.expect(
+        "first-level child returned, the owner's request running again",
+        &[
+            (&mid, "returned", "returned"),
+            (&root, "running", "in_flight"),
+            (&leaf, "returned", "returned"),
+        ],
+    );
+    c.end(caretaker, &a3);
+    c.expect("all returned", &[(&root, "returned", "returned")]);
+}
