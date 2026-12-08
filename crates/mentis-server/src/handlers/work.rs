@@ -358,6 +358,34 @@ fn answer_detail(context: &Context, ask: &Ask) -> Reply {
     })
 }
 
+/// How long a drawer waits for the kept model to catch up before it reads the record itself.
+pub const DETAIL_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// `id` as a trunk of the record now, with the record's pick-ups and carried completions: what a
+/// fresh build of the kept model would hold of it, each read whole in a scope of its own, waited
+/// out under pressure within the request's patience. `None`: the record could not be read.
+fn live_trunk(
+    record: &dyn mentis_record::RecordReader,
+    id: &str,
+) -> Option<(
+    Option<std::sync::Arc<mentis_ops::acts::Act>>,
+    std::sync::Arc<mentis_ops::current_work::relations::Relations>,
+)> {
+    use mentis_ops::current_work::relations::Relations;
+    use mentis_ops::current_work::trunks::Trunks;
+    let trunk = crate::pressure::patiently(crate::pressure::patience(), || {
+        let mut scope = record.read_scope(ReadClass::Foreground)?;
+        Ok(Trunks::build(scope.as_mut())?.get(id).cloned())
+    })
+    .ok()?;
+    let relations = crate::pressure::patiently(crate::pressure::patience(), || {
+        let mut scope = record.read_scope(ReadClass::Foreground)?;
+        Relations::build(scope.as_mut())
+    })
+    .ok()?;
+    Some((trunk, std::sync::Arc::new(relations)))
+}
+
 /// `GET /api/work/<id>?<query>`'s body, or `None` where Python answers it (another viewer, a
 /// result cursor, work that is not a trunk, a model that is not current, a shape not worded here).
 pub fn detail_json(
@@ -386,20 +414,34 @@ pub fn detail_json(
     if viewer != owner {
         return None;
     }
-    let (trunk, relations, moves) = current_work
-        .current(record, WAIT, |model| {
-            (
-                model.trunks.get(id).cloned(),
-                model.relations.clone(),
-                model.items.get(id).is_some_and(|p| p.moves),
-            )
-        })
-        .ok()?;
-    let trunk = trunk?;
-    // a run no end names, in a model that observes no runs, is worded by what Python observes
-    if moves && !current_work.observes() {
-        return None;
-    }
+    let kept = current_work.current(record, DETAIL_WAIT, |model| {
+        (
+            model.trunks.get(id).cloned(),
+            model.relations.clone(),
+            model.items.get(id).is_some_and(|p| p.moves),
+        )
+    });
+    let (trunk, relations) = match kept {
+        Ok((trunk, relations, moves)) => {
+            // a run no end names, in a model that observes no runs, is worded by what Python
+            // observes
+            if moves && !current_work.observes() {
+                return None;
+            }
+            (trunk?, relations)
+        }
+        // THE MODEL BEHIND THE RECORD (perf-reads, 2026-12-07): one item's drawer is read from the
+        // record as it stands now -- whether it is a trunk, and the pick-ups and carried
+        // completions, as a fresh build of the model would hold them -- as Python's
+        // `work_overview.detail` reads it, rather than waiting the model's whole catch-up and
+        // then handing it to Python (TEST: 139 such drawers forwarded at 3.3 s each while agents
+        // ran). Only where the model observes runs: what moves with no write is worded by it.
+        Err(_) if current_work.observes() => {
+            let (trunk, relations) = live_trunk(record, id)?;
+            (trunk?, relations)
+        }
+        Err(_) => return None,
+    };
     let projector = current_work.projector()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

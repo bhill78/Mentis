@@ -481,6 +481,53 @@ class UiProbe(threading.Thread):
             self.h.stop.wait(PULSE_S)
 
 
+# -- the Operations lane ------------------------------------------------------------------------
+
+class OpsViewer(threading.Thread):
+    """A person with Operations open (quiet2/ops): the board's snapshot every `--ops-every` s (the
+    poller's 30 s; `window=48h&limit=60&enrich=1`, source.ts), an Inspector opened on one of its
+    items now and then (`/api/work/<expectation>`, Inspector.tsx), and the reads Quiet makes beside
+    it: a Conversation's work (`/api/work?conversation=`, workHere.ts), `/api/working` and
+    `/api/activity` (presence)."""
+
+    def __init__(self, h, i):
+        super().__init__(daemon=True, name=f"ops-{i}")
+        self.h, self.i, self.rnd = h, i, random.Random(h.seed * 11000 + i)
+        self.items = []
+
+    def get(self, name, path):
+        start = time.time()
+        st, doc, ms, kind = ask(self.h.base, "GET", path, None, None, UI_TIMEOUT_S)
+        self.h.rec.add("ops", name, start, ms, kind)
+        return doc if kind == "ok" else None
+
+    def board(self):
+        doc = self.get("ops-board", "/fluid/api/operations/board?window=48h&limit=60&enrich=1")
+        items = ((doc or {}).get("mentis") or {}).get("items") or []
+        got = [x.get("expectation") for x in items if isinstance(x, dict) and x.get("expectation")]
+        if got:
+            self.items = got
+
+    def run(self):
+        h = self.h
+        next_board = time.time() + self.rnd.uniform(0, 3)
+        while not h.stop.is_set():
+            if time.time() >= next_board:
+                self.board()
+                next_board = time.time() + h.ops_every
+            r = self.rnd.random()
+            if self.items and r < 0.45:
+                self.get("work-detail", "/api/work/" + urllib.parse.quote(self.rnd.choice(self.items), safe=""))
+            elif r < 0.7:
+                c = self.rnd.choice(h.read_convs)
+                self.get("work-conversation", f"/api/work?conversation={urllib.parse.quote(c)}")
+            elif r < 0.85:
+                self.get("working", "/api/working")
+            else:
+                self.get("activity", "/api/activity")
+            h.stop.wait(self.rnd.uniform(*h.ops_think))
+
+
 # -- the external API lane ----------------------------------------------------------------------
 
 class ApiClient(threading.Thread):
@@ -962,6 +1009,7 @@ class Harness:
         self.base, self.seed, self.pace, self.gap_cap = a.base.rstrip("/"), a.seed, a.pace, a.gap_cap
         self.resend, self.write_every, self.read_every = a.resend, a.write_every, a.read_every
         self.ui_think = (a.ui_think_min, a.ui_think_max)
+        self.ops_every, self.ops_think = a.ops_every, (a.ops_think_min, a.ops_think_max)
         self.env_dir = pathlib.Path(a.env_dir)
         self.mix = json.loads(pathlib.Path(a.mix).read_text(encoding="utf-8"))
         self.gaps = self.mix["gaps_s"] or [5.0]
@@ -971,6 +1019,7 @@ class Harness:
         self.run_id = "lh" + time.strftime("%m%d%H%M%S")
         self.rec, self.stop = Recorder(), threading.Event()
         self.conversations, self.post_keys = [], []
+        self.large, self.extra_convs = a.large, [c for c in a.conversations.split(",") if c]
         shapes = [s for s in self.mix.get("arg_shapes", {}).get("claim_resource", {})]
         # The sampled ttl_s are kept; every claim is a `path` (a port or worktree name would have to
         # be one that exists, and would mislead TEST's own agents).
@@ -1050,8 +1099,16 @@ class Harness:
                 raise SystemExit("--allow-dispatch needs --delegate-to <Participant id>")
         # WHAT THE AGENTS AND UI READ: recent Conversations and their newest Turns.
         st, doc, ms, kind = ask(self.base, "GET", "/fluid/api/conversations?activity=1&limit=40&state=active", timeout=60)
-        convs = [c["id"] for c in (doc or {}).get("conversations") or [] if c.get("posts")]
+        listed = [c for c in (doc or {}).get("conversations") or [] if c.get("posts")]
+        convs = [c["id"] for c in listed]
         self.read_convs = convs[:12] or convs
+        # LARGE CONVERSATIONS: the recent ones with the most posts are read as often as the rest
+        # (`--large`), since a big Conversation is where a read's cost grows.
+        def posts(c):
+            p = c.get("posts")
+            return p if isinstance(p, int) else len(p) if isinstance(p, list) else 0
+        big = [c["id"] for c in sorted(listed, key=posts, reverse=True)[:self.large] if c["id"] not in self.read_convs]
+        self.read_convs += big + [c for c in self.extra_convs if c not in self.read_convs]
         self.refs = []
         for c in self.read_convs[:4]:
             st, d, ms, kind = ask(self.base, "GET", f"/api/conversations/{c}?batch=30", timeout=60)
@@ -1080,7 +1137,7 @@ def run_level(h, n, a, sampler, out):
     kind = WriteAgent if a.workload == "write" else Agent
     agents = [kind(h, i) for i in range(n)]
     clients = ([UiProbe(h, i) for i in range(a.ui)] + [ApiClient(h, i, False) for i in range(a.api_readers)]
-               + [ApiClient(h, i, True) for i in range(a.api_writers)])
+               + [ApiClient(h, i, True) for i in range(a.api_writers)] + [OpsViewer(h, i) for i in range(a.ops)])
     front_log = h.env_dir / "run" / "front.log"
     before = front_counts(front_log)
     since_seq = max_seq(h.brain)
@@ -1107,8 +1164,8 @@ def run_level(h, n, a, sampler, out):
     after = front_counts(front_log)
     rows = [r for r in h.rec.rows if r[2] <= t1]
     secs = t1 - t0
-    lanes = {lane: summarise([r for r in rows if r[0] == lane], secs) for lane in ("agent", "ui", "api")}
-    return {"agents": n, "ui_clients": a.ui, "api_readers": a.api_readers, "api_writers": a.api_writers,
+    lanes = {lane: summarise([r for r in rows if r[0] == lane], secs) for lane in LANES}
+    return {"agents": n, "ui_clients": a.ui, "ops_viewers": a.ops, "api_readers": a.api_readers, "api_writers": a.api_writers,
             "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0)), "seconds": round(secs, 1),
             "lanes": lanes, "process": sampler.summary(t0, t1), "front": front_delta(before, after),
             "correctness": correctness(h, since_seq, agents), "notes": dict(h.rec.notes),
@@ -1119,6 +1176,7 @@ def run_level(h, n, a, sampler, out):
             "agent_calls_per_agent": round(lanes["agent"]["all"]["count"] / n, 1) if n else 0}
 
 
+LANES = ("agent", "ui", "api", "ops")
 DELIBERATE = (":abandoned", "invalid:", ":contended")   # asked-for refusals and hang-ups
 
 
@@ -1143,7 +1201,7 @@ def knee(levels):
     for lv in levels:
         row = {"agents": lv["agents"], "seconds": lv["seconds"], "stopped_by_guard": lv.get("stopped_by_guard")}
         why = []
-        for lane in ("agent", "ui", "api"):
+        for lane in LANES:
             s = lv["lanes"][lane]["all"]
             n, bad = lane_errors(lv["lanes"][lane])
             row[lane] = {"per_s": s["per_s"], "p50": s["p50_ms"], "p95": s["p95_ms"], "p99": s["p99_ms"],
@@ -1189,7 +1247,7 @@ def markdown(rep):
          f"left out {rep['mix_use']['left_out_share']:.0%} (see JSON `mix_use`). Pace x{rep['settings']['pace']}, "
          f"gaps capped at {rep['settings']['gap_cap']} s.", ""]
     for lv in rep["levels"]:
-        L += [f"## {lv['agents']} agent(s), {lv['seconds']} s ({lv['ui_clients']} UI, {lv['api_readers']}+{lv['api_writers']} API)", "",
+        L += [f"## {lv['agents']} agent(s), {lv['seconds']} s ({lv['ui_clients']} UI, {lv['api_readers']}+{lv['api_writers']} API, {lv.get('ops_viewers', 0)} Ops)", "",
               "| lane | requests | per s | p50 ms | p95 ms | p99 ms | max ms | failures |", "|---|---|---|---|---|---|---|---|"]
         for lane, s in lv["lanes"].items():
             x = s["all"]
@@ -1216,11 +1274,11 @@ def markdown(rep):
     kn = rep.get("knee") or {}
     if kn.get("table"):
         L += ["## Summary across levels", "", f"Rule: {kn['rule']}.", "",
-              "| agents | agent p95 | ui p95 | api p95 | agent/ui/api err | agent per s | python cpu | busy | forwarded | WAL MB | ro read p95 | locked | integrity | degraded |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| agents | agent p95 | ui p95 | api p95 | ops p95 | agent/ui/api/ops err | agent per s | python cpu | busy | forwarded | WAL MB | ro read p95 | locked | integrity | degraded |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in kn["table"]:
-            L.append(f"| {r['agents']} | {r['agent']['p95']} | {r['ui']['p95']} | {r['api']['p95']} | "
-                     f"{r['agent']['error_rate']}/{r['ui']['error_rate']}/{r['api']['error_rate']} | {r['agent']['per_s']} | "
+            L.append(f"| {r['agents']} | {r['agent']['p95']} | {r['ui']['p95']} | {r['api']['p95']} | {r['ops']['p95']} | "
+                     f"{r['agent']['error_rate']}/{r['ui']['error_rate']}/{r['api']['error_rate']}/{r['ops']['error_rate']} | {r['agent']['per_s']} | "
                      f"{r['python_cpu_mean']}% | {r['front_busy']} | {r['front_forwarded']} | {r['wal_mb_max']} | "
                      f"{r['ro_read_ms_p95']} | {r['db_locked_logged']} | {r['integrity_ok']} | {'; '.join(r['degraded']) or '-'} |")
         L += ["", f"**Knee:** {kn['knee_at_agents'] or 'not reached in these levels'}. {'; '.join(kn['why'])}", "",
@@ -1239,6 +1297,12 @@ def main():
     ap.add_argument("--duration", type=float, default=90, help="seconds per level")
     ap.add_argument("--settle", type=float, default=30, help="seconds of quiet between levels")
     ap.add_argument("--ui", type=int, default=2)
+    ap.add_argument("--ops", type=int, default=0, help="Operations viewers (board, Inspector, work reads)")
+    ap.add_argument("--ops-every", type=float, default=30.0, help="seconds between an Operations viewer's board reads")
+    ap.add_argument("--ops-think-min", type=float, default=4.0)
+    ap.add_argument("--ops-think-max", type=float, default=12.0)
+    ap.add_argument("--large", type=int, default=3, help="the recent Conversations with most posts, read as well")
+    ap.add_argument("--conversations", default="", help="comma-separated Conversation ids also read (e.g. the largest)")
     ap.add_argument("--api-readers", type=int, default=1)
     ap.add_argument("--api-writers", type=int, default=1)
     ap.add_argument("--read-every", type=float, default=3.0)
@@ -1267,8 +1331,13 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "mix.json").write_text(json.dumps(h.mix, indent=1) + "\n", encoding="utf-8")
     guard = ProductionGuard(h, a.production)
-    print(f"production baseline: {guard.take_baseline()}", flush=True)
-    guard.start()
+    if a.production == "none":
+        # A run against a server on a machine production does not share (devbox): nothing to guard.
+        guard.baseline = {"not_guarded": "--production none"}
+        guard.done.set()
+    else:
+        print(f"production baseline: {guard.take_baseline()}", flush=True)
+        guard.start()
     sampler = Sampler(h)
     sampler.start()
     rep = {"format": 1, "run_id": h.run_id, "tool": "tools/load/run_load.py",

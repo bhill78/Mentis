@@ -41,7 +41,10 @@ pub use health::{Inspection, NoAnswer, abspath, brain_inspect, brain_status, bra
 pub use inspect::{EVIDENCE_SQL, SchemaState, SchemaStatus, required_triggers};
 pub use migration::{MigratedBrain, MigrationRefused, migrate};
 pub use new_brain::{CreateRefused, CreatedBrain};
-pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader, schema_status};
+pub use open::{
+    Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader, schema_status,
+    waiting_for_places_until,
+};
 pub use restore::{
     QuarantineDiscarded, RestoreDone, RestorePlan, RestoreRefused, discard_quarantine,
     plan_restore, restore_backup, resume_restore,
@@ -248,12 +251,46 @@ pub trait ReadScope: Send {
 /// A Brain opened for reading, holding `.mentis.lock` shared for as long as it lives.
 pub trait RecordReader: Send + Sync + 'static {
     /// A new scope in `class`'s pool. Fails fast with [`RecordError::Busy`] when that class is at
-    /// its cap: a read is never queued behind another class, and the caller answers rather than
-    /// waits. Blocks for at most [`BUSY_TIMEOUT`] for SQLite to give it a snapshot.
+    /// its cap -- unless the asking thread runs within [`waiting_for_places_until`], when it waits
+    /// for a place of its own class until that deadline. A read is never queued behind another
+    /// class. Blocks for at most [`BUSY_TIMEOUT`] for SQLite to give it a snapshot.
     fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError>;
 
     /// Durable identity, `corpus.corpus_id`. It moves with the corpus, unlike the path.
     fn corpus_id(&self) -> &str;
+
+    /// What each class's pool has done since the reader opened ([`PoolStats`]), where the reader
+    /// keeps count. Observation only: nothing decides by it.
+    fn pool_stats(&self) -> Option<Vec<PoolStats>> {
+        None
+    }
+}
+
+/// One class's reader pool, counted since the reader opened: what the front's log reports
+/// beside each route's latency, so a busy answer can be told from a slow one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    pub class: &'static str,
+    /// The class's cap ([`READER_CAPS`]).
+    pub cap: usize,
+    /// Scopes begun.
+    pub taken: u64,
+    /// Scopes refused at once because the class was at its cap ([`RecordError::Busy`]).
+    pub refused: u64,
+    /// Scopes ended because they ran past [`READ_SCOPE_LIMIT`].
+    pub expired: u64,
+    /// The most scopes open at once.
+    pub peak: usize,
+    /// In use now.
+    pub in_use: usize,
+    /// The longest a scope waited for SQLite to give it a snapshot, microseconds.
+    pub snapshot_wait_micros_max: u64,
+    /// Scopes that waited for a place at the cap ([`waiting_for_places_until`]), and the longest
+    /// such wait, microseconds.
+    pub waited: u64,
+    pub place_wait_micros_max: u64,
+    /// Scopes given past the cap to a thread already holding a place, within a deadline.
+    pub nested_past_cap: u64,
 }
 
 /// Opening a Brain. The one way to get a [`RecordReader`].

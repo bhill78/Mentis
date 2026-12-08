@@ -299,6 +299,12 @@ pub(crate) struct Counts {
     pub(crate) committed: AtomicU64,
     pub(crate) failed: AtomicU64,
     pub(crate) cancelled: AtomicU64,
+    /// How long jobs held the writer (from taken off the queue to their answer), and waited in
+    /// the queue before that, microseconds: in all and at most.
+    pub(crate) held_micros_total: AtomicU64,
+    pub(crate) held_micros_max: AtomicU64,
+    pub(crate) queued_micros_total: AtomicU64,
+    pub(crate) queued_micros_max: AtomicU64,
     /// Every committed job advances this condition. Record-dependent waiters sleep here instead
     /// of polling SQLite; they still re-read the record after waking because the commit itself,
     /// not this process-local hint, is authority.
@@ -338,6 +344,12 @@ pub struct WriterStats {
     pub checkpoint_micros_max: u64,
     /// Frames in the write-ahead log at the last commit.
     pub wal_frames: u64,
+    /// How long jobs held the one writer, and waited in its queue first, microseconds (in all, at
+    /// most). A job the write door runs holds it for its caller's whole conversation.
+    pub held_micros_total: u64,
+    pub held_micros_max: u64,
+    pub queued_micros_total: u64,
+    pub queued_micros_max: u64,
 }
 
 impl WriterStats {
@@ -575,6 +587,10 @@ impl Writer {
             checkpoint_micros_total: get(&c.checkpoints.micros_total),
             checkpoint_micros_max: get(&c.checkpoints.micros_max),
             wal_frames: get(&c.checkpoints.log_frames),
+            held_micros_total: get(&c.held_micros_total),
+            held_micros_max: get(&c.held_micros_max),
+            queued_micros_total: get(&c.queued_micros_total),
+            queued_micros_max: get(&c.queued_micros_max),
         }
     }
 
@@ -623,8 +639,14 @@ impl Writer {
         let shared = Arc::new(AtomicU8::new(QUEUED));
         let decided = Arc::clone(&shared);
         let counts = Arc::clone(&self.counts);
+        let queued_at = Instant::now();
         let run: Job = Box::new(move |state: &mut txn::State| {
             counts.started.fetch_add(1, Ordering::Relaxed);
+            let took_at = Instant::now();
+            let micros = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+            let queued = micros(took_at.duration_since(queued_at));
+            counts.queued_micros_total.fetch_add(queued, Ordering::Relaxed);
+            counts.queued_micros_max.fetch_max(queued, Ordering::Relaxed);
             let got = if decided.load(Ordering::Acquire) == ABANDONED {
                 Err(WriteError::Cancelled)
             } else {
@@ -640,6 +662,9 @@ impl Writer {
                 Err(WriteError::Cancelled) => &counts.cancelled,
                 Err(_) => &counts.failed,
             };
+            let held = micros(took_at.elapsed());
+            counts.held_micros_total.fetch_add(held, Ordering::Relaxed);
+            counts.held_micros_max.fetch_max(held, Ordering::Relaxed);
             counter.fetch_add(1, Ordering::Release);
             if got.is_ok() {
                 let (gate, changed) = &*counts.changes;

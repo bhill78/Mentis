@@ -35,25 +35,44 @@ pub const MOST_ATTEMPTS_OUT_OF_TIME: u32 = 3;
 pub const STARVED_SHARE: f64 = 0.25;
 
 thread_local! {
-    static PATIENCE: Cell<Option<Duration>> = const { Cell::new(None) };
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// `f`, with `patience` as this thread's read patience: the asking lane's, set by the front around
 /// a handler on its blocking thread, which runs it start to end.
+///
+/// **THE PATIENCE IS THE REQUEST'S, NOT EACH READ'S** (perf-reads, 2026-12-07): it is a deadline
+/// `patience` from now, and [`patience`] is what is left of it. A handler that reads in several
+/// steps, each waited out under pressure ([`patiently`]), waited out the whole patience at every
+/// step: an Ops board read that ended busy took 13 to 26 s on TEST where the lane's patience is
+/// 8 s, and an agent's read could outlast the worker's own 30 s, so the answer was computed for a
+/// caller already gone.
 pub fn within<T>(patience: Duration, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Duration>);
+    struct Restore(Option<Instant>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            PATIENCE.with(|cell| cell.set(self.0));
+            DEADLINE.with(|cell| cell.set(self.0));
         }
     }
-    let _restore = Restore(PATIENCE.with(|cell| cell.replace(Some(patience))));
-    f()
+    // nested, never past the deadline it runs within
+    let mine = Instant::now() + patience;
+    let _restore = Restore(DEADLINE.with(|cell| {
+        let outer = cell.get();
+        cell.replace(Some(outer.map_or(mine, |outer| outer.min(mine))))
+    }));
+    // A FULL POOL IS WAITED FOR, within the same deadline: a scope asked while the class is at its
+    // cap waits for a place of its own class (`mentis_record::waiting_for_places_until`) instead
+    // of being refused at once.
+    let deadline = DEADLINE.with(Cell::get).unwrap_or(mine);
+    mentis_record::waiting_for_places_until(deadline, f)
 }
 
-/// This thread's read patience: [`within`]'s, else [`READ_PATIENCE`].
+/// What is left of this thread's read patience: of [`within`]'s deadline, else [`READ_PATIENCE`].
+/// Zero once the deadline has passed: a read is then tried once and, under pressure, answered busy.
 pub fn patience() -> Duration {
-    PATIENCE.with(Cell::get).unwrap_or(READ_PATIENCE)
+    DEADLINE
+        .with(Cell::get)
+        .map_or(READ_PATIENCE, |at| at.saturating_duration_since(Instant::now()))
 }
 
 /// Whether `error` is only the record being busy or slow: a full pool, a deadline or a scope's
@@ -392,7 +411,36 @@ mod tests {
     fn a_lane_s_patience_holds_for_what_it_runs_and_no_longer() {
         assert_eq!(patience(), READ_PATIENCE);
         let inner = within(Duration::from_secs(25), patience);
-        assert_eq!(inner, Duration::from_secs(25));
+        assert!(inner <= Duration::from_secs(25) && inner > Duration::from_secs(24), "{inner:?}");
         assert_eq!(patience(), READ_PATIENCE);
+    }
+
+    /// perf-reads: a handler that waits out pressure in three steps waits out ONE patience in all,
+    /// not one per step, and is answered busy within it.
+    #[test]
+    fn a_request_s_steps_share_one_patience() {
+        let began = Instant::now();
+        let (answers, tries) = within(Duration::from_millis(300), || {
+            let mut tries = 0;
+            let mut answers = Vec::new();
+            for _ in 0..3 {
+                answers.push(patiently(patience(), || {
+                    tries += 1;
+                    Err::<(), _>(pool_full())
+                }));
+            }
+            (answers, tries)
+        });
+        let took = began.elapsed();
+        assert!(answers.iter().all(|a| *a == Err(pool_full())));
+        // the first step spends the patience; the later ones are each tried once
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        assert!(tries >= 3, "{tries}");
+        // what a later step is given is what is left; nested, never past the outer deadline
+        let left = within(Duration::from_millis(200), || {
+            std::thread::sleep(Duration::from_millis(50));
+            within(Duration::from_secs(25), patience)
+        });
+        assert!(left <= Duration::from_millis(150), "{left:?}");
     }
 }

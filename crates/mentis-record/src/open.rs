@@ -1,7 +1,7 @@
 //! Opening a Brain, the class pools, and the one place a connection is opened.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -248,6 +248,56 @@ pub(crate) struct Pooled {
 struct PoolState {
     in_use: usize,
     idle: Vec<Pooled>,
+    peak: usize,
+}
+
+thread_local! {
+    /// Until when a scope asked on this thread may wait for a place in its class's pool
+    /// ([`waiting_for_places_until`]); `None`: it is refused at once at the cap.
+    static PLACE_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// Places this thread holds now, in any pool. Within a deadline, a thread that holds one is
+    /// given another past the cap rather than made to wait: eight holders each waiting for a second
+    /// place would wait for each other until the deadline (measured: every board read took 8 s).
+    /// So the cap counts the requests reading at once; a request's own nested scopes ride on its
+    /// place.
+    static HELD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// `f`, with every scope it asks on this thread allowed to wait until `deadline` for a place in its
+/// class's pool when the class is at its cap, instead of being refused at once (perf-reads,
+/// 2026-12-07). Nested, never past the deadline it runs within. The wait is for the asking class's
+/// own places only: no class ever waits behind another.
+///
+/// Why: a request reads in several short scopes, so with more requests in hand than a class has
+/// places, some found the pool full for a moment and were refused at once (TEST's live check, 12
+/// readers: 4,472 of 5,660 work drawers and 401 of 666 Operations boards answered 503 within
+/// 0.2 s), although a place came free a few milliseconds later.
+pub fn waiting_for_places_until<T>(deadline: Instant, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PLACE_DEADLINE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(PLACE_DEADLINE.with(|cell| {
+        let outer = cell.get();
+        cell.replace(Some(outer.map_or(deadline, |outer| outer.min(deadline))))
+    }));
+    f()
+}
+
+/// One class's counts ([`crate::PoolStats`]), apart from its pool's lock where they can be.
+#[derive(Default)]
+pub(crate) struct Counted {
+    /// Scopes that waited for a place, and the longest wait, microseconds.
+    waited: AtomicU64,
+    wait_micros_max: AtomicU64,
+    /// Nested scopes given past the cap to a thread already holding a place.
+    nested: AtomicU64,
+    taken: AtomicU64,
+    refused: AtomicU64,
+    expired: AtomicU64,
+    snapshot_wait_micros_max: AtomicU64,
 }
 
 /// What a reader and its scopes share. The lock goes when the last of them does, so no connection
@@ -256,6 +306,9 @@ pub(crate) struct Shared {
     db: PathBuf,
     epoch: Instant,
     pools: [Mutex<PoolState>; READER_CAPS.len()],
+    /// Signalled when a place in that class's pool comes free.
+    freed: [std::sync::Condvar; READER_CAPS.len()],
+    counted: [Counted; READER_CAPS.len()],
     opened: AtomicUsize,
     _lock: OpenLock,
 }
@@ -295,16 +348,43 @@ impl Shared {
 
     /// A place in `class`'s pool, and a connection to go with it.
     pub(crate) fn take(&self, class: ReadClass) -> Result<Pooled, RecordError> {
+        let at = index_of(class);
         let held = {
             let mut pool = self.pool(class);
-            if pool.in_use >= READER_CAPS[index_of(class)].1 {
-                return Err(RecordError::Busy {
-                    class: name_of(class),
-                });
+            let mut began: Option<Instant> = None;
+            let nested = HELD.with(std::cell::Cell::get) > 0;
+            while pool.in_use >= READER_CAPS[at].1 {
+                let deadline = PLACE_DEADLINE.with(std::cell::Cell::get);
+                if deadline.is_some() && nested {
+                    self.counted[at].nested.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
+                let left = deadline
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                    .filter(|left| !left.is_zero());
+                let Some(left) = left else {
+                    self.counted[at].refused.fetch_add(1, Ordering::Relaxed);
+                    return Err(RecordError::Busy {
+                        class: name_of(class),
+                    });
+                };
+                began.get_or_insert_with(Instant::now);
+                pool = self.freed[at]
+                    .wait_timeout(pool, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            if let Some(began) = began {
+                let micros = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+                self.counted[at].waited.fetch_add(1, Ordering::Relaxed);
+                self.counted[at].wait_micros_max.fetch_max(micros, Ordering::Relaxed);
             }
             pool.in_use += 1;
+            pool.peak = pool.peak.max(pool.in_use);
             pool.idle.pop()
         };
+        self.counted[at].taken.fetch_add(1, Ordering::Relaxed);
+        HELD.with(|n| n.set(n.get() + 1));
         match held {
             Some(pooled) => Ok(pooled),
             None => self.connect().map_err(|error| {
@@ -316,6 +396,46 @@ impl Shared {
         }
     }
 
+    /// A scope of `class` ended past its limit.
+    pub(crate) fn expired(&self, class: ReadClass) {
+        self.counted[index_of(class)].expired.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How long a scope of `class` waited for its snapshot.
+    pub(crate) fn snapshot_waited(&self, class: ReadClass, waited: std::time::Duration) {
+        let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+        self.counted[index_of(class)]
+            .snapshot_wait_micros_max
+            .fetch_max(micros, Ordering::Relaxed);
+    }
+
+    fn stats(&self) -> Vec<crate::PoolStats> {
+        READER_CAPS
+            .iter()
+            .enumerate()
+            .map(|(at, (class, cap))| {
+                let (in_use, peak) = {
+                    let pool = self.pool(*class);
+                    (pool.in_use, pool.peak)
+                };
+                let counted = &self.counted[at];
+                crate::PoolStats {
+                    class: name_of(*class),
+                    cap: *cap,
+                    taken: counted.taken.load(Ordering::Relaxed),
+                    refused: counted.refused.load(Ordering::Relaxed),
+                    expired: counted.expired.load(Ordering::Relaxed),
+                    peak,
+                    in_use,
+                    snapshot_wait_micros_max: counted.snapshot_wait_micros_max.load(Ordering::Relaxed),
+                    waited: counted.waited.load(Ordering::Relaxed),
+                    nested_past_cap: counted.nested.load(Ordering::Relaxed),
+                    place_wait_micros_max: counted.wait_micros_max.load(Ordering::Relaxed),
+                }
+            })
+            .collect()
+    }
+
     /// Gives up a place, and the connection with it unless it is in any doubt.
     pub(crate) fn release(&self, class: ReadClass, back: Option<Pooled>) {
         let mut pool = self.pool(class);
@@ -323,6 +443,9 @@ impl Shared {
         if let Some(pooled) = back {
             pool.idle.push(pooled);
         }
+        drop(pool);
+        HELD.with(|n| n.set(n.get() - 1));
+        self.freed[index_of(class)].notify_one();
     }
 }
 
@@ -375,6 +498,10 @@ impl RecordReader for Reader {
 
     fn corpus_id(&self) -> &str {
         &self.corpus_id
+    }
+
+    fn pool_stats(&self) -> Option<Vec<crate::PoolStats>> {
+        Some(self.shared.stats())
     }
 }
 
@@ -453,6 +580,8 @@ fn reader(root: &Path, ledger_checked: bool) -> Result<Reader, OpenRefused> {
         db,
         epoch: Instant::now(),
         pools: Default::default(),
+        freed: Default::default(),
+        counted: Default::default(),
         opened: AtomicUsize::new(0),
         _lock: lock,
     });
