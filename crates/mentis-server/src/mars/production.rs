@@ -114,6 +114,11 @@ pub struct PreparedDispatch {
     said_deadline: Option<Py>,
     /// Automatic placement may replace one unreachable remote node only when no node was fixed.
     replacement_allowed: bool,
+    /// What "# Your task" holds (`prompt::task_record`), recorded on the start.
+    task: Option<Py>,
+    /// The model the run is sent to and its context window as the runtime's catalogue records
+    /// it, which the prompt is judged against (`prompt::fit_prompt`).
+    window: (Option<String>, Option<(u64, &'static str)>),
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -597,6 +602,12 @@ impl PreparedDispatch {
         ))
     }
 
+    /// What the run's "# Your task" holds (`prompt::task_record`), recorded on its start.
+    pub fn with_task(mut self, task: Py) -> Self {
+        self.task = Some(task);
+        self
+    }
+
     /// The caller's words for the task, kept on a held start for its release.
     pub fn with_said_work(mut self, work: Option<String>) -> Self {
         self.said_work = work;
@@ -744,6 +755,27 @@ impl PreparedDispatch {
             self.run
                 .meta
                 .insert(super::tooling::NODE_DENY_META.into(), asked.clone());
+        }
+        // THE PROMPT AGAINST THE MODEL'S WINDOW, once it is whole: never cut here, and never
+        // sent past the window unmarked (`prompt::fit_prompt`).
+        let turn = self.start.turn.clone().unwrap_or_default();
+        let fit = super::prompt::fit_prompt(
+            &mut request.prompt,
+            self.window.1,
+            self.window.0.as_deref(),
+            &turn,
+        );
+        if self.task.is_some() || fit.is_some() {
+            let detail = self
+                .start
+                .detail
+                .get_or_insert_with(|| Py::Dict(Vec::new()));
+            if let Some(task) = self.task.take() {
+                detail.set("task", task);
+            }
+            if let Some(fit) = fit {
+                detail.set("context_fit", fit);
+            }
         }
         let prepared_payloads =
             super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
@@ -1165,7 +1197,17 @@ pub fn compose_decided(
         .and_then(|facts| facts.get(super::tooling::NODE_DENY_FACT))
         .and_then(Value::as_bool)
         == Some(true);
+    // THE MODEL SENT TO, read from the start as recorded (`prompt::model_sent_to`).
+    let model = super::prompt::model_sent_to(start.detail.as_ref());
+    let window = (
+        model.clone(),
+        served_context(&offer.capacity, &selected.placement.runtime, model.as_deref())
+            .map(|served| (served, "served"))
+            .or_else(|| context_window(backend, model.as_deref()).map(|most| (most, "model"))),
+    );
     Ok(PreparedDispatch {
+        task: None,
+        window,
         charge,
         said_work: None,
         said_deadline: None,
@@ -1185,6 +1227,52 @@ pub fn compose_decided(
         after_start_steps: request.after_start_steps,
         replacement_allowed,
     })
+}
+
+/// THE CONTEXT WINDOW THE RUNTIME'S CATALOGUE RECORDS for `model` (`contextWindow` of its row in
+/// `modelCatalogue.models`, by id or alias, as `GET /api/execution` shows it); `None` when no
+/// model is known or the catalogue says nothing.
+pub fn context_window(backend: &Value, model: Option<&str>) -> Option<u64> {
+    let model = model.filter(|model| !model.is_empty())?;
+    backend
+        .get("modelCatalogue")
+        .and_then(|catalogue| catalogue.get("models"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|row| {
+            row.get("id").and_then(Value::as_str) == Some(model)
+                || row
+                    .get("aliases")
+                    .and_then(Value::as_array)
+                    .is_some_and(|aliases| aliases.iter().any(|a| a.as_str() == Some(model)))
+        })
+        .and_then(|row| row.get("contextWindow"))
+        .and_then(|window| {
+            window
+                .as_u64()
+                .or_else(|| window.as_f64().filter(|w| *w > 0.0).map(|w| w as u64))
+        })
+}
+
+/// THE CONTEXT A LOCAL MODEL IS SERVED AT, where MARS's capacity reading reports it
+/// (`local.servers[].models[].contextLoaded`: Ollama's loaded `context_length`, LM Studio's
+/// `loaded_context_length`). A local server serves a model at its loaded context -- often far
+/// below the model's maximum -- and silently drops what does not fit, so this, when known, is
+/// the window a prompt is judged against (`web.dispatch._served_context`).
+pub fn served_context(capacity: &Value, runtime: &str, model: Option<&str>) -> Option<u64> {
+    let model = model.filter(|model| !model.is_empty())?;
+    capacity
+        .get(runtime)?
+        .get("local")?
+        .get("servers")?
+        .as_array()?
+        .iter()
+        .filter_map(|server| server.get("models").and_then(Value::as_array))
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(model))
+        .filter_map(|row| row.get("contextLoaded").and_then(Value::as_u64))
+        .filter(|loaded| *loaded > 0)
+        .min()
 }
 
 /// What a runtime may be asked to leave out for one invocation (MARS `mars/options.exclude`).
@@ -1636,5 +1724,43 @@ mod exclusion_tests {
         assert!(exclusions(Some(&said(Py::str("memory")))).is_err());
         let wrong = said(Py::List(vec![Py::str("plugins")]));
         assert!(exclusions(Some(&wrong)).unwrap_err().contains("plugins"));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    /// The window a prompt is judged against is the catalogue's for the model the run is sent
+    /// to, by id or alias, and nothing is invented where the catalogue says nothing.
+    #[test]
+    fn the_context_window_is_the_catalogue_s_for_the_model_sent_to() {
+        let backend = serde_json::json!({"id": "codex", "modelCatalogue": {"models": [
+            {"id": "llama3.2", "contextWindow": 4096, "aliases": ["local-small"]},
+            {"id": "gpt-5", "contextWindow": 400000.0},
+            {"id": "unsaid"},
+        ]}});
+        assert_eq!(context_window(&backend, Some("llama3.2")), Some(4096));
+        assert_eq!(context_window(&backend, Some("local-small")), Some(4096));
+        assert_eq!(context_window(&backend, Some("gpt-5")), Some(400_000));
+        assert_eq!(context_window(&backend, Some("unsaid")), None);
+        assert_eq!(context_window(&backend, Some("absent")), None);
+        assert_eq!(context_window(&backend, None), None);
+        assert_eq!(context_window(&serde_json::json!({"id": "x"}), Some("llama3.2")), None);
+    }
+
+    /// A local model is judged at the context it is SERVED at, when MARS reports it.
+    #[test]
+    fn a_local_model_is_judged_at_its_served_context() {
+        let capacity = serde_json::json!({"local": {"backend": "local", "local": {"servers": [
+            {"name": "ollama", "models": [
+                {"id": "qwen2.5:7b", "contextLength": 32768, "contextLoaded": 4096},
+                {"id": "idle", "contextLength": 8192, "contextLoaded": null}]},
+            {"name": "lmstudio", "reachable": false}]}}});
+        assert_eq!(served_context(&capacity, "local", Some("qwen2.5:7b")), Some(4096));
+        assert_eq!(served_context(&capacity, "local", Some("idle")), None, "not loaded: not served");
+        assert_eq!(served_context(&capacity, "codex", Some("qwen2.5:7b")), None);
+        assert_eq!(served_context(&capacity, "local", None), None);
+        assert_eq!(served_context(&serde_json::json!({}), "local", Some("qwen2.5:7b")), None);
     }
 }

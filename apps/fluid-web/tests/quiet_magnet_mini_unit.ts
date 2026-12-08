@@ -2041,8 +2041,10 @@ test('the composer bar adds no send semantics of its own: the five conventions a
      oracle is the browser suite (quiet_magnet_mini_browser.py); this asserts
      that the bar routes through the handler that has them. */
   const real = readFileSync(new URL('../src/fluid/Composer.tsx', import.meta.url), 'utf8')
-  assert.match(real, /if \(e\.nativeEvent\.isComposing\) return/)
-  assert.match(real, /sendKey\(e\) === 'record-only'[\s\S]{0,80}go\('record-only'\)/)
+  // Keys are routed by `routeKey` (instr-integrity): IME composition first among the sends.
+  assert.match(real, /routeKey\(e, trigger \? paletteKeys\.current : null, e\.nativeEvent\.isComposing\)/)
+  assert.match(real, /if \(route === 'composing'\) return/)
+  assert.match(real, /route === 'record-only'[\s\S]{0,80}go\('record-only'\)/)
   const keys = readFileSync(new URL('../src/fluid/composer/sendKey.ts', import.meta.url), 'utf8')
   assert.match(keys, /e\.altKey && !e\.ctrlKey[\s\S]{0,80}'record-only'/)
   assert.match(real, /if \(e\.ctrlKey \|\| e\.metaKey\)/)

@@ -35,6 +35,7 @@ import { Float } from '../../fluid/composer/Float'
 import Palette, { type Pick } from '../../fluid/composer/Palette'
 import Settings from '../../fluid/composer/Settings'
 import SlashPalette from '../../fluid/composer/SlashPalette'
+import { routeKey } from '../../fluid/composer/sendKey'
 import { useAddressable } from '../../fluid/composer/useAddressable'
 import { tokenOf, whereOf } from '../../fluid/composer/words'
 import { enforcementNote } from '../../fluid/composer/execmode'
@@ -408,9 +409,16 @@ export default function Composer({ conversation, topic, me, reply, draft, setDra
       }}
       onSelect={reprobe} onClick={reprobe}
       onKeyDown={(e) => {
-        if (trigger && paletteKeys.current && paletteKeys.current(e)) { e.preventDefault(); return }
-        if (e.nativeEvent.isComposing) return
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send(); return }
+        /* THE SEND KEYS ARE NEVER THE PALETTE'S (fluid/composer/sendKey.ts
+           `routeKey`, instr-integrity F1): an open `@`/`#`/`/` list took
+           Ctrl/⌘ Enter as "pick", rewrote the token at the caret and sent
+           nothing. Sending closes the list and sends the words as written. */
+        const route = routeKey(e, trigger ? paletteKeys.current : null, e.nativeEvent.isComposing)
+        if (route === 'palette') { e.preventDefault(); return }
+        if (route === 'composing') return
+        if (trigger && route !== null) dismiss(trigger)
+        if (route === 'record-only') { e.preventDefault(); return }
+        if (route === 'send') { e.preventDefault(); void send(); return }
         if (e.key === 'Escape' && trigger) { e.stopPropagation(); dismiss(trigger) }
       }} />
     <div className="qc-compose-actions"><span className="qc-compose-hint">Ctrl / ⌘ Enter</span>

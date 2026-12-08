@@ -19,6 +19,8 @@ pub struct Composition {
     pub continuation: Option<String>,
     pub delivered: Vec<String>,
     pub prepared_payloads: Py,
+    /// WHAT "# Your task" HOLDS, as a receipt recorded on the run's start ([`task_record`]).
+    pub task: Py,
 }
 
 pub fn compose(authored: &Authored) -> Result<Composition, String> {
@@ -123,8 +125,12 @@ pub fn compose_with(
     let full = sections.join(SPLIT);
     let digest = hex(Sha256::digest(full.as_bytes()).as_slice());
     let continuation = authored.resumed_from.as_ref().map(|_| {
+        let notice = match request_pointer(&authored.turn, original) {
+            Some(pointer) => format!("{RESUME_NOTICE}\n\n{pointer}"),
+            None => RESUME_NOTICE.to_owned(),
+        };
         let mut current = vec![
-            RESUME_NOTICE.to_owned(),
+            notice,
             task.clone(),
             match authored.workflow_line.as_deref() {
                 Some(changed) => format!("{}\n\n{changed}", authority_text(&authored.authority)),
@@ -142,7 +148,14 @@ pub fn compose_with(
         .as_ref()
         .map(|text| Py::str(hex(Sha256::digest(text.as_bytes()).as_slice())))
         .unwrap_or(Py::None);
+    // A restart is dispatched as new words for the same request, as Python's is.
+    let source = if authored.resumed_from.is_some() {
+        "resumption"
+    } else {
+        "request"
+    };
     Ok(Composition {
+        task: task_record(work, &authored.turn, source),
         full,
         continuation,
         delivered,
@@ -479,6 +492,106 @@ fn authority_text(authority: &Py) -> String {
     )
 }
 
+/// WHAT A RUN WAS GIVEN AS ITS TASK, recorded on its start (`dispatch._task_record`): the words
+/// placed under "# Your task" (`task_block`'s, without the post replied to or the step's `Done
+/// when`), counted in characters and hashed (SHA-256 of their UTF-8); the request Turn they came
+/// for; and where they came from -- the words the request was dispatched in (`request`, a
+/// restart's notice included) or the words a resumption was told (`resumption`). The record keeps only digests of whole prompts, so without this "did the run get
+/// the whole request?" could be answered only by composing the prompt again.
+pub fn task_record(work: &str, turn: &str, source: &str) -> Py {
+    let placed = work.trim_matches('\n');
+    pyjson::dict([
+        ("turn", Py::opt_str((!turn.is_empty()).then_some(turn))),
+        ("source", Py::str(source)),
+        ("chars", Py::Int(placed.chars().count().to_string())),
+        (
+            "sha256",
+            Py::str(hex(Sha256::digest(placed.as_bytes()).as_slice())),
+        ),
+    ])
+}
+
+/// THE REQUEST, POINTED AT, in a continuation (`continuity.request_pointer`). A resumed session
+/// is not sent the request again, and a runtime may have compacted or summarised the session
+/// since the run read it -- Mentis is not told when it does. So every continuation names the
+/// request Turn, its length, and how to read it in full. `None` with no Turn to name.
+pub fn request_pointer(turn: &str, request: &str) -> Option<String> {
+    if turn.is_empty() {
+        return None;
+    }
+    let asked = request.trim_matches(python_space);
+    let size = if asked.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} characters)", asked.chars().count())
+    };
+    Some(format!(
+        "The request this work carries is Turn {turn}{size}. This continuation does not repeat it. If your runtime compacted or summarised this session since you read it, or you are not sure you still hold all of it word for word, read it again in full with `resolve {turn}` before you continue."
+    ))
+}
+
+/// THE MODEL A RUN IS SENT TO, for judging its window (`continuity.model_sent_to`): from the
+/// run's start as recorded, its `effective_model`, else its `selected_model`, else the
+/// `requested_model` it was asked with -- so an alias or `default` asked for is judged as the
+/// model it resolved to, identically in both twins.
+pub fn model_sent_to(detail: Option<&Py>) -> Option<String> {
+    let detail = detail?;
+    ["effective_model", "selected_model", "requested_model"]
+        .iter()
+        .find_map(|name| {
+            detail
+                .get(name)
+                .and_then(Py::as_str)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+/// What fits in a model's context window, as Mentis judges it before sending: the prompt's
+/// UTF-8 bytes over three (a deliberately high count of tokens) against three quarters of the
+/// window, the rest left for the runtime's own instructions and tools and for the reply.
+pub fn estimated_tokens(prompt: &str) -> u64 {
+    (prompt.len() as u64).div_ceil(3)
+}
+
+/// THE PROMPT AGAINST THE WINDOW IT IS SENT INTO (`continuity.fit_prompt`). A provider given
+/// more than its window does not refuse: it cuts, silently, and one has been measured keeping
+/// the end and dropping the beginning, where the task is. So when the window is known -- the context a local
+/// server serves the model at (`served`), else the model maximum (`model`) -- and the prompt
+/// would not fit it, nothing is cut here and nothing passes
+/// silently: the prompt is opened with a note naming the request Turn to `resolve`, the task
+/// stays first after it, and the same pointer closes the prompt, where a provider that drops
+/// the beginning still leaves it. Answers what was judged, for the run's start; `None` when no
+/// window is known.
+pub fn fit_prompt(
+    prompt: &mut String,
+    window: Option<(u64, &str)>,
+    model: Option<&str>,
+    turn: &str,
+) -> Option<Py> {
+    let (window, source) = window.filter(|(window, _)| *window > 0)?;
+    let tokens = estimated_tokens(prompt);
+    let fits = tokens <= window / 4 * 3;
+    let judged = pyjson::dict([
+        ("context_window", Py::Int(window.to_string())),
+        ("window_source", Py::str(source)),
+        ("model", Py::opt_str(model)),
+        ("prompt_chars", Py::Int(prompt.chars().count().to_string())),
+        ("estimated_tokens", Py::Int(tokens.to_string())),
+        ("fits", Py::Bool(fits)),
+    ]);
+    if !fits && !turn.is_empty() {
+        let head = format!(
+            "# Read this first: this prompt may not fit\n\nThis prompt is about {tokens} tokens, and the model it is sent to has a context window of {window} tokens, so part of it may be cut before it reaches you. Your task is the request Turn {turn}. If anything below seems missing or cut, read it in full with `resolve {turn}` before you act on it."
+        );
+        let tail = format!(
+            "(The end of this prompt. If its beginning did not reach you, your task is the request Turn {turn}: read it in full with `resolve {turn}`.)"
+        );
+        *prompt = format!("{head}{SPLIT}{prompt}{SPLIT}{tail}");
+    }
+    Some(judged)
+}
+
 /// The first `most` characters, and whether anything was left off.
 fn cut(text: &str, most: usize) -> (&str, bool) {
     match text.char_indices().nth(most) {
@@ -772,6 +885,90 @@ mod tests {
         add_consent(&mut prompt, "\n\n---\nRun consent");
         assert!(
             prompt.contains("Do the exact work.\n\n---\n\nRun consent\n\n---\n\n# How to write")
+        );
+    }
+
+    /// INSTRUCTION INTEGRITY (a): every run's start can say what "# Your task" held, so
+    /// "did the run get the whole request?" is a comparison, not a recomposition.
+    #[test]
+    fn the_composition_records_the_task_it_placed_by_length_and_digest() {
+        let mut asked = authored();
+        asked.work = "\n\nDo the exact work — ü😀.\n".into();
+        let composed = compose(&asked).unwrap();
+        let placed = "Do the exact work — ü😀.";
+        assert!(composed.full.starts_with(&format!("# Your task\n\n{placed}")));
+        assert_eq!(composed.task.get("turn").and_then(Py::as_str), Some("ent-turn"));
+        assert_eq!(composed.task.get("source").and_then(Py::as_str), Some("request"));
+        assert_eq!(
+            composed.task.get("chars"),
+            Some(&Py::Int(placed.chars().count().to_string())),
+            "characters as Python counts them, not bytes"
+        );
+        let digest = hex(Sha256::digest(placed.as_bytes()).as_slice());
+        assert_eq!(composed.task.get("sha256").and_then(Py::as_str), Some(digest.as_str()));
+    }
+
+    /// INSTRUCTION INTEGRITY (b): a continuation does not resend the request, and the runtime
+    /// may have compacted the session since; so it names the request Turn and how to re-read it.
+    #[test]
+    fn a_continuation_points_the_run_back_at_its_request_turn() {
+        let mut asked = authored();
+        asked.work = "The owner's whole request, 8483 characters long in life.".into();
+        asked.resumed_from = Some("opr-resumed".into());
+        asked.resume_detail = Some(pyjson::dict([("resume_text", Py::str("A follow-up."))]));
+        let composed = compose(&asked).unwrap();
+        let continuation = composed.continuation.expect("a resumed run has a continuation");
+        assert!(continuation.starts_with(RESUME_NOTICE), "{continuation}");
+        let pointer = format!(
+            "The request this work carries is Turn ent-turn ({} characters). This continuation does not repeat it. If your runtime compacted or summarised this session since you read it, or you are not sure you still hold all of it word for word, read it again in full with `resolve ent-turn` before you continue.",
+            asked.work.chars().count()
+        );
+        assert!(
+            continuation.starts_with(&format!("{RESUME_NOTICE}\n\n{pointer}{SPLIT}")),
+            "{continuation}"
+        );
+        assert_eq!(composed.task.get("source").and_then(Py::as_str), Some("resumption"));
+    }
+
+    #[test]
+    fn a_request_pointer_needs_a_turn_and_counts_what_it_names() {
+        assert_eq!(request_pointer("", "words"), None);
+        let bare = request_pointer("ent-x", "  \n").unwrap();
+        assert!(bare.starts_with("The request this work carries is Turn ent-x. "), "{bare}");
+        let counted = request_pointer("ent-x", "\n ab😀 \n").unwrap();
+        assert!(counted.starts_with("The request this work carries is Turn ent-x (3 characters)."));
+    }
+
+    /// INSTRUCTION INTEGRITY (c): a prompt larger than the model's recorded window is never cut
+    /// here and never sent unmarked: it opens and closes with the request Turn to `resolve`,
+    /// and the task stays first after the opening note.
+    #[test]
+    fn a_prompt_past_the_window_is_marked_and_points_at_the_request() {
+        let task = "# Your task\n\nDo it all.";
+        let mut small = task.to_owned();
+        assert_eq!(fit_prompt(&mut small, None, Some("m"), "ent-turn"), None, "no window: nothing judged");
+        assert_eq!(small, task);
+        let judged = fit_prompt(&mut small, Some((4096, "model")), Some("m"), "ent-turn").unwrap();
+        assert_eq!(judged.get("fits"), Some(&Py::Bool(true)));
+        assert_eq!(small, task, "a prompt that fits is unchanged");
+        let mut big = format!("{task}\n\n{}", "x".repeat(10_000));
+        let original = big.clone();
+        let judged = fit_prompt(&mut big, Some((4096, "served")), Some("llama3.2"), "ent-turn").unwrap();
+        assert_eq!(judged.get("fits"), Some(&Py::Bool(false)));
+        assert_eq!(judged.get("context_window"), Some(&Py::Int("4096".into())));
+        assert_eq!(judged.get("window_source").and_then(Py::as_str), Some("served"));
+        assert_eq!(
+            judged.get("estimated_tokens"),
+            Some(&Py::Int(original.len().div_ceil(3).to_string()))
+        );
+        assert_eq!(judged.get("model").and_then(Py::as_str), Some("llama3.2"));
+        assert!(big.starts_with("# Read this first: this prompt may not fit\n\n"), "{}", &big[..200]);
+        assert!(big.contains(&format!("{SPLIT}{original}{SPLIT}")), "nothing of the prompt is cut");
+        assert!(big[..400].contains("`resolve ent-turn`"));
+        assert!(big.ends_with("read it in full with `resolve ent-turn`.)"));
+        assert!(
+            big.find("# Your task").unwrap() < big.find("xxxx").unwrap(),
+            "the task stays first after the note"
         );
     }
 }

@@ -15,6 +15,7 @@
     "tests/fluid_surface_contract_unit.ts",
     "tests/fluid_action_registry_unit.ts",
     "tests/fluid_palette_unit.ts",
+    "tests/fluid_composer_integrity_unit.ts",
     "tests/fluid_surface_composition_types.ts",
     "tests/fluid_surface_composition_unit.ts",
     "tests/fluid_surface_hosts_unit.ts",

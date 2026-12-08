@@ -652,3 +652,91 @@ def test_restoration_cuts_the_request_and_names_whose_run_it_shows(world):
     assert "x" * C.RESTORED_REQUEST_MAX in got and "x" * (C.RESTORED_REQUEST_MAX + 1) not in got
     assert "cut to the first" in got
     assert f"read all of it with `resolve {long_turn}`" in got
+
+
+# -- instruction integrity: what the run was given, and where to read it again -----------------
+
+def test_a_continuation_points_the_run_back_at_its_request_turn(world, team):
+    """A resumed session is not sent the request again, and its runtime may have compacted
+    the session since: the continuation names the request Turn, its length, and `resolve`."""
+    got = _resumed_with_a_follow_up(world, team, resumes=True)
+    cv = world["cv"]
+    asked_turn = cv._act(got["work"])["turn"]
+    words = D.request_words(cv, got["work"]).strip()
+    sent = _sent_for(world, got["spec"])
+    pointer = C.request_pointer(asked_turn, words)
+    assert pointer == (
+        f"The request this work carries is Turn {asked_turn} ({len(words)} characters). This "
+        "continuation does not repeat it. If your runtime compacted or summarised this session "
+        "since you read it, or you are not sure you still hold all of it word for word, read it "
+        f"again in full with `resolve {asked_turn}` before you continue.")
+    assert sent.startswith(C.RESUME_NOTICE + "\n\n" + pointer + D.SPLIT), sent[:900]
+    # the full composition, for a MARS that would not resume, opens with the task as before
+    assert got["spec"].prompt.startswith("# Your task\n\n")
+
+
+def test_every_start_records_the_task_it_was_given(world):
+    """(a) The start keeps the length and SHA-256 of what "# Your task" held, and the request
+    Turn it came for, so delivery can be checked against the stored Turn."""
+    import hashlib
+    cv = world["cv"]
+    cid = a_conversation(world)
+    owner = world["who"]["@brian"]
+    pid = cv.create_participant("@Ada")
+    words = "Do it — all of it, to the last word: ü😀"
+    turn = cv.say(cid, owner, [{"type": "text", "text": words}])
+    exp = cv.expect(turn, of=pid, kind="result", by=owner, conversation=cid)
+    out = D.dispatch(world["state"], conversation=cid, turn=turn, participant=pid,
+                     work="\n" + words + "\n", expectation=exp)
+    assert out["ok"], out
+    start = next(a for a in cv.history(caused_by=exp) if a["act"] == D.STARTED)
+    assert start["detail"]["task"] == {
+        "turn": turn, "source": "request", "chars": len(words),
+        "sha256": hashlib.sha256(words.encode("utf-8")).hexdigest()}
+
+
+def test_a_prompt_past_the_model_window_is_marked_never_cut():
+    """(c) Judged against the catalogue's window: nothing cut, the request Turn named first
+    and last; a prompt that fits, or one with no known window, is sent unchanged."""
+    task = "# Your task\n\nDo it all."
+    assert C.fit_prompt(task, None, "m", "ent-t", D.SPLIT) == (task, None)
+    same, judged = C.fit_prompt(task, 4096, "m", "ent-t", D.SPLIT)
+    assert same == task and judged["fits"] is True
+    big = task + "\n\n" + "x" * 10_000
+    marked, judged = C.fit_prompt(big, 4096, "llama3.2", "ent-t", D.SPLIT)
+    assert judged == {"context_window": 4096, "window_source": "model", "model": "llama3.2", "prompt_chars": len(big),
+                      "estimated_tokens": -(-len(big.encode()) // 3), "fits": False}
+    assert marked.startswith("# Read this first: this prompt may not fit\n\n")
+    assert D.SPLIT + big + D.SPLIT in marked, "nothing of the prompt is cut"
+    assert "`resolve ent-t`" in marked[:400]
+    assert marked.endswith("read it in full with `resolve ent-t`.)")
+
+
+def test_the_context_window_is_read_from_the_catalogue_for_the_model():
+    class Svc:
+        def _backend(self, runtime):
+            return {"id": runtime, "modelCatalogue": {"models": [
+                {"id": "llama3.2", "contextWindow": 4096, "aliases": ["small"]},
+                {"id": "unsaid"}]}}
+    assert D._context_window(Svc(), "codex", "llama3.2") == 4096
+    assert D._context_window(Svc(), "codex", "small") == 4096
+    assert D._context_window(Svc(), "codex", "unsaid") is None
+    assert D._context_window(Svc(), "codex", None) is None
+
+
+def test_a_local_model_is_judged_at_the_context_it_is_served_at():
+    """A local server serves a model at its loaded context, often far below the model's
+    maximum, and drops what does not fit: that, when MARS reports it, is the window."""
+    class Svc:
+        def _capacity_answer(self, cached_only=False):
+            assert cached_only, "the prompt never waits for MARS"
+            return {"local": {"local": {"servers": [{"name": "ollama", "models": [
+                {"id": "qwen2.5:7b", "contextLength": 32768, "contextLoaded": 4096},
+                {"id": "idle", "contextLength": 8192, "contextLoaded": None}]}]}}}, None
+    assert D._served_context(Svc(), "local", "qwen2.5:7b") == 4096
+    assert D._served_context(Svc(), "local", "idle") is None
+    assert D._served_context(Svc(), "codex", "qwen2.5:7b") is None
+    marked, judged = C.fit_prompt("# Your task\n\n" + "x" * 40_000, 4096, "qwen2.5:7b",
+                                  "ent-t", D.SPLIT, "served")
+    assert judged["window_source"] == "served" and not judged["fits"]
+    assert marked.startswith("# Read this first")

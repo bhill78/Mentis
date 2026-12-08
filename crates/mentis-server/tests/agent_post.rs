@@ -255,6 +255,18 @@ fn steps(ids: &Value) -> Vec<(Value, Value)> {
     let mut other = filed.clone();
     other["text"] = json!("Tidy another cache");
     out.push((other, json!({})));
+    // INSTRUCTION INTEGRITY: the receipt of words with CRLF, accents and an emoji, as both doors
+    // received them (`received`).
+    out.push((
+        post(
+            &c1,
+            &owner,
+            "## Ünïcödé\r\n\r\nDetermine whether adapting it — 😀 — is worth it.\r\n",
+            one("coach", json!({})),
+            "k-crlf",
+        ),
+        json!({}),
+    ));
     let ask = |who_: &str, extra: Value, op: &str| {
         post(&c1, &owner, &format!("work {op}"), one(who_, extra), op)
     };
