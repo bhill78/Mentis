@@ -428,7 +428,7 @@ fn page_work_bounds_open_items_explicitly_and_never_silently() {
     assert_eq!(page["open_omitted"], 5, "the remainder is declared");
     assert_eq!(
         page["open_omitted_by_signal"],
-        json!({"needs_you":0,"moving":0,"owed":0,"returned":0,"blocked":0,"not_started":5}),
+        json!({"needs_you":0,"moving":0,"owed":0,"returned":0,"blocked":0,"not_started_or_parked":5}),
         "only the least signalling are left out, and the count says which"
     );
     assert_eq!(page["history_total"], 5);
@@ -477,7 +477,7 @@ fn the_open_bound_keeps_the_one_running_item_among_many_not_started() {
         assert!(ids.contains(&kept), "{kept} dropped by the bound");
     }
     assert_eq!(page["open_omitted"], 43);
-    assert_eq!(page["open_omitted_by_signal"]["not_started"], 43);
+    assert_eq!(page["open_omitted_by_signal"]["not_started_or_parked"], 43);
     assert_eq!(page["open_omitted_by_signal"]["moving"], 0);
     // What the board counts from these items: the running one is Active.
     let item = items
@@ -487,6 +487,143 @@ fn the_open_bound_keeps_the_one_running_item_among_many_not_started() {
     let (category, _, _) =
         mentis_ops::ops_view::classify_wait_state(item, None, &json!({}), &json!({}));
     assert_eq!(category, "active_execution");
+}
+
+#[test]
+fn work_returned_without_its_outcome_ranks_as_returned_whatever_its_group() {
+    use mentis_server::handlers::ops_board::{OPEN_MOST, open_signal, page_work};
+    // At window=all the native list files returned work under in_flight.
+    let returned = json!({"expectation":"ended-returned","group":"in_flight","stage":"ended","state":"returned"});
+    let not_met = json!({"expectation":"not-met","group":"in_flight","stage":"ended","state":"claimed-not-met"});
+    let parked = json!({"expectation":"parked-returned","group":"in_flight","stage":"parked","state":"returned"});
+    let idle = json!({"expectation":"idle","group":"in_flight","stage":"not_started","state":"unassigned"});
+    for v in [&returned, &not_met, &parked] {
+        assert_eq!(open_signal(v), 3, "{v}");
+    }
+    assert_eq!(open_signal(&json!({"group":"returned","stage":"ended"})), 3);
+    assert_eq!(open_signal(&idle), 5);
+    let mut all: Vec<Value> = (0..OPEN_MOST)
+        .map(|i| json!({"expectation":format!("idle-{i}"),"group":"in_flight","stage":"not_started","state":"unassigned"}))
+        .collect();
+    all.push(returned);
+    all.push(
+        json!({"expectation":"parked-only","group":"in_flight","stage":"parked","state":"owed"}),
+    );
+    let (items, page) = page_work(&all, 0, 60);
+    assert!(
+        items.iter().any(|i| i["expectation"] == "ended-returned"),
+        "kept over not-started work"
+    );
+    // What is left out is worded by what it is.
+    assert_eq!(page["open_omitted"], 2);
+    assert_eq!(page["open_omitted_by_signal"]["returned"], 0);
+    assert_eq!(page["open_omitted_by_signal"]["not_started_or_parked"], 2);
+}
+
+#[test]
+fn held_workflow_names_are_keyed_per_brain_and_item_expire_and_follow_the_stamp() {
+    use mentis_server::handlers::ops_board::{WORKFLOW_HELD, WorkflowHold, workflow_stamp};
+    let t0 = std::time::Instant::now();
+    let item = json!({"expectation":"opr-a","last_activity_at":"2026-12-07T10:00:00+00:00","state":"running","stage":"building","origin":{"conversation":"ent-c"}});
+    let stamp = workflow_stamp(&item);
+    let names = vec!["Software change".to_owned()];
+    let mut hold = WorkflowHold::new(10);
+    hold.put("brain-1", "opr-a", stamp.clone(), &names, t0);
+    assert_eq!(
+        hold.get("brain-1", "opr-a", &stamp, t0),
+        Some(names.clone())
+    );
+    // Per Brain and per item.
+    assert_eq!(hold.get("brain-2", "opr-a", &stamp, t0), None);
+    assert_eq!(hold.get("brain-1", "opr-b", &stamp, t0), None);
+    // Expiry: never older than WORKFLOW_HELD, and using the hold does not extend it.
+    let almost = t0 + WORKFLOW_HELD - Duration::from_millis(1);
+    assert!(hold.get("brain-1", "opr-a", &stamp, almost).is_some());
+    assert_eq!(
+        hold.get("brain-1", "opr-a", &stamp, t0 + WORKFLOW_HELD),
+        None
+    );
+    // Any change to the item's own record changes the stamp, so the names are read again.
+    for (field, value) in [
+        ("last_activity_at", json!("2026-12-07T10:05:00+00:00")),
+        ("state", json!("waiting-on-you")),
+        ("stage", json!("awaiting_owner")),
+    ] {
+        let mut changed = item.clone();
+        changed[field] = value;
+        assert_eq!(
+            hold.get("brain-1", "opr-a", &workflow_stamp(&changed), t0),
+            None,
+            "{field}"
+        );
+    }
+    let mut moved = item.clone();
+    moved["origin"]["conversation"] = json!("ent-other");
+    assert_eq!(
+        hold.get("brain-1", "opr-a", &workflow_stamp(&moved), t0),
+        None
+    );
+    // Bounded: at the bound, expired holds go first, then everything.
+    let mut small = WorkflowHold::new(2);
+    small.put("b", "x", "s".into(), &names, t0);
+    small.put("b", "y", "s".into(), &names, t0 + WORKFLOW_HELD);
+    small.put("b", "z", "s".into(), &names, t0 + WORKFLOW_HELD);
+    assert_eq!(small.len(), 2, "the expired hold was dropped to make room");
+    assert!(small.get("b", "x", "s", t0 + WORKFLOW_HELD).is_none());
+}
+
+#[test]
+fn a_workflow_placed_on_the_item_changes_its_stamp_so_its_names_are_read_again() {
+    use mentis_server::handlers::ops_board::workflow_stamp;
+    let root = fixture("workflow-placed", 0);
+    let ctx = context(&root);
+    let (owner, conversation) = owner_and_conversation(&ctx);
+    let now = now_s();
+    write_acts(
+        &root,
+        vec![request(
+            "opr-placewf00001",
+            now,
+            &owner,
+            &conversation,
+            Some(&owner),
+            "Work to govern",
+        )],
+    );
+    let ctx = context(&root);
+    let stamp_of = |snap: &Value| {
+        let item = snap["mentis"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["expectation"] == "opr-placewf00001")
+            .unwrap()
+            .clone();
+        workflow_stamp(&item)
+    };
+    let (_, before) = get(&ctx, "window=48h&enrich=0");
+    // Placing a Workflow is an expectation-assigned act under the item naming what governs it.
+    write_acts(
+        &root,
+        vec![ActRecord {
+            id: "opr-placewf-assign".into(),
+            at: now + 5.0,
+            actor: owner.clone(),
+            act: "expectation-assigned".into(),
+            conversation: Some(conversation.clone()),
+            caused_by: Some("opr-placewf00001".into()),
+            about: Some(Py::List(vec![Py::str(&owner)])),
+            detail: Some(pyjson::loads(r#"{"governed":["ent-someworkflow"]}"#).unwrap()),
+            ..ActRecord::default()
+        }],
+    );
+    let ctx = context(&root);
+    let (_, after) = get(&ctx, "window=48h&enrich=0");
+    assert_ne!(
+        stamp_of(&before),
+        stamp_of(&after),
+        "the hold cannot outlive a Workflow placed on the item"
+    );
 }
 
 #[test]

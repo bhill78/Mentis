@@ -166,8 +166,9 @@ pub const OPEN_GROUPS: [&str; 4] = ["needs_you", "in_flight", "returned", "unkno
 pub const OPEN_MOST: usize = 500;
 
 /// How much an open item signals, lowest first, for choosing which open items a bounded snapshot
-/// keeps: Needs You; moving/active; owed (waiting on someone or something); returned; blocked;
-/// then not-started, unassigned and parked. Fields are the native item's own.
+/// keeps: Needs You; moving/active; owed (waiting on someone or something); returned, by group or by
+/// state (returned, claimed-not-met, claimed-partly, or stage ended); blocked; then not-started,
+/// unassigned and parked. Fields are the native item's own.
 pub fn open_signal(v: &Value) -> u8 {
     let group = text(&v["group"]);
     let stage = text(&v["stage"]);
@@ -193,7 +194,12 @@ pub fn open_signal(v: &Value) -> u8 {
         )
     {
         2
-    } else if group == "returned" {
+    } else if group == "returned"
+        || matches!(state, "returned" | "claimed-not-met" | "claimed-partly")
+        || stage == "ended"
+    {
+        // Returned without its outcome met, whichever group the native list files it under (at
+        // `window=all` it is in_flight).
         3
     } else if group == "unknown"
         || failed > 0
@@ -260,7 +266,7 @@ pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Val
         "open_omitted":if offset == 0 { open_total - open_kept } else { 0 },
         "open_omitted_by_signal":{"needs_you":omitted_by_signal[0],"moving":omitted_by_signal[1],
             "owed":omitted_by_signal[2],"returned":omitted_by_signal[3],"blocked":omitted_by_signal[4],
-            "not_started":omitted_by_signal[5]},
+            "not_started_or_parked":omitted_by_signal[5]},
         "history_total":history_total,"history_returned":history_returned,
         "has_more":next < history_total,
         "next_offset":if next < history_total && next <= OFFSET_MOST { Some(next) } else { None }});
@@ -411,16 +417,59 @@ pub struct WorkflowMemo {
 /// Workflow names held across snapshots, per Brain and Work item, while the item's own record
 /// is unchanged (its last activity, state, stage and conversation) and for at most
 /// [`WORKFLOW_HELD`]: a Workflow placed on the item writes under it and changes the stamp; a change
-/// to what governs its conversation is seen within that bound. Every refresh otherwise re-read
-/// every item's workflow, which dominated the snapshot's cost.
-const WORKFLOW_HELD: std::time::Duration = std::time::Duration::from_secs(120);
+/// to what governs its conversation, or a renamed Workflow, is seen within that bound (disclosed in
+/// the snapshot's limitations). Only a read from the record starts a hold; using it does not extend
+/// it. Every refresh otherwise re-read every item's workflow, which dominated the snapshot's cost.
+pub const WORKFLOW_HELD: std::time::Duration = std::time::Duration::from_secs(120);
 const WORKFLOW_HELD_MOST: usize = 20_000;
-type HeldWorkflows = HashMap<(String, String), (String, Instant, Vec<String>)>;
-fn workflow_cache() -> &'static std::sync::Mutex<HeldWorkflows> {
-    static HELD: std::sync::OnceLock<std::sync::Mutex<HeldWorkflows>> = std::sync::OnceLock::new();
-    HELD.get_or_init(Default::default)
+
+/// The hold itself, with the clock passed in so it can be tested.
+pub struct WorkflowHold {
+    held: HashMap<(String, String), (String, Instant, Vec<String>)>,
+    most: usize,
 }
-fn workflow_stamp(item: &Value) -> String {
+impl WorkflowHold {
+    pub fn new(most: usize) -> Self {
+        Self {
+            held: HashMap::new(),
+            most,
+        }
+    }
+    /// The names held for this Brain and item, if its stamp is unchanged and the hold is younger
+    /// than [`WORKFLOW_HELD`] at `now`.
+    pub fn get(&self, brain: &str, id: &str, stamp: &str, now: Instant) -> Option<Vec<String>> {
+        self.held
+            .get(&(brain.to_owned(), id.to_owned()))
+            .filter(|(s, at, _)| s == stamp && now.saturating_duration_since(*at) < WORKFLOW_HELD)
+            .map(|(_, _, names)| names.clone())
+    }
+    pub fn put(&mut self, brain: &str, id: &str, stamp: String, names: &[String], now: Instant) {
+        if self.held.len() >= self.most {
+            self.held
+                .retain(|_, (_, at, _)| now.saturating_duration_since(*at) < WORKFLOW_HELD);
+            if self.held.len() >= self.most {
+                self.held.clear();
+            }
+        }
+        self.held.insert(
+            (brain.to_owned(), id.to_owned()),
+            (stamp, now, names.to_vec()),
+        );
+    }
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+fn workflow_cache() -> &'static std::sync::Mutex<WorkflowHold> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<WorkflowHold>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::sync::Mutex::new(WorkflowHold::new(WORKFLOW_HELD_MOST)))
+}
+/// What must be unchanged for held names to stand: the item's last activity (a Workflow placed on
+/// it writes under it), state, stage and origin conversation.
+pub fn workflow_stamp(item: &Value) -> String {
     format!(
         "{}|{}|{}|{}",
         item["last_activity_at"], item["state"], item["stage"], item["origin"]["conversation"]
@@ -428,22 +477,11 @@ fn workflow_stamp(item: &Value) -> String {
 }
 fn held_workflows(brain: &str, id: &str, stamp: &str) -> Option<Vec<String>> {
     let held = workflow_cache().lock().unwrap_or_else(|e| e.into_inner());
-    held.get(&(brain.to_owned(), id.to_owned()))
-        .filter(|(s, at, _)| s == stamp && at.elapsed() < WORKFLOW_HELD)
-        .map(|(_, _, names)| names.clone())
+    held.get(brain, id, stamp, Instant::now())
 }
 fn hold_workflows(brain: &str, id: &str, stamp: String, names: &[String]) {
     let mut held = workflow_cache().lock().unwrap_or_else(|e| e.into_inner());
-    if held.len() >= WORKFLOW_HELD_MOST {
-        held.retain(|_, (_, at, _)| at.elapsed() < WORKFLOW_HELD);
-        if held.len() >= WORKFLOW_HELD_MOST {
-            held.clear();
-        }
-    }
-    held.insert(
-        (brain.to_owned(), id.to_owned()),
-        (stamp, Instant::now(), names.to_vec()),
-    );
+    held.put(brain, id, stamp, names, Instant::now());
 }
 
 /// The named Workflows governing one Work item, read from the record only (no drawer).
@@ -857,6 +895,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     let mut enriched = 0;
     let mut details_unavailable = 0;
     let mut workflows_unread = 0;
+    let mut workflows_held = 0;
     for mut item in raw {
         let id = text(&item["expectation"]).to_owned();
         let open_decisions = decisions_of.remove(&id).unwrap_or_default();
@@ -937,6 +976,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
                 let stamp = workflow_stamp(&item);
                 let held = held_workflows(context.record.corpus_id(), &id, &stamp);
                 let from_record = held.is_none();
+                workflows_held += usize::from(!from_record);
                 let mut read = held.map(Ok);
                 if read.is_none() {
                     read = wf_scope
@@ -1020,6 +1060,9 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         work_map.insert(id, item.clone());
         items.push(item);
     }
+    if workflows_held > 0 {
+        limitations.push(format!("Workflow names for {workflows_held} item(s) were reused from a read up to {} minutes old (each item's own changes are seen at once; a change to what governs a conversation, or a renamed Workflow, within that time). Open the Work detail for its current Workflow.", WORKFLOW_HELD.as_secs() / 60));
+    }
     if workflows_unread > 0 {
         warnings.push(format!("Workflow names could not be read for {workflows_unread} item(s); boards show their workflow as unknown"));
     }
@@ -1027,7 +1070,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         warnings.push(format!("Detail enrichment unavailable for {details_unavailable} item(s); slim native facts remain visible"));
     }
     if items.len() > enriched {
-        limitations.push("Active review membership and lineage timing are unreported outside the enrichment budget (workflow names and open decision questions are read for every item); snapshot execution rows are held active observations only. Open native work detail for full history.".into());
+        limitations.push("Active review membership and lineage timing are unreported outside the enrichment budget (open decision questions are read for every item, and workflow names are given for every item); snapshot execution rows are held active observations only. Open native work detail for full history.".into());
     }
     let needs = match needs {
         Ok(mut v) => {
@@ -1085,7 +1128,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             "owed",
             "returned",
             "blocked",
-            "not_started",
+            "not_started_or_parked",
         ]
         .iter()
         .filter_map(|k| {
