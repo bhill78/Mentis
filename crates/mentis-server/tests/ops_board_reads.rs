@@ -1264,6 +1264,57 @@ fn a_refused_record_position_read_is_unchecked_currency_never_a_failed_rebuildin
     );
     assert!(!lag.words().contains("rebuilt"));
     assert_eq!(lag.json()["changes_behind"], Value::Null);
+    // Review F3: measured Behind on the first attempt, refused on the second and afterwards:
+    // the measured amount is kept, worded as unchecked.
+    let mut n = 0;
+    let (value, lag) = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 {
+                Err::<i32, _>(NotCurrent::Behind {
+                    as_of: at(10, 100, 5),
+                    record_at: at(10, 103, 5),
+                })
+            } else {
+                refused()
+            }
+        },
+        || Some((7, at(10, 100, 5))),
+        || None,
+    );
+    assert_eq!(value, Some(7));
+    let lag = lag.unwrap();
+    assert_eq!((lag.why, lag.changes_behind()), ("unchecked", Some(3)));
+    assert!(lag.words().contains("as last measured"), "{}", lag.words());
+    // ...but where the model has since reached that earlier position, nothing is measured now:
+    // no "0 behind", and no claim of currency either.
+    let mut n = 0;
+    let (_, lag) = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 {
+                Err::<i32, _>(NotCurrent::Behind {
+                    as_of: at(10, 100, 5),
+                    record_at: at(10, 103, 5),
+                })
+            } else {
+                refused()
+            }
+        },
+        || Some((7, at(10, 103, 5))),
+        || None,
+    );
+    let lag = lag.unwrap();
+    assert_eq!((lag.why, lag.changes_behind()), ("unchecked", None));
+    assert!(lag.words().contains("not confirmed current"));
+    // A model ahead on one counter but behind on another is behind (positions are partly
+    // ordered): measured lag, not "no lag".
+    let (_, lag) = settle_model_read(
+        refused,
+        || Some((7, at(10, 105, 4))),
+        || Some(at(10, 100, 5)),
+    );
+    assert_eq!(lag.unwrap().changes_behind(), Some(1));
     // Never built: still Busy, nothing invented.
     assert_eq!(
         settle_model_read(refused, || None, || Some(at(1, 1, 1))),
@@ -1289,11 +1340,13 @@ fn a_reconnected_node_link_log_reads_in_order_never_as_gone() {
     let live = LiveSources {
         server: Some(json!({"code":{"commit":"abc"},"draining":null})),
         jobs: Some(json!({"running":[],"queued":[],"held_for_owner":[]})),
+        // The real relink order (Mars::attach then link_ended): the new link's time is set first
+        // and the replaced link's end a few ms LATER. Node B has the same times but went away.
         nodes: Some(vec![
             json!({"node":"node-a","label":"Node A","linked":true,"facts":null,
-                "link":{"links":2,"linked_at":1796600000.0,"gone_at":1796600000.0,"owed":false}}),
+                "link":{"links":2,"linked_at":1796600000.251,"gone_at":1796600000.257,"owed":false}}),
             json!({"node":"node-b","label":"Node B","linked":false,"facts":null,
-                "link":{"links":1,"linked_at":1796600000.0,"gone_at":1796600060.0,"owed":false}}),
+                "link":{"links":1,"linked_at":1796600000.251,"gone_at":1796600000.259,"owed":false}}),
         ]),
         execution: None,
         capacity: None,
