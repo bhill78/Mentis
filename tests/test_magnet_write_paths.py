@@ -631,3 +631,33 @@ def test_the_refusal_where_a_door_cannot_send_names_no_route(world):
     assert out.get("code") == "managed-request-door", out
     assert "/" not in out["error"] and "api" not in out["error"], out["error"]
     assert out["error"] == M.DOOR_WORDS
+
+
+@pytest.mark.parametrize("shape", ["reply", "anchored-governed"])
+def test_an_owners_reply_or_governed_comment_there_is_its_managed_request(world, shape):
+    """The two record-only shapes the managed door also takes: an owner's plain reply, and an
+    owner's anchored comment that carries `governed`. Each is the Conversation's managed request,
+    recorded with its frozen context, and asks no Work."""
+    mid, cid = _managed_conversation(world)
+    cv, owner = world["cv"], world["who"]["@brian"]
+    root = cv.say(cid, owner, [{"type": "text", "text": "in the Magnet's room"}])
+    body = _composer_body(world, cid, "record-only", f"shape-{shape}")
+    body["replies_to"] = root
+    if shape == "anchored-governed":
+        anchor = anchors.create_anchor(cv, {"version": root, "type": "version"}, by=owner)
+        discipline = cv._c.create_and_establish(kind="discipline", body={
+            "name": "Fixture", "about": "a governed comment", "text": "Be brief."},
+            attributed_to=owner)
+        body["parts"] = [{"type": "anchor", "ref": anchor["anchor"]},
+                         {"type": "text", "text": "about that"}]
+        body["text"] = "about that"
+        body["governed"] = [discipline]
+    status, out = post(world, body, path="posts")
+    assert status == 200, out
+    assert out["route"] == {"rule": "conversation", "conversation": cid, "created": False}
+    stored = cv._c.read([out["post"]])[0]["body"]
+    assert stored["parts"] == body["parts"]
+    frozen = cv._c.operational(act=M.ROUTED, turn=out["post"])[0]["detail"]["managed_context"]
+    assert frozen["magnet"] == mid and frozen["conversation"] == cid
+    assert frozen["author"] == owner and frozen["action"] == "record-only"
+    assert not _expectations(world, out["post"]) and not world["sent"]

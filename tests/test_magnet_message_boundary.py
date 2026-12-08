@@ -821,7 +821,12 @@ def test_historic_routed_association_cannot_be_omitted_to_bypass_managed_policy(
     assert send(world, bad)[0] == 422
     # An unkeyed post there is no managed request either (`post_command` -> the request door).
     before = cv._c.advance()
-    assert post(world, {"conversation": cid, "author": owner, "text": "direct post"}, path="posts")[0] == 400
+    status, refused = post(world, {"conversation": cid, "author": owner, "text": "direct post"},
+                           path="posts")
+    # The request door's own refusal of a post with no operation key -- not an ordinary post
+    # (that would be 200) and not a malformed body.
+    assert status == 400 and refused["kind"] == "BadRequest", refused
+    assert refused["error"].startswith("a request needs an operation key"), refused
     assert cv._c.advance() == before
 
 

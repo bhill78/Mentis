@@ -390,5 +390,39 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     let (status, unavailable) = post(address, &brain, &richer).await;
     assert_eq!(status, 503, "{unavailable}");
     assert_eq!(unavailable["capability"], "record-only-post-shape");
+
+    // THE PRODUCTION DOOR SENDS NO MANAGED REQUEST. In a Conversation a Magnet claims, the owner's
+    // ask there is refused in plain words a person can act on (`front/post.rs`, the managed
+    // forward answered on this door), naming no route, and nothing is written.
+    let managed_path = format!("/api/conversations/{}/turns", ids["c5"].as_str().unwrap());
+    let mut managed_body = prod_body.clone();
+    managed_body["op"] = json!("front-managed-door");
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut before = 0_i64;
+    scope
+        .query("SELECT COUNT(*) FROM entry", &[], &mut |row| {
+            before = row.value(0)?.integer().unwrap_or(0);
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    drop(scope);
+    let (status, refused) = post_to(&managed_path, address, &brain, &managed_body).await;
+    assert_eq!(status, 422, "{refused}");
+    let expected: Value = serde_json::from_str(
+        &mentis_server::agent_post::managed_door_refusal_body().dumps(),
+    )
+    .unwrap();
+    assert_eq!(refused, expected);
+    assert_eq!(refused["code"], "managed-request-door");
+    assert!(!refused["error"].as_str().unwrap().contains('/'), "{refused}");
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut after = 0_i64;
+    scope
+        .query("SELECT COUNT(*) FROM entry", &[], &mut |row| {
+            after = row.value(0)?.integer().unwrap_or(0);
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    assert_eq!(before, after, "nothing was written");
     serving.abort();
 }

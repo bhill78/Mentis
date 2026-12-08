@@ -2,7 +2,8 @@
 
     python agent_post_side.py seed <brain dir>               what the posts name; prints the ids
     python agent_post_side.py quoted <brain dir> <owner> <c1> <c4>   what the quoting posts name
-    python agent_post_side.py run <brain dir> <steps.json>   one answer per step
+    python agent_post_side.py run <brain dir> <steps.json> [posts]   one answer per step
+    python agent_post_side.py managed <brain dir> <owner>    a Magnet's Conversation, managed
 
 `seed` builds, through Mentis's own writers, every fact `posting.owe` reads: the owner, Participants
 with a designated Persona, a review Persona, an intake designation, several designations, one whose
@@ -437,6 +438,34 @@ def quoted(root, owner, c1, c4, c5):
     print(json.dumps(out))
 
 
+#: A Magnet with a definition, for the managed-request steps (`managed`).
+MANAGED_MAGNET = "mag-00000000000000a1"
+
+
+def managed(root, owner):
+    """A Magnet whose definition is kept, the Conversation it claims, a post there and an anchor on
+    it: what `POST /fluid/api/posts` answers as that Conversation's managed request. Prints ids."""
+    from mentis import magnet
+    from mentis.magnet.schema import magnet_config
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+    seed = {"sources": [], "selection": {}, "collection": {"mode": "one-time"},
+            "synthesis": {"mode": "manual"},
+            "notifications": {"newItems": False, "changes": False, "failures": False},
+            "presentation": {"renderer": "disc"}}
+    with magnet.boundary(root):
+        magnet.write(root, MANAGED_MAGNET,
+                     magnet.wire(magnet_config({**seed, "id": MANAGED_MAGNET}, "seed")))
+    c7 = cv.open_conversation("A managed Magnet's", attributed_to=owner)
+    cv.record_act(actor=owner, act="own-conversation-claimed", conversation=c7,
+                  detail={"magnet": MANAGED_MAGNET})
+    post = cv.say(c7, owner, [{"type": "text", "text": "in the managed room"}])
+    anchor = anchors.create_anchor(cv, {"version": post, "type": "version"}, by=owner)["anchor"]
+    corpus.close()
+    print(json.dumps({"c7": c7, "managed_post": post, "managed_anchor": anchor,
+                      "managed_magnet": MANAGED_MAGNET}))
+
+
 #: Bytes a browser attaches, and what it claims them to be.
 ATTACHED = [
     (b"\x89PNG\r\n\x1a\nnot really a picture", "image/png"),
@@ -472,19 +501,34 @@ class Judge:
         return f"{runtime} cannot be given work requiring {unmet}" if unmet else None
 
 
-def run(root, steps_file):
+def run(root, steps_file, door="write_post"):
+    """`door`: `write_post` (the post operation), or `posts`: the whole `POST /fluid/api/posts`
+    handler (`commands.post_command`), naming the serving Brain as Quiet's page does, with the
+    managed request's own starts collected rather than dispatched."""
     with open(steps_file, encoding="utf-8") as fh:
         steps = json.load(fh)
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
+    started = []
+    if door == "posts":
+        from mentis.fluid.inspect import brain_key
+        commands._hand_on = lambda st, start: started.append(start)  # noqa: E731
     out = []
     for s in steps:
         _pin(s["ids"], s["at"])
         st = SimpleNamespace(cv=surface.cv, corpus=corpus, path=root,
-                             agents=Judge(s.get("judge") or {}))
+                             agents=Judge(s.get("judge") or {}), requests_started=set())
+        started.clear()
         try:
-            status, answer, later = commands.write_post(
-                st, s["body"], written_by=lambda: "unattributed-local-request")
+            if door == "posts":
+                status, answer, later = commands.post_command(
+                    st, s["body"], written_by=lambda: "unattributed-local-request",
+                    brain=brain_key(corpus))
+                later = later + [{"expectation": x["expectation"], "because": x.get("because"),
+                                  "work": x.get("work")} for x in started]
+            else:
+                status, answer, later = commands.write_post(
+                    st, s["body"], written_by=lambda: "unattributed-local-request")
         except ConversationNotWritable:
             out.append({"status": 409})
             continue
@@ -515,4 +559,5 @@ if __name__ == "__main__":
     {"seed": lambda: seed(*sys.argv[2:]),
      "quoted": lambda: quoted(*sys.argv[2:]),
      "stage": lambda: stage(*sys.argv[2:]),
-     "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
+     "managed": lambda: managed(*sys.argv[2:]),
+     "run": lambda: run(*sys.argv[2:])}[sys.argv[1]]()

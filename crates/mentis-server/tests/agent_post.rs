@@ -1509,6 +1509,107 @@ fn what_a_managed_request_forwards_writes_nothing() {
     assert!(!rust_says["error"].as_str().unwrap().contains('/'), "{rust_says}");
 }
 
+/// TWO-DOOR PARITY FOR A MAGNET CONVERSATION'S MANAGED REQUEST. The shapes the managed door takes
+/// (an owner's ask, plain post, reply, Ask Mentis, and an anchored comment carrying `governed`) are
+/// answered on one copy by Python's `POST /fluid/api/posts` door alone (`commands.post_command`),
+/// and on the other copy as the front answers them: Rust decides first, forwards with nothing
+/// written, and the forwarded request is Python's. Another author's post there is recorded by
+/// each door natively. Same status, answer and starts per step, and every row the same.
+#[test]
+fn a_managed_request_is_answered_through_the_front_as_python_s_door_answers_it() {
+    let (base, mut ids) = seeded("managed-parity");
+    let owner = ids["owner"].as_str().unwrap().to_owned();
+    let made: Value = serde_json::from_str(&side(&["managed", base.to_str().unwrap(), &owner]))
+        .unwrap();
+    for (key, value) in made.as_object().unwrap() {
+        ids[key] = value.clone();
+    }
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c7 = s("c7");
+    let mut ask_mentis = note(&c7, &owner, "k21a", json!({}));
+    ask_mentis["action"] = json!("ask-mentis");
+    let mut anchored = note(&c7, &owner, "q16", json!({"replies_to": s("managed_post"),
+        "governed": [s("discipline")],
+        "parts": [{"type": "anchor", "ref": s("managed_anchor")},
+                  {"type": "text", "text": "about that"}]}));
+    anchored["text"] = json!("about that");
+    let managed = 5;
+    let steps = numbered(vec![
+        (post(&c7, &owner, "check the page", json!([who(&s("coach"), json!({}))]), "k21"), json!({})),
+        (note(&c7, &owner, "k21c", json!({})), json!({})),
+        (note(&c7, &owner, "k21d", json!({"replies_to": s("managed_post")})), json!({})),
+        (ask_mentis, json!({})),
+        (anchored, json!({})),
+        (note(&c7, &s("coach"), "k21b", json!({})), json!({})),
+    ]);
+    let pristine = base.with_file_name("pristine");
+    copy(&base, &pristine);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        base.to_str().unwrap(),
+        file.to_str().unwrap(),
+        "posts",
+    ]))
+    .unwrap();
+    let python_rows = rows(&base);
+    std::fs::remove_dir_all(&base).unwrap();
+    copy(&pristine, &base);
+    let mut front_says = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+        if i >= managed {
+            front_says.push(rust_answer(&writer, &base, step).0);
+            drop(writer);
+            task.join();
+            continue;
+        }
+        let before = rows(&base);
+        let said = decide(&writer, &base, step, None).unwrap();
+        drop(writer);
+        task.join();
+        assert!(
+            matches!(said, Decision::Forward(why) if why == agent_post::MANAGED_REQUEST),
+            "step {i}: {said:?}"
+        );
+        assert_eq!(before, rows(&base), "step {i}: nothing written before the forward");
+        let one = base.with_file_name(format!("step-{i}.json"));
+        std::fs::write(&one, Value::from(vec![step.clone()]).to_string()).unwrap();
+        let mut answered: Vec<Value> = serde_json::from_str(&side(&[
+            "run",
+            base.to_str().unwrap(),
+            one.to_str().unwrap(),
+            "posts",
+        ]))
+        .unwrap();
+        front_says.push(answered.remove(0));
+    }
+    for (i, (p, f)) in python_says.iter().zip(&front_says).enumerate() {
+        assert_eq!(p, f, "step {i}: {}", steps[i]);
+        assert_eq!(p["status"], 200, "step {i}: {p}");
+        if i < managed {
+            assert_eq!(
+                p["answer"]["route"],
+                json!({"rule": "conversation", "conversation": c7, "created": false}),
+                "step {i}: answered as the Conversation's managed request"
+            );
+        } else {
+            assert!(p["answer"].get("route").is_none(), "step {i}: {p}");
+        }
+    }
+    // The asks were handed to dispatch; the posts that ask nothing were not.
+    for (i, wants) in [1, 0, 0, 1, 0, 0].iter().enumerate() {
+        assert_eq!(
+            python_says[i]["dispatch"].as_array().unwrap().len(),
+            *wants,
+            "step {i}: {}",
+            python_says[i]
+        );
+    }
+    assert_eq!(python_rows, rows(&base), "every row the same");
+}
+
 #[test]
 fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("tenfold");
