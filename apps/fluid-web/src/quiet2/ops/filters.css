@@ -14,3 +14,5 @@
 .q-shell .q-countdown { font: 400 11px/1 var(--mono); color: var(--text-faint); white-space: nowrap; }
 .q-shell .q-ops-filters :focus-visible, .q-shell .q-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .q-shell .q-stat-btn:disabled { cursor: default; opacity: .65; }
+.q-shell .q-ops-harness { display: inline-flex; flex: none; align-items: center; gap: 5px; color: var(--text-dim); white-space: nowrap; font-size: 11.5px; cursor: pointer; }
+.q-shell .q-ops-harness input { flex: none; width: 13px; height: 13px; margin: 0; padding: 0; }

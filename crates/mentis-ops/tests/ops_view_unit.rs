@@ -386,6 +386,28 @@ fn hygiene_matches_decision_parent_by_conversation_and_detail() {
 }
 
 #[test]
+fn hygiene_row_outside_the_conversation_list_keeps_its_own_name_and_test_marker() {
+    // D6: the conversation list is capped; a row whose conversation is outside it is named by
+    // the row's own conversation_name, and that name still marks it as test-related.
+    let g = hygiene(
+        json!([{"key":"d1","kind":"decision","conversation":"ent-far","conversation_name":"DISPOSABLE TEST combined-review process",
+            "questions":[{"conversation":"ent-far","question":"Keep it?"}]},
+            {"key":"d2","conversation":"ent-far2","conversation_name":"Release planning","questions":[{"conversation":"ent-far2","question":"Ship?"}]}]),
+        json!({"work":{"expectation":"work","title":"Parent","stage":"building","origin":{"conversation":"ent-far"},
+            "open_decisions":[{"expectation":"d1"}]}}),
+        json!({}),
+        json!({}),
+        100.0,
+    );
+    let test = &g["buckets"]["test_related"][0];
+    assert_eq!(test["key"], "d1");
+    assert_eq!(test["conversation_name"], "DISPOSABLE TEST combined-review process");
+    assert_eq!(test["work_expectation"], "work", "linked through the Work's open decisions");
+    let actionable = &g["buckets"]["actionable"][0];
+    assert_eq!(actionable["conversation_name"], "Release planning");
+}
+
+#[test]
 fn hygiene_age_boundary_future_unknown_and_signal_wording() {
     let g = hygiene(
         json!([{"key":"edge","at":1},{"key":"old","at":-1},{"key":"future","at":9999999},
@@ -717,4 +739,24 @@ original_case!(
 original_case!(
     active_job_over_review_wait,
     r#"{"item":{"stage":"custom","group":"custom","state":""},"detail":{"has_active_review_member":true,"detached":[{"live_job":{"operation":"o","job_state":"running","node":"n"}}]},"jobs":{},"labels":{},"wait":["active_execution","Active Job","Running on n"],"column":["in_review","Active running review member in work lineage"]}"#
+);
+
+// Owner feedback 2026-12-07: running work with an open owner decision keeps running. Its wait
+// state was already Active (running precedes the owner rules); its SDLC column now stays In
+// Development instead of moving to the owner's column. Waiting work and failed runs are unchanged.
+original_case!(
+    running_with_open_decision_stays_in_development,
+    r#"{"item":{"stage":"awaiting_owner","group":"in_flight","state":"running","executions":{"running":1},"decisions_open":1},"detail":{"decisions":[{"question":"Which release?"}]},"jobs":{},"labels":{},"wait":["active_execution","Active","Agent running (running)"],"column":["in_development","Mentis stage=awaiting_owner, state=running (running; open owner decision)"]}"#
+);
+original_case!(
+    continuing_with_open_decision_stays_in_development,
+    r#"{"item":{"stage":"awaiting_owner","group":"in_flight","state":"continuing","decisions_open":2},"detail":null,"jobs":{},"labels":{},"wait":["active_execution","Active","Agent running (continuing)"],"column":["in_development","Mentis stage=awaiting_owner, state=continuing (running; open owner decision)"]}"#
+);
+original_case!(
+    waiting_with_open_decision_still_awaits_owner,
+    r#"{"item":{"stage":"awaiting_owner","group":"needs_you","state":"waiting-on-you","decisions_open":1},"detail":null,"jobs":{},"labels":{},"wait":["owner_intervention","Needs Owner","Awaiting owner decision"],"column":["awaiting_review","Mentis stage=awaiting_owner"]}"#
+);
+original_case!(
+    running_with_failure_and_open_decision_still_blocked,
+    r#"{"item":{"stage":"awaiting_owner","group":"in_flight","state":"running","executions":{"running":1,"failed":1},"decisions_open":1},"detail":null,"jobs":{},"labels":{},"wait":["active_execution","Active","Agent running (running)"],"column":["blocked","Mentis stage=awaiting_owner with failed execution"]}"#
 );

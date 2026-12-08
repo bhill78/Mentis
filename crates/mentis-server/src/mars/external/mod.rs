@@ -1,4 +1,20 @@
-//! Independent EC1 foundation; opt-in lifecycle integration belongs to the node/front owner.
+//! External activity: what a machine's own lanes, job logs, CLI sessions and releases show,
+//! outside Mentis Work (docs/external-activity.md).
+//!
+//! **How it is carried (2026-12-07):** a machine is given one external-activity root
+//! (`mentis-server node --external-root <dir>`, or `MENTIS_EXTERNAL_ROOT` for the server's own
+//! machine). [`collect_root`] reads the four fixed-name exports there (`lanes-v1.json`,
+//! `jobs-v1.json`, `cli-v1.json`, `releases-v1.json`) through the bounded, no-follow,
+//! size-capped readers below, within one [`Budget`], and makes one [`Report`], each source with its
+//! export's own age. A node reads it in the background ([`bounded_read`]) and carries the latest
+//! in the hello it already re-sends every `machine::REFRESH` over its existing link (no new
+//! listener, method or credential); the server keeps it with the time it arrived and says how
+//! old the data is (hello age plus export age: `fresh`/`stale`, or `unknown`). Nothing here writes: the exports are
+//! written by their producer (`export.rs`, `mentis-server external-export`), a separate process.
+//!
+//! The rest of this module is the EC1 foundation (a separate `_mentis/external` frame with a
+//! server-side [`Store`]); the hello carries the same validated [`Report`] instead, so the
+//! store, outbox and frame reader are not wired.
 //!
 //! Integration contract: only an authenticated/admitted link calls `Store::link`; keep its
 //! returned key private to that connection. Intercept exactly `METHOD` before ACP forwarding,
@@ -13,20 +29,23 @@
 //! subprocess confinement; no adapter is enabled by this foundation. Config admission requires
 //! operator authority plus ownership/ACL checks in the lifecycle owner, not a browser path.
 pub mod config;
+pub mod export;
+pub mod manifests;
 pub mod paths;
 pub mod process;
 pub mod types;
 
-use config::Descriptor;
+use config::{Binding, Descriptor};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io::Write,
+    path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use types::*;
@@ -331,6 +350,14 @@ pub struct Budget {
     rows: usize,
 }
 impl Budget {
+    /// One cycle's allowance from `now`: [`CYCLE_DEADLINE`], [`MAX_INPUT`] bytes, [`MAX_ROWS`] rows.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            deadline: now + CYCLE_DEADLINE,
+            input: 0,
+            rows: 0,
+        }
+    }
     /// Charge before accepting input or extending output; failure consumes the cycle budget.
     pub fn charge(&mut self, bytes: usize, rows: usize, now: Instant) -> Result<(), Error> {
         self.input = self.input.saturating_add(bytes);
@@ -342,5 +369,116 @@ impl Budget {
             return Err(Error::Limit);
         }
         Ok(())
+    }
+}
+
+/// The four exports one external-activity root holds: source id, label, adapter. The labels are
+/// this code's own words, never a file's.
+pub const ROOT_SOURCES: [(&str, &str, Adapter); 4] = [
+    ("lanes", "Lanes", Adapter::GitV1),
+    ("jobs", "Job logs and scripts", Adapter::JobIndexV1),
+    ("cli", "CLI sessions", Adapter::CliIndexV1),
+    ("releases", "Releases", Adapter::ReleaseIndexV1),
+];
+
+/// The bindings of one machine's external-activity root.
+pub fn root_bindings(root: &Path) -> Vec<Binding> {
+    ROOT_SOURCES
+        .iter()
+        .map(|(id, label, adapter)| Binding {
+            source_id: (*id).into(),
+            label: (*label).into(),
+            adapter: *adapter,
+            root: root.to_path_buf(),
+        })
+        .collect()
+}
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// The longest one collection is waited for before it is reported `{"rejected": "timeout"}`:
+/// the cycle's cooperative deadline and a margin (a blocked filesystem call is not preemptible).
+pub const READ_LIMIT: Duration = Duration::from_secs(12);
+
+/// One bounded read off the async workers: `read`'s value, `{"rejected": "timeout"}` when it
+/// takes longer than `limit`, or `{"rejected": "busy"}` while an earlier read that timed out is
+/// still blocked (so a hung mount never piles up threads). Used by a node and by the server for
+/// its own machine; neither waits on it for anything else.
+pub async fn bounded_read<F>(
+    in_flight: &Arc<AtomicBool>,
+    limit: Duration,
+    read: F,
+) -> serde_json::Value
+where
+    F: FnOnce() -> serde_json::Value + Send + 'static,
+{
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return serde_json::json!({"rejected": "busy"});
+    }
+    let flag = in_flight.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let value = read();
+        flag.store(false, Ordering::Release);
+        value
+    });
+    match tokio::time::timeout(limit, task).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(_)) => {
+            in_flight.store(false, Ordering::Release);
+            serde_json::json!({"rejected": "unavailable"})
+        }
+        Err(_) => serde_json::json!({"rejected": "timeout"}),
+    }
+}
+
+/// One bounded, read-only collection of `root`'s four exports, as one validated report. The order
+/// of the sources is fixed and the budget is shared: past it, later sources say `truncated` or
+/// `timeout`, never an empty success. Blocking: call it off the async workers.
+pub fn collect_root(root: &Path) -> Report {
+    let mut budget = Budget::new(Instant::now());
+    let observed_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let native = std::collections::BTreeSet::new();
+    let sources = root_bindings(root)
+        .iter()
+        .map(|binding| manifests::collect(binding, &mut budget, observed_at, &native))
+        .collect();
+    Report {
+        format: 1,
+        sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1,
+        sources,
+    }
+}
+
+/// `collect_root` as the JSON a hello carries; a report that does not validate (it always should)
+/// is carried as `{"rejected": "malformed"}`, never as a partial one.
+pub fn collect_root_value(root: &Path) -> serde_json::Value {
+    let report = collect_root(root);
+    match report.validate().map(|()| serde_json::to_value(&report)) {
+        Ok(Ok(value)) => value,
+        _ => serde_json::json!({"rejected": "malformed"}),
+    }
+}
+
+/// What a server keeps of the `external` a node's hello carried: the report when it validates in
+/// full and fits [`MAX_FRAME`], else `{"rejected": ...}` with no part of it. `null` (no root
+/// configured) stays `null`; an absent key (a node of an earlier build) stays absent.
+pub fn admit(carried: &serde_json::Value) -> serde_json::Value {
+    if carried.is_null() {
+        return serde_json::Value::Null;
+    }
+    let fits = serde_json::to_vec(carried).is_ok_and(|bytes| bytes.len() <= MAX_FRAME);
+    if !fits {
+        return serde_json::json!({"rejected": "limit"});
+    }
+    match serde_json::from_value::<Report>(carried.clone()) {
+        Ok(report) if report.validate().is_ok() => {
+            serde_json::to_value(&report).unwrap_or(serde_json::Value::Null)
+        }
+        _ => serde_json::json!({"rejected": "malformed"}),
     }
 }

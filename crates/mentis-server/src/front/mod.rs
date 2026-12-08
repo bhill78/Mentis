@@ -288,7 +288,13 @@ pub struct Shared {
     source_writes: Arc<crate::source_write::InFlight>,
     /// Bounded build/test jobs queued and running on linked nodes (`jobs.rs`).
     pub(crate) jobs: Arc<jobs::Jobs>,
+    /// This server's own machine's external activity (`MENTIS_EXTERNAL_ROOT`,
+    /// `mars/external`): the root, and the last bounded read of it with when it was made.
+    pub(crate) external_local: Option<(PathBuf, HeldExternal)>,
 }
+
+/// The server's own machine's last external-activity read: when (seconds), and the report.
+pub(crate) type HeldExternal = Arc<std::sync::Mutex<Option<(f64, serde_json::Value)>>>;
 
 impl Shared {
     /// Whether this boot has selected the native production dispatcher.
@@ -489,6 +495,7 @@ impl Running {
             });
         }
         let log = spawn_latency_log(shared.clone());
+        let external = spawn_external_local(shared.clone());
         let mirror = shared.mirror.clone();
         let mirroring = tokio::spawn(async move { mirror.run().await });
         spawn_reread(shared.clone());
@@ -517,6 +524,9 @@ impl Running {
             say("stopping: the drain limit passed with calls still in hand; they are cut");
         }
         log.abort();
+        if let Some(external) = external {
+            external.abort();
+        }
         mirroring.abort();
         if let Err(error) = due.await {
             say(&format!(
@@ -786,6 +796,19 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         source_runs: Arc::new(crate::source_runs::Runs::production()),
         source_writes: Arc::default(),
         jobs: Arc::default(),
+        external_local: match std::env::var_os(EXTERNAL_ROOT_ENV).map(PathBuf::from) {
+            Some(root) if crate::mars::external::paths::valid_root(&root) => {
+                say(&format!("external activity: this machine's root is {}", root.display()));
+                Some((root, Arc::default()))
+            }
+            Some(_) => {
+                say(&format!(
+                    "external activity: {EXTERNAL_ROOT_ENV} is not an absolute path of plain directory names; not read"
+                ));
+                None
+            }
+            None => None,
+        },
     });
     // THE KEPT CURRENT WORK (`mentis_ops::current_work`): built from the record now, on a thread of
     // its own, and brought up to date as readers ask or every `MAINTAIN` -- Python's approved
@@ -864,6 +887,32 @@ fn dispatch_setting(value: Option<&str>) -> Result<bool, String> {
             crate::launch::DISPATCH_ENV
         )),
     }
+}
+
+/// The server's own machine's external-activity root (`mars/external`): unset, none is read.
+pub const EXTERNAL_ROOT_ENV: &str = "MENTIS_EXTERNAL_ROOT";
+
+/// Read this machine's external-activity exports now and every `machine::REFRESH`, as a node
+/// does for its hello: bounded, read-only, off the async workers. Nothing when none is configured.
+fn spawn_external_local(shared: Arc<Shared>) -> Option<tokio::task::JoinHandle<()>> {
+    let (root, held) = shared.external_local.clone()?;
+    Some(tokio::spawn(async move {
+        let busy = Arc::new(AtomicBool::new(false));
+        loop {
+            let at_root = root.clone();
+            let read = crate::mars::external::bounded_read(
+                &busy,
+                crate::mars::external::READ_LIMIT,
+                move || crate::mars::external::collect_root_value(&at_root),
+            )
+            .await;
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
+            *held.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((at, read));
+            tokio::time::sleep(crate::mars::machine::REFRESH).await;
+        }
+    }))
 }
 
 fn spawn_latency_log(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {

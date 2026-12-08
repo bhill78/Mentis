@@ -42,6 +42,7 @@ pub mod coordinator;
 pub mod drain;
 pub mod durable;
 pub mod evidence;
+pub mod external;
 pub mod governance;
 pub mod failure;
 pub mod handoff;
@@ -2647,6 +2648,15 @@ impl Link {
                 let first = state.facts.is_none();
                 let was = commit_of(state.facts.as_ref());
                 state.facts = message.get("params").cloned();
+                // Its external activity is kept only as a whole, validated report
+                // (`external::admit`); a node of an earlier build carries none.
+                if let Some(external) = state
+                    .facts
+                    .as_mut()
+                    .and_then(|facts| facts.get_mut("external"))
+                {
+                    *external = external::admit(external);
+                }
                 state.facts_at = Some(now());
                 // A node of another build that takes updates is offered this release's binaries
                 // for its platform (`node_update.rs`); until it comes back on this build, no work

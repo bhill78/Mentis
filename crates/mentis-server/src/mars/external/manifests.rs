@@ -1,5 +1,6 @@
 //! Strict dedicated exports only. See docs/external-activity.md for producer contracts.
-//! No discovery, transcript/log/script reads, subprocesses, or native Work writes.
+//! No discovery, transcript/log/script reads, subprocesses, or native Work writes. Lanes
+//! (`git_v1`) come from the dedicated `lanes-v1.json` export too: Git is never executed.
 use super::{
     Budget,
     config::Binding,
@@ -16,7 +17,69 @@ struct Index<T> {
     format: u32,
     schema: String,
     producer: Producer,
+    // The export's own standing (`Meta`), read separately by `export_meta`.
+    #[allow(dead_code)]
+    written_at: Option<u64>,
+    #[allow(dead_code)]
+    source_state: Option<ExportState>,
+    #[allow(dead_code)]
+    truncated: Option<bool>,
+    #[allow(dead_code)]
+    more: Option<u32>,
     records: Vec<T>,
+}
+/// Whether the producer could read the source it exports: `unavailable` (not there) or
+/// `denied` (there but not readable) carry no records and are never an empty success.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Ready,
+    Unavailable,
+    Denied,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    #[allow(dead_code)]
+    format: u32,
+    #[allow(dead_code)]
+    schema: String,
+    #[allow(dead_code)]
+    producer: serde::de::IgnoredAny,
+    written_at: Option<u64>,
+    source_state: Option<ExportState>,
+    truncated: Option<bool>,
+    more: Option<u32>,
+    records: Vec<serde::de::IgnoredAny>,
+}
+/// An export's own standing, beside its records: when its producer wrote it, whether it could
+/// read its source, and whether (and by how much) its caps cut it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meta {
+    pub written_at: Option<u64>,
+    pub source_state: ExportState,
+    pub truncated: bool,
+    pub more: Option<u32>,
+}
+/// The header of an export (its records are checked by [`project`]). A source the producer
+/// could not read must carry no records; a known `more` needs `truncated`.
+pub fn export_meta(bytes: &[u8]) -> Result<Meta, Error> {
+    if bytes.len() > MAX_FILE {
+        return Err(Error::Limit);
+    }
+    let h: Header = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+    let meta = Meta {
+        written_at: h.written_at,
+        source_state: h.source_state.unwrap_or(ExportState::Ready),
+        truncated: h.truncated.unwrap_or(false),
+        more: h.more,
+    };
+    if (meta.source_state != ExportState::Ready && (!h.records.is_empty() || meta.truncated))
+        || (meta.more.is_some_and(|n| n > 0) && !meta.truncated)
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(meta)
 }
 /// Declared provenance, never authenticated producer identity. The operator admits the root.
 #[derive(Deserialize, PartialEq)]
@@ -24,6 +87,9 @@ struct Index<T> {
 enum Producer {
     ExternalLauncherV1,
     ReleaseToolV1,
+    /// `mentis-server external-export` (`export.rs`): converts a machine's own lanes, job logs,
+    /// release folders and CLI session files into these exports. Accepted for every schema.
+    MentisExportV1,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +101,7 @@ struct Job {
     duration_ms: Option<u64>,
     checks: Option<Counts>,
     diagnostic: Option<Diagnostic>,
+    updated_at: Option<u64>,
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +132,8 @@ struct Cli {
     runtime: Runtime,
     status: CliStatus,
     process: Option<Reference>,
+    version: Option<String>,
+    updated_at: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +150,17 @@ struct Release {
     id: String,
     commit: String,
     status: ReleaseStatus,
+    updated_at: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lane {
+    id: String,
+    branch: Option<String>,
+    head: Option<String>,
+    detached: bool,
+    moved_at: Option<u64>,
+    last_action: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +179,10 @@ fn parse<T: serde::de::DeserializeOwned>(
     }
     // serde_json's default recursion limit stays enabled. Do not propagate its error text.
     let index: Index<T> = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
-    if index.format != 1 || index.schema != schema || index.producer != producer {
+    if index.format != 1
+        || index.schema != schema
+        || (index.producer != producer && index.producer != Producer::MentisExportV1)
+    {
         return Err(Error::Malformed);
     }
     if index.records.len() > MAX_ROWS {
@@ -186,6 +269,7 @@ fn project_with(
                         duration_ms: j.duration_ms,
                         checks: j.checks,
                         diagnostic: diag,
+                        updated_at: j.updated_at,
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()?)
@@ -193,6 +277,12 @@ fn project_with(
         Adapter::CliIndexV1 => {
             let clis: Vec<Cli> = parse(bytes, "cli-index-v1", Producer::ExternalLauncherV1)?;
             check_ids(clis.iter().map(|j| j.id.as_str()))?;
+            if clis
+                .iter()
+                .any(|c| c.version.as_deref().is_some_and(|v| !safe_version(v)))
+            {
+                return Err(Error::Malformed);
+            }
             Ok(clis
                 .into_iter()
                 .map(|j| {
@@ -210,6 +300,8 @@ fn project_with(
                         runtime: j.runtime,
                         status,
                         process,
+                        version: j.version,
+                        updated_at: j.updated_at,
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()?)
@@ -235,11 +327,37 @@ fn project_with(
                             ReleaseStatus::Installed => Status::Installed,
                         },
                         basis: Basis::ProducerReported,
+                        updated_at: r.updated_at,
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()?)
         }
-        Adapter::GitV1 => Err(Error::Unsupported),
+        Adapter::GitV1 => {
+            let lanes: Vec<Lane> = parse(bytes, "lane-index-v1", Producer::MentisExportV1)?;
+            check_ids(lanes.iter().map(|l| l.id.as_str()))?;
+            if lanes.iter().any(|l| {
+                l.head.as_deref().is_some_and(|h| !commit(h))
+                    || l.branch.as_deref().is_some_and(|b| !safe_branch(b))
+                    || l.last_action.as_deref().is_some_and(|a| !safe_action(a))
+                    || (l.detached && l.branch.is_some())
+            }) {
+                return Err(Error::Malformed);
+            }
+            Ok(lanes
+                .into_iter()
+                .map(|l| {
+                    charge_row()?;
+                    Ok(Record::Git {
+                        id: l.id,
+                        branch: l.branch,
+                        head: l.head,
+                        detached: l.detached,
+                        moved_at: l.moved_at,
+                        last_action: l.last_action,
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?)
+        }
     }
 }
 
@@ -274,22 +392,40 @@ pub fn collect(
         state: SourceState::Ready,
         truncated: false,
         more: None,
+        export_age_s: None,
         records: Vec::new(),
     };
     let result = (|| {
         binding.descriptor().validate()?;
-        if binding.adapter == Adapter::GitV1 {
-            return Err(Error::Unsupported);
-        }
         budget.charge(MAX_FILE, 0, Instant::now())?;
         let root = MetadataRoot::open(&binding.root)?;
-        let bytes = root.read(binding.adapter)?;
+        let (bytes, modified) = root.read_aged(binding.adapter)?;
         budget.charge(0, 0, Instant::now())?;
+        let meta = export_meta(&bytes)?;
+        // How old the export itself is, by this machine's clock: its producer's `written_at`,
+        // else the file's modification time. A stopped producer's export ages; never "fresh".
+        let written = meta.written_at.or_else(|| {
+            modified
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+        });
+        report.export_age_s = written.map(|w| observed_at.saturating_sub(w));
+        match meta.source_state {
+            ExportState::Unavailable => return Err(Error::Unavailable),
+            ExportState::Denied => return Err(Error::Denied),
+            ExportState::Ready => {}
+        }
         // Charge each row before any PID query/output. A failed source is atomic: no partial
         // prefix can look complete, and the cycle cannot query more than its row allowance.
         report.records = project_with(binding.adapter, &bytes, native_job_ids, &mut || {
             budget.charge(0, 1, Instant::now())
         })?;
+        if meta.truncated {
+            // The producer's own caps cut this export: say so, with how many when it knows.
+            report.state = SourceState::Truncated;
+            report.truncated = true;
+            report.more = meta.more;
+        }
         Ok(())
     })();
     if let Err(e) = result {

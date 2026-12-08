@@ -2,7 +2,7 @@
 //! credential/session projection, or write. The registered FluidGet door owns authentication.
 //! Work is read from the existing kept model, not re-discovered by scanning history.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use mentis_ops::ReadClass;
@@ -25,6 +25,33 @@ pub const OFFSET_MOST: usize = 10_000;
 pub const DETAIL_MOST: usize = 12;
 pub const RESPONSE_MOST: usize = 4 * 1024 * 1024;
 const AUX_MOST: usize = 500;
+/// Conversation names read beyond the conversation list, per snapshot.
+const NAMES_MOST: usize = 256;
+/// The most items whose owed expectations one snapshot reads (owner feedback 2026-12-07): only
+/// Work that waits on the viewer or carries an open decision is read, each through the trunk's
+/// own `you_owe` (`work_items::trunk_status_json`), so the inspector can offer exactly what the
+/// owner owes on it.
+const OWED_MOST: usize = 32;
+const OWED_ROWS: usize = 32;
+
+/// What the viewer owes under this Work, as the trunk status words it (`you_owe.value`): rows of
+/// `{expectation, expects, turn, number, conversation, asked_by, asked_by_alias, because, ...}`.
+/// `Null` where it could not be read: absent is never said as nothing owed.
+fn owed_of(context: &Context, id: &str, viewer: Option<&str>, now: f64) -> Value {
+    let Ok(mut scope) = context.record.read_scope(ReadClass::Foreground) else {
+        return Value::Null;
+    };
+    match crate::work_items::trunk_status_json(scope.as_mut(), &context.brain, id, viewer, now, None) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) => match v["you_owe"]["value"].as_array() {
+                Some(rows) => Value::Array(rows.iter().take(OWED_ROWS).cloned().collect()),
+                None => Value::Null,
+            },
+            Err(_) => Value::Null,
+        },
+        Err(_) => Value::Null,
+    }
+}
 
 /// Held, native observations supplied by the connection after the FluidGet door. None means
 /// unreported, Some(empty) means observed empty. Never pass owner/security session rows here.
@@ -36,6 +63,104 @@ pub struct LiveSources {
     pub execution: Option<Value>,
     pub capacity: Option<Value>,
     pub nodes: Option<Vec<Value>>,
+    /// External activity per machine, as held (`mars/external`): [{node, machine, flavour,
+    /// linked, received_at, external}], where `external` is a validated report, `null` (no root
+    /// configured there), `{"rejected": ..}`, or absent (that build carries none). None: unreported.
+    pub external: Option<Vec<Value>>,
+}
+
+/// After how long since it arrived a machine's external report is stale: as its measurement.
+pub const EXTERNAL_STALE_AFTER_S: f64 = 300.0;
+/// The most bytes of external sources one snapshot carries, within the snapshot's own budget;
+/// past it, further sources are left out and the view says so (`truncated`, `omitted_sources`).
+pub const EXTERNAL_MOST: usize = 1024 * 1024;
+const EXTERNAL_ADAPTERS: [&str; 4] = ["git_v1", "job_index_v1", "cli_index_v1", "release_index_v1"];
+
+/// The External Coordinator view: per machine, whether and how freshly it reported, and each
+/// reported source with its age. Only fields of the validated report pass; absence stays absence.
+pub fn external_view(external: Option<&[Value]>, now: f64) -> Value {
+    let Some(rows) = external else {
+        return json!({"format": 1, "state": "unavailable"});
+    };
+    let mut machines = Vec::new();
+    let mut sources = Vec::new();
+    let (mut carried_bytes, mut omitted) = (0usize, 0usize);
+    for row in rows.iter().take(AUX_MOST) {
+        let node = text(&row["node"]);
+        if node.is_empty() {
+            continue;
+        }
+        let machine = row["machine"]
+            .as_str()
+            .filter(|m| !m.is_empty() && m.len() <= 128)
+            .unwrap_or(node);
+        let linked = row["linked"].as_bool() == Some(true);
+        let age = row["received_at"]
+            .as_f64()
+            .map(|at| ((now - at).max(0.0) * 10.0).round() / 10.0);
+        let freshness = match age {
+            Some(a) if a >= EXTERNAL_STALE_AFTER_S => "stale",
+            Some(_) => "fresh",
+            None => "unknown",
+        };
+        let carried = row.get("external");
+        let state = match carried {
+            _ if !linked => "offline",
+            None => "unknown",
+            Some(Value::Null) => "not_configured",
+            Some(v) if v.get("rejected").is_some() => "rejected",
+            Some(v) if v["sources"].is_array() && age.is_some() => "reported",
+            Some(_) => "unknown",
+        };
+        machines.push(json!({"node_id": node, "machine": machine, "flavour": row["flavour"],
+            "linked": linked, "state": state, "age_s": if state == "reported" { json!(age) } else { Value::Null },
+            "freshness": if state == "reported" { freshness } else { "unknown" }}));
+        if state != "reported" {
+            continue;
+        }
+        for source in array(&carried.unwrap()["sources"]).iter().take(16) {
+            if !EXTERNAL_ADAPTERS.contains(&text(&source["adapter"])) {
+                continue;
+            }
+            let label = match text(&source["source_id"]) {
+                "lanes" => "Lanes",
+                "jobs" => "Job logs and scripts",
+                "cli" => "CLI sessions",
+                "releases" => "Releases",
+                _ => "Configured source",
+            };
+            // How old the data is: the hello's age plus the export's own age when it was read
+            // (both on the reporting machine's clock). A stopped producer's export goes stale
+            // however often its node says hello.
+            let data_age = match (age, source["export_age_s"].as_u64()) {
+                (Some(a), Some(e)) => Some(a + e as f64),
+                (Some(a), None) => Some(a),
+                _ => None,
+            };
+            let data_freshness = match data_age {
+                Some(a) if a >= EXTERNAL_STALE_AFTER_S => "stale",
+                Some(_) => "fresh",
+                None => "unknown",
+            };
+            let size = serde_json::to_vec(source).map_or(usize::MAX, |b| b.len());
+            if carried_bytes.saturating_add(size) > EXTERNAL_MOST {
+                omitted += 1;
+                continue;
+            }
+            carried_bytes += size;
+            // The machine is as fresh as its oldest exported data.
+            if let (Some(m), Some(a)) = (machines.last_mut(), data_age)
+                && m["age_s"].as_f64().is_none_or(|old| a > old)
+            {
+                m["age_s"] = json!(a);
+                m["freshness"] = json!(data_freshness);
+            }
+            sources.push(json!({"node_id": node, "machine": machine, "label": label,
+                "age_s": data_age, "freshness": data_freshness, "report": source}));
+        }
+    }
+    json!({"format": 1, "state": "ready", "machines": machines, "sources": sources,
+        "truncated": omitted > 0, "omitted_sources": omitted})
 }
 
 fn jobs_index(jobs: Option<&Value>) -> Value {
@@ -110,7 +235,7 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
     // This host's existence is observed by this process, even before MARS reports its catalogue.
     machines.push(json!({"id":"mentis-primary-server","name":"Mentis Server Host","role":"Primary Mentis Server & Coordinator Host",
         "connectivity":{"status":"connected","draining":server["draining"]},
-        "release":{"commit":server["code"]["commit"]},"hardware":{"cpus":null,"memory_mb":null},
+        "release":{"commit":server["code"]["commit"],"version":if server["release"]["version"].is_string() {&server["release"]["version"]} else {&server["release"]["release"]}},"hardware":{"cpus":null,"memory_mb":null},
         "allocated":{"kind":"agent_runs","slots_used":working.and_then(|w|w["open"].as_array()).map(Vec::len)},
         "measured":{"cpu_pct":null,"ram_pct":null,"local_llm_loaded_ram_mb":loaded_mb("loadedMemoryBytes"),
             "local_llm_loaded_vram_mb":loaded_mb("loadedVramBytes")},"runtimes":runtimes,"local_models":models,
@@ -141,7 +266,8 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
             None => "unknown",
         };
         machines.push(json!({"id":id,"name":n.get("label").filter(|v|v.is_string()).unwrap_or(&n["node"]),
-            "role":"Execution Node","connectivity":{"status":status},"release":{"commit":facts["build"]["commit"]},
+            "role":"Execution Node","connectivity":{"status":status},"release":{"commit":if facts["build"]["commit"].is_string() {&facts["build"]["commit"]} else {&facts["commit"]},
+                "version":if facts["build"]["release"].is_string() {&facts["build"]["release"]} else {&facts["release"]}},
             "hardware":{"os":jobs["platform"],"cpus":jobs["cpus"],"job_memory_cap_mb":jobs["memoryMb"]},
             "allocated":{"kind":"job_slots","slots_total":slots,"slots_used":used,"cpus_total":jobs["cpus"],
                 "cpus_used":cpu_used,"slots_pct":slots.filter(|s|*s>0).zip(used).map(|(s,u)|u as f64/s as f64*100.0)},
@@ -152,6 +278,144 @@ fn machines(live: &LiveSources, working: Option<&Value>, index: &Value) -> Value
         "held_for_owner_jobs":live.jobs.as_ref().map(|j|array(&j["held_for_owner"]).iter().take(AUX_MOST).map(|j|json!({"operation":j["operation"]})).collect::<Vec<_>>()),
         "sources":{"nodes_reported":live.nodes.is_some(),"jobs_reported":live.jobs.is_some(),
             "runtime_catalogue_reported":live.execution.is_some(),"capacity_reported":live.capacity.is_some()}})
+}
+
+/// Groups every board needs whole: work that still needs someone, and work returned without a
+/// met outcome (the original classifies these as Verification, Blocked or Ended, so they carry
+/// review and blocker signals). Only `completed` is history and paged.
+pub const OPEN_GROUPS: [&str; 4] = ["needs_you", "in_flight", "returned", "unknown"];
+/// How many open items one snapshot carries. Beyond it the remainder is declared, never dropped
+/// silently (`pagination.open_omitted` and a warning).
+pub const OPEN_MOST: usize = 500;
+
+/// The left-out buckets, in rank order. Their names say what the board itself would show.
+pub const SIGNAL_BUCKETS: [&str; 7] = [
+    "needs_you",
+    "moving",
+    "owed",
+    "blocked",
+    "returned_not_met",
+    "ended",
+    "not_started_or_parked",
+];
+
+/// How much an open item signals, lowest first, for choosing which open items a bounded snapshot
+/// keeps. It is the board's OWN classification ([`derive::classify_wait_state`], as the snapshot
+/// assigns it, without enrichment), so a wider window never shows less of what the board counts:
+/// Needs You / owner; Active / moving; Review / dependency (owed); Blocked; returned without its
+/// outcome met; other Completed / Ended; then Queued / not started / parked.
+pub fn open_signal(v: &Value) -> u8 {
+    let (category, _, _) = derive::classify_wait_state(v, None, &json!({}), &json!({}));
+    match category.as_str() {
+        _ if text(&v["group"]) == "needs_you" => 0,
+        "owner_intervention" => 0,
+        "active_execution" => 1,
+        "review_waiting" | "dependency_waiting" => 2,
+        "infra_blocker" => 3,
+        "completed_ended"
+            if text(&v["group"]) == "returned"
+                || matches!(
+                    text(&v["state"]),
+                    "returned" | "claimed-not-met" | "claimed-partly"
+                ) =>
+        {
+            4
+        }
+        "completed_ended" => 5,
+        _ => 6,
+    }
+}
+
+/// D1: the board read pages HISTORY only. The first page carries every open item in the window
+/// (up to [`OPEN_MOST`], the rest declared) plus `limit` completed items from `offset`; later
+/// pages carry history only. When the open bound applies, the open items kept are the most
+/// signalling ones ([`open_signal`], native order within a rank), never simply the first in
+/// native order. Items are emitted in native order (GROUPS: needs_you, in_flight, completed,
+/// returned, unknown), so history is not necessarily after every open item.
+pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Value) {
+    let is_open = |v: &Value| OPEN_GROUPS.contains(&text(&v["group"]));
+    let open: Vec<usize> = (0..all.len()).filter(|i| is_open(&all[*i])).collect();
+    let open_total = open.len();
+    let history_total = all.len() - open_total;
+    let open_kept = if offset == 0 {
+        open_total.min(OPEN_MOST)
+    } else {
+        0
+    };
+    let mut ranked = open.clone();
+    ranked.sort_by_key(|i| open_signal(&all[*i])); // stable: native order within a rank
+    let kept: BTreeSet<usize> = ranked.into_iter().take(open_kept).collect();
+    let mut omitted_by_signal = [0usize; SIGNAL_BUCKETS.len()];
+    for i in &open {
+        if offset == 0 && !kept.contains(i) {
+            omitted_by_signal[open_signal(&all[*i]) as usize] += 1;
+        }
+    }
+    let mut history_seen = 0;
+    let mut out = Vec::new();
+    for (i, v) in all.iter().enumerate() {
+        if is_open(v) {
+            if kept.contains(&i) {
+                out.push(v.clone());
+            }
+        } else {
+            if history_seen >= offset && history_seen < offset + limit {
+                out.push(v.clone());
+            }
+            history_seen += 1;
+        }
+    }
+    let history_returned = history_total.saturating_sub(offset).min(limit);
+    let next = offset + history_returned;
+    let page = json!({"open_total":open_total,"open_returned":open_kept,
+        "open_omitted":if offset == 0 { open_total - open_kept } else { 0 },
+        "open_omitted_by_signal":SIGNAL_BUCKETS.iter().zip(omitted_by_signal).map(|(k, n)| ((*k).to_owned(), json!(n))).collect::<serde_json::Map<_, _>>(),
+        "history_total":history_total,"history_returned":history_returned,
+        "has_more":next < history_total,
+        "next_offset":if next < history_total && next <= OFFSET_MOST { Some(next) } else { None }});
+    (out, page)
+}
+
+/// Which Work each open Needs You decision was asked under: the trunk whose tree holds the
+/// decision's expectation. A kept-model read, no history scan.
+fn decisions_under(
+    model: &mentis_ops::current_work::Model,
+    wanted: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let mut under = BTreeMap::new();
+    if wanted.is_empty() {
+        return under;
+    }
+    for trunk in model.trunks.in_order() {
+        let Some(p) = model.items.get(&trunk.id) else {
+            continue;
+        };
+        for below in &p.scope {
+            if below.act == "expectation-recorded" && wanted.contains(&below.id) {
+                under
+                    .entry(below.id.clone())
+                    .or_insert_with(|| trunk.id.clone());
+            }
+        }
+    }
+    under
+}
+
+/// The question a Needs You row asks, as the hygiene surface words it.
+fn needs_question(row: &Value) -> Value {
+    let q0 = &row["questions"][0];
+    for v in [
+        &row["question"],
+        &q0["question"],
+        &row["lead"],
+        &q0["because"],
+        &row["because"],
+    ] {
+        if v.as_str().is_some_and(|s| !s.trim().is_empty()) {
+            return v.clone();
+        }
+    }
+    Value::Null
 }
 
 fn array(v: &Value) -> &[Value] {
@@ -244,9 +508,141 @@ fn native(context: &Context, name: &str, path: &str, query: &str) -> Result<Valu
     }
 }
 
+/// What one snapshot has already read of workflows: most items share a few conversations and the
+/// same governing references, so each conversation's governing references and each reference
+/// set's names are read once per snapshot (the record does not move under one read scope).
+#[derive(Default)]
+pub struct WorkflowMemo {
+    governing: HashMap<Option<String>, Vec<String>>,
+    names: HashMap<Vec<String>, Vec<String>>,
+}
+
+/// Workflow names held across snapshots, per Brain and Work item, while the item's own record
+/// is unchanged (its last activity, state, stage and conversation) and for at most
+/// [`WORKFLOW_HELD`]: a Workflow placed on the item writes under it and changes the stamp; a change
+/// to what governs its conversation, or a renamed Workflow, is seen within that bound (disclosed in
+/// the snapshot's limitations). Only a read from the record starts a hold; using it does not extend
+/// it. Every refresh otherwise re-read every item's workflow, which dominated the snapshot's cost.
+pub const WORKFLOW_HELD: std::time::Duration = std::time::Duration::from_secs(120);
+const WORKFLOW_HELD_MOST: usize = 20_000;
+
+/// The hold itself, with the clock passed in so it can be tested.
+pub struct WorkflowHold {
+    held: HashMap<(String, String), (String, Instant, Vec<String>)>,
+    most: usize,
+}
+impl WorkflowHold {
+    pub fn new(most: usize) -> Self {
+        Self {
+            held: HashMap::new(),
+            most,
+        }
+    }
+    /// The names held for this Brain and item, if its stamp is unchanged and the hold is younger
+    /// than [`WORKFLOW_HELD`] at `now`.
+    pub fn get(&self, brain: &str, id: &str, stamp: &str, now: Instant) -> Option<Vec<String>> {
+        self.held
+            .get(&(brain.to_owned(), id.to_owned()))
+            .filter(|(s, at, _)| s == stamp && now.saturating_duration_since(*at) < WORKFLOW_HELD)
+            .map(|(_, _, names)| names.clone())
+    }
+    pub fn put(&mut self, brain: &str, id: &str, stamp: String, names: &[String], now: Instant) {
+        if self.held.len() >= self.most {
+            self.held
+                .retain(|_, (_, at, _)| now.saturating_duration_since(*at) < WORKFLOW_HELD);
+            if self.held.len() >= self.most {
+                self.held.clear();
+            }
+        }
+        self.held.insert(
+            (brain.to_owned(), id.to_owned()),
+            (stamp, now, names.to_vec()),
+        );
+    }
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+fn workflow_cache() -> &'static std::sync::Mutex<WorkflowHold> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<WorkflowHold>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::sync::Mutex::new(WorkflowHold::new(WORKFLOW_HELD_MOST)))
+}
+/// What must be unchanged for held names to stand: the item's last activity (a Workflow placed on
+/// it writes under it), state, stage and origin conversation.
+pub fn workflow_stamp(item: &Value) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        item["last_activity_at"], item["state"], item["stage"], item["origin"]["conversation"]
+    )
+}
+fn held_workflows(brain: &str, id: &str, stamp: &str) -> Option<Vec<String>> {
+    let held = workflow_cache().lock().unwrap_or_else(|e| e.into_inner());
+    held.get(brain, id, stamp, Instant::now())
+}
+fn hold_workflows(brain: &str, id: &str, stamp: String, names: &[String]) {
+    let mut held = workflow_cache().lock().unwrap_or_else(|e| e.into_inner());
+    held.put(brain, id, stamp, names, Instant::now());
+}
+
+/// The named Workflows governing one Work item, read from the record only (no drawer).
+/// Every item in a snapshot gets this, inside or outside the enrichment budget, so a board
+/// never mistakes "not read" for "no named workflow".
+fn workflow_names(
+    context: &Context,
+    scope: &mut dyn mentis_record::ReadScope,
+    id: &str,
+    memo: &mut WorkflowMemo,
+) -> Result<Vec<String>, Reply> {
+    let mut rec = crate::artifacts::Rec::reading(scope, &context.brain);
+    let act = rec
+        .act(Some(id))
+        .map_err(|_| Reply::Busy)?
+        .ok_or(Reply::Busy)?;
+    let mut refs =
+        crate::change_workflow::governed_named(&mut rec, &act).map_err(|_| Reply::Busy)?;
+    if refs.is_empty() {
+        let key = act.conversation.clone();
+        refs = match memo.governing.get(&key) {
+            Some(held) => held.clone(),
+            None => {
+                let read = mentis_ops::compose::governing_now(
+                    &mut rec.scope(),
+                    act.conversation.as_deref(),
+                    None,
+                )
+                .map_err(|_| Reply::Busy)?;
+                memo.governing.insert(key, read.clone());
+                read
+            }
+        };
+    }
+    if let Some(held) = memo.names.get(&refs) {
+        return Ok(held.clone());
+    }
+    let workflows =
+        crate::change_workflow::workflows_of(&mut rec, &refs).map_err(|_| Reply::Busy)?;
+    let mut names = Vec::new();
+    for wid in workflows.iter().take(32) {
+        if let Some(entry) = rec.entry(wid).map_err(|_| Reply::Busy)? {
+            if let Some(name) = entry.body.get("name").and_then(Py::as_str) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    memo.names.insert(refs, names.clone());
+    Ok(names)
+}
+
 /// Record-only enrichment. Never invoke the drawer projector here: it re-derives Git
 /// stages and can open a recorded repository path. The board already has the kept stage.
-fn record_summary(context: &Context, item: &Value) -> Result<Value, Reply> {
+fn record_summary(
+    context: &Context,
+    item: &Value,
+    memo: &mut WorkflowMemo,
+) -> Result<Value, Reply> {
     let id = text(&item["expectation"]);
     let mut scope = context
         .record
@@ -258,34 +654,7 @@ fn record_summary(context: &Context, item: &Value) -> Result<Value, Reply> {
         .map(value)
         .transpose()?
         .unwrap_or(Value::Null);
-    let workflows = {
-        let mut rec = crate::artifacts::Rec::reading(scope.as_mut(), &context.brain);
-        let act = rec
-            .act(Some(id))
-            .map_err(|_| Reply::Busy)?
-            .ok_or(Reply::Busy)?;
-        let mut refs =
-            crate::change_workflow::governed_named(&mut rec, &act).map_err(|_| Reply::Busy)?;
-        if refs.is_empty() {
-            refs = mentis_ops::compose::governing_now(
-                &mut rec.scope(),
-                act.conversation.as_deref(),
-                None,
-            )
-            .map_err(|_| Reply::Busy)?;
-        }
-        let refs =
-            crate::change_workflow::workflows_of(&mut rec, &refs).map_err(|_| Reply::Busy)?;
-        let mut names = Vec::new();
-        for id in refs.iter().take(32) {
-            if let Some(entry) = rec.entry(id).map_err(|_| Reply::Busy)? {
-                if let Some(name) = entry.body.get("name").and_then(Py::as_str) {
-                    names.push(name.to_owned());
-                }
-            }
-        }
-        names
-    };
+    let workflows = workflow_names(context, scope.as_mut(), id, memo)?;
     let member_ids: BTreeSet<&str> = array(&lineage["members"])
         .iter()
         .filter_map(|m| m["request"].as_str())
@@ -422,40 +791,51 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         Err(_) => return Reply::Busy,
     };
     let since = (hours > 0).then_some(now - f64::from(hours) * 3600.0);
+    // Needs You is read first: its open decisions name the Work they are asked under (D7), and
+    // every row keeps its own conversation name when the conversation list is capped (D6).
+    let needs = native(context, "needs-you-items", "/fluid/api/needs-you/items", "");
+    let decision_ids: BTreeSet<String> = needs
+        .as_ref()
+        .map(|v| {
+            array(&v["items"])
+                .iter()
+                .filter_map(|i| i["key"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    // No per-group cap: every open item in the window is applicable to every board (D1). Only
+    // history (completed/returned) is paged below.
     let asked = Asked {
         viewer: owner.as_deref(),
         conversation: None,
         completed_since: since,
         active_since: since,
-        limit: Some((offset + limit + 1) as i64),
+        limit: None,
         runtime_why_not: None,
         observes: context.current_work.observes(),
     };
-    let work = match context
+    let read = context
         .current_work
-        .current(&*context.record, WAIT, |model| overview(model, &asked))
-    {
-        Ok(Ok(py)) => match value(&py) {
-            Ok(v) => v,
+        .current(&*context.record, WAIT, |model| {
+            overview(model, &asked).map(|work| (work, decisions_under(model, &decision_ids)))
+        });
+    let (work, under) = match read {
+        Ok(Ok((py, under))) => match value(&py) {
+            Ok(v) => (v, under),
             Err(r) => return r,
         },
         _ => return Reply::Busy,
     };
     let total = work["counts"]["all"].as_u64().unwrap_or(0) as usize;
-    let raw: Vec<Value> = array(&work["items"])
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .cloned()
-        .collect();
+    let (raw, page) = page_work(array(&work["items"]), offset, limit);
     let mut warnings = Vec::new();
     let mut cut = false;
     let mut limitations: Vec<String> = vec![
         "Host OS CPU/RAM and per-node measured CPU/RAM/VRAM are unreported. Local model measurements appear only when supplied by native held capacity; no filesystem or host probe is performed.".into(),
         "Security session/device/node credentials are omitted; /api/owner/security is never called or copied.".into(),
         "Snapshot detail is record-only lineage/workflow plus held active executions. Full execution history and decision text are read through native work detail on inspection.".into(),
-        "External Coordinator collection is a separate outstanding port part; native Work does not stand for external activity.".into(),
-        "Work pages are capped at 200, enrichment at 12 items, auxiliary lists at 500, nested arrays at 32, depth at 8, and response at 4 MiB. Counts describe this page unless labelled total.".into(),
+        "External Coordinator activity is each machine's own exported metadata (lanes, job logs and scripts, CLI sessions, releases), carried by its node link or read by this server for its own machine; it is never native Work, and a machine without a report shows as such, not as zero.".into(),
+        format!("Every open Work item in the window is included (up to {OPEN_MOST}; any beyond are counted as omitted). Only completed history is paged (up to 200 per page). Enrichment covers 12 items, auxiliary lists 500, nested arrays 32, depth 8, and the response 4 MiB (external activity at most 1 MiB of it)."),
     ];
     if live.jobs.is_none()
         || live.nodes.is_none()
@@ -502,26 +882,148 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             Value::Null
         }
     };
-    let conv_map: BTreeMap<String, Value> = array(&convs["conversations"])
+    let mut conv_map: BTreeMap<String, Value> = array(&convs["conversations"])
         .iter()
         .take(AUX_MOST)
         .filter_map(|c| c["id"].as_str().map(|id| (id.to_owned(), c.clone())))
         .collect();
+    // D6: the conversation list is capped, the Brain may hold more. Name every conversation
+    // this snapshot shows Work or a decision from, so names and test markers never depend on
+    // whether a conversation is among the newest 500.
+    let mut unnamed: BTreeSet<String> = raw
+        .iter()
+        .filter_map(|i| i["origin"]["conversation"].as_str())
+        .filter(|c| !conv_map.contains_key(*c))
+        .map(str::to_owned)
+        .collect();
+    if let Ok(ny) = &needs {
+        for row in array(&ny["items"]).iter().take(AUX_MOST) {
+            let cid = text(&row["conversation"]);
+            if !cid.is_empty() && !conv_map.contains_key(cid) {
+                if let Some(name) = row["conversation_name"].as_str().filter(|n| !n.is_empty()) {
+                    conv_map.insert(
+                        cid.to_owned(),
+                        json!({"id":cid,"name":name,"named_outside_list":true}),
+                    );
+                    unnamed.remove(cid);
+                } else {
+                    unnamed.insert(cid.to_owned());
+                }
+            }
+        }
+    }
+    let wanted: Vec<String> = unnamed.into_iter().take(NAMES_MOST).collect();
+    for chunk in wanted.chunks(64) {
+        let ids: Vec<&str> = chunk
+            .iter()
+            .map(String::as_str)
+            .filter(|id| {
+                id.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        match native(
+            context,
+            "names",
+            "/fluid/api/names",
+            &format!("ids={}", ids.join(",")),
+        ) {
+            Ok(v) => {
+                for (cid, name) in v["names"].as_object().into_iter().flatten() {
+                    if let Some(name) = name.as_str().filter(|n| !n.is_empty()) {
+                        conv_map.insert(
+                            cid.clone(),
+                            json!({"id":cid,"name":name,"named_outside_list":true}),
+                        );
+                    }
+                }
+            }
+            Err(_) => warnings
+                .push("Some conversation names outside the 500-row list could not be read".into()),
+        }
+    }
     let conv_map = serde_json::to_value(&conv_map).expect("map serializes");
+    // D7: the open owner decisions each Work item is waiting on, with their questions.
+    let mut decisions_of: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    if let Ok(ny) = &needs {
+        let mut loose: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for row in array(&ny["items"]) {
+            let key = text(&row["key"]);
+            if let Some(work) = under.get(key) {
+                decisions_of.entry(work.clone()).or_default().push(json!({
+                    "expectation":key,"question":needs_question(row),"answered":false,
+                    "owed_by_alias":Value::Null,"kind":row["kind"],"source":"needs_you"}));
+            } else if row["kind"] == "decision" {
+                loose
+                    .entry(text(&row["conversation"]))
+                    .or_default()
+                    .push(row);
+            }
+        }
+        // A decision asked in the Work's conversation but recorded outside its tree: linked only
+        // where that is unambiguous (one Work there owes decisions, and exactly that many are
+        // open there). Anything else stays unlinked, as it was.
+        for (conversation, rows) in loose {
+            if conversation.is_empty() {
+                continue;
+            }
+            let owing: Vec<&Value> = raw
+                .iter()
+                .filter(|i| {
+                    i["origin"]["conversation"] == conversation
+                        && i["decisions_open"].as_u64().is_some_and(|n| n > 0)
+                        && !decisions_of.contains_key(text(&i["expectation"]))
+                })
+                .collect();
+            if let [work] = owing.as_slice()
+                && work["decisions_open"].as_u64() == Some(rows.len() as u64)
+            {
+                let list = rows
+                    .iter()
+                    .map(|row| json!({"expectation":row["key"],"question":needs_question(row),"answered":false,
+                        "owed_by_alias":Value::Null,"kind":row["kind"],"source":"needs_you","linked_by":"conversation"}))
+                    .collect();
+                decisions_of.insert(text(&work["expectation"]).to_owned(), list);
+            }
+        }
+    }
+    let mut wf_scope = context.record.read_scope(ReadClass::Foreground).ok();
+    let mut memo = WorkflowMemo::default();
     let mut work_map = serde_json::Map::new();
     let mut items = Vec::new();
     let mut workflows = BTreeSet::new();
     let mut enriched = 0;
     let mut details_unavailable = 0;
+    let mut workflows_unread = 0;
+    let mut workflows_held = 0;
+    let mut owed_read = 0;
     for mut item in raw {
         let id = text(&item["expectation"]).to_owned();
+        let open_decisions = decisions_of.remove(&id).unwrap_or_default();
         let mut detail = None;
-        if enrich && enriched < DETAIL_MOST && !derive::is_load_harness_item(&item) {
+        // The original's priority: open work, or work at a stage whose detail changes its column.
+        let priority = OPEN_GROUPS.contains(&text(&item["group"]))
+            || [
+                "building",
+                "awaiting_review",
+                "ready_to_deploy",
+                "blocked",
+                "awaiting_owner",
+            ]
+            .contains(&text(&item["stage"]));
+        if enrich && priority && enriched < DETAIL_MOST && !derive::is_load_harness_item(&item) {
             enriched += 1;
-            if let Ok(mut summary) = record_summary(context, &item) {
+            if let Ok(mut summary) = record_summary(context, &item, &mut memo) {
                 for dt in summary["detached"].as_array_mut().into_iter().flatten() {
                     dt["live_job"] = job_index[text(&dt["operation"])].clone();
                 }
+                summary["decisions"] = json!(open_decisions);
+                summary["decisions_scope"] = json!(
+                    "open owner decisions from Needs You; answered decisions at native work detail"
+                );
                 detail = Some(summary);
             }
             if detail.is_none() {
@@ -529,8 +1031,14 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             }
         }
         let (column, reason) = derive::classify_kanban_column(&item, detail.as_ref(), &job_index);
+        // A detail holding only decisions classifies exactly as no detail, except that a wait
+        // on the owner is worded by the decision's own question (D7).
+        let decisions_only = json!({"decisions": open_decisions});
+        let wait_detail = detail
+            .as_ref()
+            .or((!open_decisions.is_empty()).then_some(&decisions_only));
         let (category, label, waiting) =
-            derive::classify_wait_state(&item, detail.as_ref(), &job_index, &node_labels);
+            derive::classify_wait_state(&item, wait_detail, &job_index, &node_labels);
         let duration = derive::compute_state_duration(&item, detail.as_ref(), now);
         item["is_load_harness"] = json!(derive::is_load_harness_item(&item));
         item["is_stale_work"] = json!(derive::is_stale_work(&item, &duration));
@@ -564,10 +1072,44 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             .and_then(|a| a.first())
             .cloned()
             .unwrap_or(Value::Null);
-        let names = detail
-            .as_ref()
-            .map(|d| d["workflow_names"].clone())
-            .unwrap_or(Value::Null);
+        // D2: every item's workflows are read; null only where that read failed, which a board
+        // shows as unknown, never as "no named workflow".
+        let names = match detail.as_ref().map(|d| d["workflow_names"].clone()) {
+            Some(names) if names.is_array() => names,
+            _ => {
+                let stamp = workflow_stamp(&item);
+                let held = held_workflows(context.record.corpus_id(), &id, &stamp);
+                let from_record = held.is_none();
+                workflows_held += usize::from(!from_record);
+                let mut read = held.map(Ok);
+                if read.is_none() {
+                    read = wf_scope
+                        .as_mut()
+                        .map(|scope| workflow_names(context, scope.as_mut(), &id, &mut memo));
+                }
+                if !matches!(read, Some(Ok(_))) {
+                    // A read scope is bounded; a long snapshot reopens one and asks again once.
+                    wf_scope = context.record.read_scope(ReadClass::Foreground).ok();
+                    read = wf_scope
+                        .as_mut()
+                        .map(|scope| workflow_names(context, scope.as_mut(), &id, &mut memo));
+                }
+                match read {
+                    Some(Ok(names)) => {
+                        // Only a read from the record starts (or restarts) the hold.
+                        if from_record {
+                            hold_workflows(context.record.corpus_id(), &id, stamp, &names);
+                        }
+                        json!(names)
+                    }
+                    _ => {
+                        workflows_unread += 1;
+                        Value::Null
+                    }
+                }
+            }
+        };
+        item["open_decisions"] = json!(open_decisions);
         for n in array(&names).iter().filter_map(Value::as_str) {
             workflows.insert(n.to_owned());
         }
@@ -594,6 +1136,11 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         for reason in array(&item["claim"]["reasons"]).iter().take(32) {
             blockers.push(json!({"kind":"claim_held","text":reason}));
         }
+        if detail.is_none() {
+            for decision in open_decisions.iter().take(32) {
+                blockers.push(json!({"kind":"decision_detail","text":decision["question"],"owed_by":Value::Null}));
+            }
+        }
         if let Some(d) = &detail {
             for decision in array(&d["decisions"])
                 .iter()
@@ -611,19 +1158,32 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             }
         }
         item["blockers"] = json!(blockers);
+        let waits_on_viewer = text(&item["state"]) == "waiting-on-you"
+            || text(&item["group"]) == "needs_you"
+            || item["decisions_open"].as_u64().is_some_and(|n| n > 0);
+        if waits_on_viewer && owner.is_some() && owed_read < OWED_MOST {
+            owed_read += 1;
+            item["owed"] = owed_of(context, &id, owner.as_deref(), now);
+        }
         item["detail"] = detail.unwrap_or(Value::Null);
         item["links"] = json!({"api_work_url":format!("/api/work/{id}")});
         let item = bounded(&item, 8, &mut cut);
         work_map.insert(id, item.clone());
         items.push(item);
     }
+    if workflows_held > 0 {
+        limitations.push(format!("Workflow names for {workflows_held} item(s) were reused from a read up to {} minutes old (each item's own changes are seen at once; a change to what governs a conversation, or a renamed Workflow, within that time). Open the Work detail for its current Workflow.", WORKFLOW_HELD.as_secs() / 60));
+    }
+    if workflows_unread > 0 {
+        warnings.push(format!("Workflow names could not be read for {workflows_unread} item(s); boards show their workflow as unknown"));
+    }
     if details_unavailable > 0 {
         warnings.push(format!("Detail enrichment unavailable for {details_unavailable} item(s); slim native facts remain visible"));
     }
     if items.len() > enriched {
-        limitations.push("Workflow names and active review membership are unreported outside the enrichment budget; snapshot execution rows are held active observations only. Open native work detail for full history and decision text.".into());
+        limitations.push("Active review membership and lineage timing are unreported outside the enrichment budget (open decision questions are read for every item, and workflow names are given for every item); snapshot execution rows are held active observations only. Open native work detail for full history.".into());
     }
-    let needs = match native(context, "needs-you-items", "/fluid/api/needs-you/items", "") {
+    let needs = match needs {
         Ok(mut v) => {
             let total = array(&v["items"]).len();
             let shown: Vec<Value> = array(&v["items"])
@@ -671,6 +1231,79 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             .collect::<Vec<_>>()
             .join("; ")
     );
+    if page["open_omitted"].as_u64().is_some_and(|n| n > 0) {
+        let by = &page["open_omitted_by_signal"];
+        let said: Vec<String> = SIGNAL_BUCKETS
+            .iter()
+            .filter_map(|k| {
+                by[k]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .map(|n| format!("{n} {}", k.replace('_', " ")))
+            })
+            .collect();
+        warnings.push(format!(
+            "{} open Work item(s) beyond the {OPEN_MOST}-item snapshot bound are not shown ({}); the board keeps what it ranks first (Needs You, Active, Review, Blocked, returned, ended, then queued), so counts are partial; narrow the window or use the native Work list",
+            page["open_omitted"],
+            said.join(", ")
+        ));
+    }
+    // D3: the live runs and jobs the Machines view counts, slimmed to what a wallboard shows.
+    // Run consent, workspaces and job commands/environment never leave this adapter.
+    let working_view = working.as_ref().map(|w| {
+        let open: Vec<Value> = array(&w["open"])
+            .iter()
+            .take(AUX_MOST)
+            .map(|r| {
+                let mut slim = serde_json::Map::new();
+                for key in [
+                    "run",
+                    "runtime",
+                    "started_at",
+                    "state",
+                    "words",
+                    "persona_name",
+                    "for_expectation",
+                    "expectation",
+                    "node",
+                    "at",
+                ] {
+                    if let Some(v) = r.get(key).filter(|v| v.is_string() || v.is_number()) {
+                        slim.insert(key.to_owned(), v.clone());
+                    }
+                }
+                Value::Object(slim)
+            })
+            .collect();
+        json!({"open":open,"ended_count":array(&w["ended"]).len(),"draining":w["draining"]})
+    });
+    let jobs_view = live.jobs.as_ref().map(|_| {
+        let mut by_state = json!({"running":[],"queued":[],"held_for_owner":[]});
+        for job in job_index.as_object().into_iter().flat_map(|m| m.values()) {
+            let mut job = job.clone();
+            job["node_label"] = node_labels
+                .get(text(&job["node"]))
+                .cloned()
+                .unwrap_or(job["node"].clone());
+            if let Some(list) = by_state[text(&job["job_state"])].as_array_mut() {
+                list.push(job);
+            }
+        }
+        by_state
+    });
+    // Per conversation: how much Work this snapshot holds from it, as the original's rail reads.
+    let mut per_conv: BTreeMap<&str, (usize, usize, usize, bool)> = BTreeMap::new();
+    for item in &items {
+        let cid = text(&item["origin"]["conversation"]);
+        if cid.is_empty() {
+            continue;
+        }
+        let row = per_conv.entry(cid).or_insert((0, 0, 0, true));
+        row.0 += 1;
+        row.1 += usize::from(item["wait_category"] == "active_execution");
+        row.2 += usize::from(item["wait_category"] == "infra_blocker");
+        row.3 &= item["is_load_harness"] == true;
+    }
     let mut counts = BTreeMap::<String, usize>::new();
     for item in &items {
         *counts
@@ -684,6 +1317,22 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             let mut c = bounded(c, 8, &mut cut);
             c["post_count"] = c["turns"].clone();
             c["last_activity_ts"] = json!(derive::parse_timestamp_s(&c["last_activity"]));
+            let name = text(&c["name"]).to_owned();
+            let (work, active, blocked, all_harness) = per_conv
+                .get(text(&c["id"]))
+                .copied()
+                .unwrap_or((0, 0, 0, false));
+            c["work_count"] = json!(work);
+            c["active_work_count"] = json!(active);
+            c["blocked_work_count"] = json!(blocked);
+            c["is_load_harness"] = json!(
+                (work > 0 && all_harness)
+                    || derive::is_load_harness_item(
+                        &json!({"title":name,"origin":{"conversation_name":name}})
+                    )
+            );
+            c["is_test_marked"] =
+                json!(!derive::detect_test_markers(&[&name], &markers).is_empty());
             c
         })
         .collect();
@@ -693,7 +1342,9 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         .map(|p| json!({"id":p.get("id").or_else(||p.get("participant")),"alias":p["alias"]}))
         .collect();
     let brain_id = context.record.corpus_id();
-    let inventory = bounded(&machines(&live, working.as_ref(), &job_index), 8, &mut cut);
+    let mut inventory = machines(&live, working.as_ref(), &job_index);
+    inventory["node_labels"] = node_labels.clone();
+    let inventory = bounded(&inventory, 8, &mut cut);
     if cut {
         limitations.push("Some nested evidence was truncated to the snapshot bounds; native work detail retains the complete record.".into());
     }
@@ -704,6 +1355,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     {
         warnings.push("Auxiliary metadata is capped at 500 rows; use native conversation/participant lists for the remainder".into());
     }
+    let external = external_view(live.external.as_deref(), now);
     let instance = context
         .brain_key
         .as_ref()
@@ -711,18 +1363,54 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         .and_then(|k| k.as_deref())
         .and_then(|k| k.rsplit_once('@'))
         .map(|(_, i)| i);
-    response(
-        200,
-        json!({"meta":{"fetched_at":jiff::Timestamp::now().to_string(),"instance_id":instance.unwrap_or("unreported"),
-        "instance_name":instance.unwrap_or("Unreported"),"brain_id":brain_id,"brain_name":brain_id,"instance_reachable":true,
+    // D5: the Brain's own name (its corpus manifest), as Quiet's brand shows it.
+    let (corpus_name, _) = super::brain::overview_name_role(&context.brain);
+    let brain_name = corpus_name
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .map(str::to_owned);
+    let release = live.server.as_ref().map(|s| {
+        let r = &s["release"];
+        if r["version"].is_string() {
+            r["version"].clone()
+        } else {
+            r["release"].clone()
+        }
+    });
+    let mut answer = json!({"meta":{"fetched_at":jiff::Timestamp::now().to_string(),"instance_id":instance.unwrap_or("unreported"),
+        "instance_name":brain_name.as_deref().or(instance).unwrap_or("Unreported"),"brain_id":brain_id,
+        "brain_name":brain_name.as_deref().unwrap_or(brain_id),"instance_reachable":true,
         "window":window,"warnings":warnings,"limitations":limitations,"load_test_guard":guard,
-        "server":{"release":live.server.as_ref().map(|s| &s["release"]["version"]),"commit":live.server.as_ref().map(|s| &s["code"]["commit"]),"draining":live.server.as_ref().map(|s| &s["draining"])},
+        "server":{"release":release,"commit":live.server.as_ref().map(|s| &s["code"]["commit"]),"draining":live.server.as_ref().map(|s| &s["draining"])},
         "pagination":{"offset":offset,"limit":limit,"returned":items.len(),"total":total,
-            "next_offset":if offset+items.len()<total && offset+items.len()<=OFFSET_MOST {Some(offset+items.len())} else {None},"enriched":enriched,
-            "has_more":offset+items.len()<total,"offset_bound":OFFSET_MOST},
+            "open_total":page["open_total"],"open_returned":page["open_returned"],"open_omitted":page["open_omitted"],
+            "open_omitted_by_signal":page["open_omitted_by_signal"],
+            "history_total":page["history_total"],"history_returned":page["history_returned"],
+            "pages":"history","next_offset":page["next_offset"],"enriched":enriched,
+            "has_more":page["has_more"],"offset_bound":OFFSET_MOST},
         "evidence_truncated":cut},
         "mentis":{"items":items,"conversations":conversations,"participants":people,"workflows":workflows,"counts":counts,
             "native_counts":work["counts"],"scope":work["scope"],"needs_you_hygiene":hygiene,"guard":guard,
-            "machines_inventory":inventory}}),
-    )
+            "machines_inventory":inventory,"working":working_view,"jobs":jobs_view},
+        "external": external});
+    fit_external(&mut answer);
+    response(200, answer)
+}
+
+/// External activity yields first when a snapshot would pass its byte budget: its sources are
+/// left out (the view says how many), so Work is never refused for external activity.
+fn fit_external(answer: &mut Value) {
+    let size = serde_json::to_vec(&*answer).map_or(usize::MAX, |b| b.len());
+    if size <= RESPONSE_MOST {
+        return;
+    }
+    let omitted = answer["external"]["omitted_sources"].as_u64().unwrap_or(0);
+    let dropped = answer["external"]
+        .get_mut("sources")
+        .and_then(Value::as_array_mut)
+        .map(|sources| std::mem::take(sources).len() as u64);
+    if let Some(dropped) = dropped {
+        answer["external"]["truncated"] = json!(true);
+        answer["external"]["omitted_sources"] = json!(omitted + dropped);
+    }
 }

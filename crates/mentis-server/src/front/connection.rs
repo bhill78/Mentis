@@ -1371,6 +1371,17 @@ async fn request(
                 .unwrap_or(mentis_record::pyjson::Py::None);
             let server = serde_json::from_str(&shared.identity.probe(draining).dumps()).ok();
             let capacity = shared.capacity.held_report();
+            // The board shows quota as `GET /api/capacity` words it (used_fraction per live
+            // window), from the same held reading: never a probe (D4).
+            let capacity_view = shared.capacity.held_view();
+            // A paired node's own label (no digest, no credential), as the owner named it (D5).
+            let labels: std::collections::HashMap<String, serde_json::Value> = shared.mars.node_links()
+                .map(|links| links.paired())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|row| Some((row["node"].as_str()?.to_owned(), row["label"].clone())))
+                .filter(|(_, label)| label.as_str().is_some_and(|l| !l.trim().is_empty()))
+                .collect();
             let execution = shared.execution.held_backends().and_then(|backends| {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map_or(0.0, |d| d.as_secs_f64());
@@ -1380,12 +1391,44 @@ async fn request(
             });
             let nodes = shared.mars.known().into_iter().map(|(id, known)| {
                 let facts = shared.mars.remote(&id).and_then(|link| link.facts()).or(known.facts);
-                serde_json::json!({"node": id, "linked": known.linked, "facts": facts})
+                let label = labels.get(&id).cloned().unwrap_or(serde_json::Value::Null);
+                serde_json::json!({"node": id, "label": label, "linked": known.linked, "facts": facts})
             }).collect();
+            // External activity, per machine, as held: this server's own (when configured) and
+            // what each node's last hello carried (`mars/external`). Nothing is read here.
+            let mut external = vec![match &shared.external_local {
+                Some((_, held)) => {
+                    let held = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    // Before its first read the key is left out: "unknown", not "not configured".
+                    let mut row = serde_json::json!({"node": crate::mars::LOCAL,
+                        "machine": "Mentis Server Host", "linked": true});
+                    if let Some((at, report)) = held {
+                        row["received_at"] = serde_json::json!(at);
+                        row["external"] = report;
+                    }
+                    row
+                }
+                None => serde_json::json!({"node": crate::mars::LOCAL,
+                    "machine": "Mentis Server Host", "linked": true, "external": null}),
+            }];
+            for (id, known) in shared.mars.known() {
+                let facts = shared.mars.remote(&id).and_then(|link| link.facts());
+                let mut row = serde_json::json!({"node": id, "linked": known.linked && facts.is_some()});
+                if let Some(facts) = &facts {
+                    row["machine"] = facts["label"].clone();
+                    row["flavour"] = facts["flavour"].clone();
+                    row["received_at"] = facts["received_at"].clone();
+                    if let Some(carried) = facts.get("external") {
+                        row["external"] = carried.clone();
+                    }
+                }
+                external.push(row);
+            }
             Some(handlers::ops_board::LiveSources {
                 server, jobs: Some(super::jobs::view(shared)), execution,
-                capacity: capacity.map(|c| serde_json::json!({"capacity": c.as_ref()})),
+                capacity: capacity_view,
                 nodes: Some(nodes),
+                external: Some(external),
             })
         } else { None };
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.

@@ -36,7 +36,7 @@ for (const key of ['m', 'Escape', 'f']) check(monitorShortcut(key, true) === nul
 const html = renderToStaticMarkup(createElement(Monitor, { snapshot, onBack() {}, onInspect() {} }))
 check((html.match(/class="q-mon-kpi"/g) ?? []).length === 6, 'six KPIs')
 check((html.match(/class="q-mon-panel/g) ?? []).length === 18, 'six panels each have header/body')
-for (const text of ['Active Execution &amp; Live Agents', 'Actionable Owner Decisions', 'Review &amp; Verification Queue', 'Blockers &amp; Stalls', 'Linked Machines &amp; Runtimes', 'External Coordinator Activity', 'Fixture run', 'Fixture job', 'OS CPU/RAM unreported', 'External activity collection is not connected.']) check(html.includes(text), text)
+for (const text of ['Active Execution &amp; Live Agents', 'Actionable Owner Decisions', 'Review &amp; Verification Queue', 'Blockers &amp; Stalls', 'Linked Machines &amp; Runtimes', 'External Coordinator Activity', 'Fixture run', 'Fixture job', 'OS CPU/RAM unreported', 'External activity unavailable · no snapshot received.']) check(html.includes(text), text)
 check(!html.includes('test decision') && !html.includes('harness'), 'hidden records absent from rows')
 check(html.includes('data-inspect="active"'), 'work row inspect control')
 check(html.includes('0/3'), 'allocated is separate from measured')

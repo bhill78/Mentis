@@ -25,3 +25,9 @@
 .q-shell .q-ops-external .q-ext-details dd { margin: 0; overflow-wrap: anywhere; }
 .q-shell .q-ops-external .q-ext-boundary { font-size: 13px; }
 .q-shell .q-ops-external p.muted { margin: 0; font-size: 11px; }
+.q-shell .q-ops-external .q-ext-machines { display: flex; flex-wrap: wrap; gap: 8px; }
+.q-shell .q-ops-external .q-ext-machine { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; font-size: 11px; color: var(--text-dim); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 6px 10px; min-width: 0; }
+.q-shell .q-ops-external .q-ext-machine strong { color: var(--text); }
+.q-shell .q-ops-external .q-ext-machine.is-reported .q-ext-state { color: var(--ext); }
+.q-shell .q-ext-summary { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.q-shell .q-ops-external .q-table td .q-pill { margin-left: 6px; }

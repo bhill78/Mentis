@@ -355,6 +355,18 @@ pub fn classify_kanban_column(
     if stage == "awaiting_review" {
         return pair("awaiting_review", "Mentis stage=awaiting_review");
     }
+    // Owner feedback 2026-12-07: an open owner decision does not stop execution. Work whose
+    // runs are still going stays in development (its decision is shown on the card and in the
+    // inspector); only work that is actually waiting moves to the owner's column.
+    if stage == "awaiting_owner"
+        && failed == 0
+        && (running > 0 || matches!(state.as_str(), "running" | "continuing"))
+    {
+        return pair(
+            "in_development",
+            format!("Mentis stage=awaiting_owner, state={state} (running; open owner decision)"),
+        );
+    }
     if stage == "awaiting_owner" {
         return if failed > 0 {
             pair(
@@ -692,9 +704,16 @@ pub fn build_needs_you_hygiene(
         };
         let conv = &conv_map[text(cid)];
         let fconv = &fconv_map[text(cid)];
+        // A row names its own conversation; that name stands where the capped list has none.
         let name = nonempty(
             &conv["name"],
-            nonempty(&fconv["name"], nonempty(cid, "(unknown conversation)")),
+            nonempty(
+                &fconv["name"],
+                nonempty(
+                    &item["conversation_name"],
+                    nonempty(cid, "(unknown conversation)"),
+                ),
+            ),
         );
         let conv_state = &fconv["state"];
         let pres = &q0["presentation_status"]["state"];
@@ -720,6 +739,7 @@ pub fn build_needs_you_hygiene(
                         && w["origin"]["conversation"] == *cid
                         && array(&w["detail"]["decisions"])
                             .iter()
+                            .chain(array(&w["open_decisions"]))
                             .any(|d| d["expectation"] == *key)
                 })
             });

@@ -44,6 +44,10 @@ fn main() -> ExitCode {
         // An execution node's side: pairing, joining, and the node link (`mars/node.rs`).
         return mentis_server::mars::node::main(&args[1..]);
     }
+    if args.first().is_some_and(|first| first == "external-export") {
+        // A machine's external-activity exports, from its own files (`mars/external/export.rs`).
+        return mentis_server::mars::external::export::main(&args[1..]);
+    }
     if args.first().is_some_and(|first| first == "node-supervise") {
         // Runs the node from its binaries root's `current`, again after each update it installs.
         return mentis_server::mars::node_update::supervise(&args[1..]);

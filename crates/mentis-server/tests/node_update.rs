@@ -443,6 +443,7 @@ async fn a_node_installs_only_an_offer_that_checks_and_then_ends_for_its_supervi
         capabilities: Vec::new(),
         jobs: None,
         binaries_root: Some(root.clone()),
+        external_root: None,
         first_redial: Duration::from_millis(50),
         most_redial: Duration::from_millis(200),
         attempts: Default::default(),

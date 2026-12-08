@@ -8,6 +8,7 @@
   },
   "include": [
     "tests/ops_*_unit.ts",
+    "tests/work_pill_unit.ts",
     "tests/quiet_magnet_exchange_authorization_unit.ts",
     "tests/entry_unit.ts",
     "tests/quiet2_needs_queue_unit.ts",
