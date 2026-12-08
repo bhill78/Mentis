@@ -289,6 +289,8 @@ pub struct PoolStats {
     /// such wait, microseconds.
     pub waited: u64,
     pub place_wait_micros_max: u64,
+    /// Scopes given past the cap to a thread already holding a place, within a deadline.
+    pub nested_past_cap: u64,
 }
 
 /// Opening a Brain. The one way to get a [`RecordReader`].

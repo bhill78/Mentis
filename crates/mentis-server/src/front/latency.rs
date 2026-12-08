@@ -123,7 +123,7 @@ impl RecordLog {
                         "cap": p.cap, "taken": p.taken, "refused": p.refused,
                         "expired": p.expired, "peak": p.peak, "in_use": p.in_use,
                         "snapshot_wait_ms_max": p.snapshot_wait_micros_max as f64 / 1000.0,
-                        "waited": p.waited, "place_wait_ms_max": p.place_wait_micros_max as f64 / 1000.0,
+                        "waited": p.waited, "place_wait_ms_max": p.place_wait_micros_max as f64 / 1000.0, "nested_past_cap": p.nested_past_cap,
                     }),
                 )
             })

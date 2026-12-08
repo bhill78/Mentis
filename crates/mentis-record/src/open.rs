@@ -255,8 +255,11 @@ thread_local! {
     /// Until when a scope asked on this thread may wait for a place in its class's pool
     /// ([`waiting_for_places_until`]); `None`: it is refused at once at the cap.
     static PLACE_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-    /// Places this thread holds now, in any pool. A thread that holds one never waits for another:
-    /// eight holders each waiting for a second place would wait for each other.
+    /// Places this thread holds now, in any pool. Within a deadline, a thread that holds one is
+    /// given another past the cap rather than made to wait: eight holders each waiting for a second
+    /// place would wait for each other until the deadline (measured: every board read took 8 s).
+    /// So the cap counts the requests reading at once; a request's own nested scopes ride on its
+    /// place.
     static HELD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
@@ -289,6 +292,8 @@ pub(crate) struct Counted {
     /// Scopes that waited for a place, and the longest wait, microseconds.
     waited: AtomicU64,
     wait_micros_max: AtomicU64,
+    /// Nested scopes given past the cap to a thread already holding a place.
+    nested: AtomicU64,
     taken: AtomicU64,
     refused: AtomicU64,
     expired: AtomicU64,
@@ -347,10 +352,14 @@ impl Shared {
         let held = {
             let mut pool = self.pool(class);
             let mut began: Option<Instant> = None;
+            let nested = HELD.with(std::cell::Cell::get) > 0;
             while pool.in_use >= READER_CAPS[at].1 {
                 let deadline = PLACE_DEADLINE.with(std::cell::Cell::get);
+                if deadline.is_some() && nested {
+                    self.counted[at].nested.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
                 let left = deadline
-                    .filter(|_| HELD.with(std::cell::Cell::get) <= 0)
                     .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                     .filter(|left| !left.is_zero());
                 let Some(left) = left else {
@@ -420,6 +429,7 @@ impl Shared {
                     in_use,
                     snapshot_wait_micros_max: counted.snapshot_wait_micros_max.load(Ordering::Relaxed),
                     waited: counted.waited.load(Ordering::Relaxed),
+                    nested_past_cap: counted.nested.load(Ordering::Relaxed),
                     place_wait_micros_max: counted.wait_micros_max.load(Ordering::Relaxed),
                 }
             })

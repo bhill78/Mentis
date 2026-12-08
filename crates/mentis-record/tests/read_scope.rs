@@ -385,8 +385,8 @@ fn a_full_pool_is_waited_for_until_the_deadline_and_no_longer() {
     let stats = reader.pool_stats().unwrap();
     let fg = stats.iter().find(|p| p.class == "foreground").unwrap();
     assert!(fg.waited >= 1 && fg.refused >= 2, "{fg:?}");
-    // a thread holding a place does not wait for a second one (eight holders would wait for each
-    // other): it is refused at once even with a deadline
+    // a thread holding a place is given a second past the cap at once, within a deadline (eight
+    // holders waiting for each other would wait until it); without one, refused as ever
     drop(held);
     let (got, took) = std::thread::spawn({
         let reader = reader.clone();
@@ -396,14 +396,19 @@ fn a_full_pool_is_waited_for_until_the_deadline_and_no_longer() {
                 .collect();
             let asked = Instant::now();
             let got = mentis_record::waiting_for_places_until(Instant::now() + Duration::from_secs(5), || {
-                reader.read_scope(ReadClass::Foreground).map(|_| ())
+                reader.read_scope(ReadClass::Foreground).map(|mut s| count_entries(s.as_mut()))
             });
+            let took = asked.elapsed();
+            assert!(reader.read_scope(ReadClass::Foreground).is_err(), "no deadline: at the cap");
             drop(mine);
-            (got, asked.elapsed())
+            (got, took)
         }
     })
     .join()
     .unwrap();
-    assert!(got.is_err());
-    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert_eq!(got, Ok(Ok(3)));
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    let stats = reader.pool_stats().unwrap();
+    let fg = stats.iter().find(|p| p.class == "foreground").unwrap();
+    assert_eq!(fg.nested_past_cap, 1, "{fg:?}");
 }
