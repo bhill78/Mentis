@@ -215,7 +215,10 @@ def outstanding(cv, cid) -> dict:
         model = kept.current(wait_s=0)
     except cw.NotReady as exc:
         return {"outstanding_work": [], "outstanding_work_why_not": str(exc)}
-    listed = model.order(model.of(cid).values())
+    # WORK IN ITS OWN RIGHT ONLY (`work.is_trunk`): the model also holds each
+    # delegated request as an Operations Work item; it is its parent's to
+    # carry, never a brief's outstanding work (ops-delegated review B1)
+    listed = cw.own_right(model, cv, model.order(model.of(cid).values()))
     out = [{"id": i["expectation"], "title": i.get("title") or i["expectation"]}
            for i in listed if i.get("objective_met") is not True]
     # AN EARLIER ROUND THE OWNER HAS SINCE REPLIED PAST says so (continuity

@@ -283,7 +283,11 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
 fn listed(model: &Model, conversation: &str, observes: bool) -> Result<Vec<Py>, String> {
     let mut items = Vec::new();
     for (position, act) in model.trunks.in_order().enumerate() {
-        if act.conversation.as_deref() != Some(conversation) {
+        // WORK IN ITS OWN RIGHT ONLY (`work.is_trunk`): the model also holds each delegated
+        // request as an Operations Work item; it is its parent's to carry, never a brief's
+        // outstanding work (ops-delegated review B1). Its place in the order is kept.
+        if act.conversation.as_deref() != Some(conversation) || !model.trunks.in_own_right(&act.id)
+        {
             continue;
         }
         match model.items.get(&act.id) {
@@ -326,7 +330,8 @@ pub(crate) fn new_requests(
                 act.is("expectation-recorded")
                     && conversation.is_none_or(|cid| act.conversation.as_deref() == Some(cid))
                     && !held.contains(&act.id)
-                    && trunks.contains(&act.id)
+                    // work of its own (`CurrentWork.standing`'s `_in_own_right`)
+                    && trunks.in_own_right(&act.id)
             })
             .collect(),
     ))

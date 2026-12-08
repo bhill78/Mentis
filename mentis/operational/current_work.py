@@ -1110,10 +1110,10 @@ class CurrentWork:
                 for a in got[1] if a["act"] == "expectation-recorded"
                 and a["id"] not in model.items
                 and (cid is None or a.get("conversation") == cid)
-                # ONLY WORK ITEMS, by the overview's own rule: not a
-                # decision or an input (`work.is_work_item`; a delegated
-                # child is one)
-                and _is_trunk(self.cv, a)]
+                # ONLY WORK OF ITS OWN, by `work.is_trunk`: not a delegated
+                # child, a decision or an input (re-review; ops-delegated
+                # review B1 -- an agent's brief is not the Operations list)
+                and _in_own_right(self.cv, a)]
         return out
 
     def _caught_up(self, target, observed=None, asked_at=None) -> bool:
@@ -1185,6 +1185,26 @@ def forget() -> None:
     """Drop every kept model (tests; a model is only ever derived)."""
     with _MODELS_LOCK:
         _MODELS.clear()
+
+
+def _in_own_right(cv, act) -> bool:
+    """`work.is_trunk`: what an agent's brief lists as outstanding work. An
+    act whose standing cannot be read is listed, as `_is_trunk` lists it."""
+    from mentis.operational.work import is_trunk
+    try:
+        return is_trunk(cv, act)
+    except Exception:                                     # noqa: BLE001
+        return True
+
+
+def own_right(model, cv, items):
+    """Of `items` (the kept model's WorkItems), those that are work in their
+    own right (`work.is_trunk`): what a brief lists. The kept model holds a
+    delegated child as an Operations Work item too (`work.is_work_item`);
+    it stays its parent's to carry in an agent's outstanding work."""
+    return [i for i in items
+            if (a := model.trunks.get(i["expectation"])) is None
+            or _in_own_right(cv, a)]
 
 
 def _is_trunk(cv, act) -> bool:

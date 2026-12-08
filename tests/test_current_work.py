@@ -485,7 +485,7 @@ def test_a_form_answer_rebuilds_so_input_readiness_is_current():
         assert kind in cw.REBUILDS and kind not in cw.PLACED, kind
 
 
-def test_only_work_items_are_listed_as_just_recorded(world, runs):
+def test_only_work_of_its_own_is_listed_as_just_recorded(world, runs):
     from mentis.core.orientation import outstanding
     cv = world["cv"]
     cid = a_conversation(world)
@@ -509,6 +509,27 @@ def test_only_work_items_are_listed_as_just_recorded(world, runs):
     finally:
         kept._updating.release()
     assert parent in got
-    # a delegated child is a Work item of its own (`work.is_work_item`,
-    # ops-delegated); a decision asked under the work is not
-    assert child in got and asked not in got
+    assert child not in got and asked not in got
+
+
+def test_a_parents_brief_does_not_list_its_delegated_children(world, runs):
+    """ops-delegated review B1: the kept model holds a delegated request as an
+    Operations Work item (`work.is_work_item`), but an agent's brief lists only
+    work in its own right (`work.is_trunk`): the parent's resumed run is not
+    briefed its delegated child as outstanding work, while Operations lists
+    it."""
+    from mentis.core.orientation import outstanding
+    from mentis.operational import work_overview as wo
+    cv = world["cv"]
+    run = _run_of(world, runs, "gesture")
+    cid, parent = run["cid"], run["grant"]["expectation"]
+    bob = _present(world, cid, "@Bob")
+    child = _delegate(world, run["grant"], participant=bob,
+                      work="a part")["expectation"]
+    kept = cw.current_work(cv)
+    model = kept.current(wait=True)
+    assert child in model.of(cid)                      # an Operations item
+    assert child in {a["id"] for a in wo._trunks(cv, cid)}
+    briefed = [w["id"] for w in outstanding(cv, cid)["outstanding_work"]]
+    assert parent in briefed
+    assert child not in briefed
