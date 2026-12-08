@@ -280,6 +280,10 @@ impl KeptItems {
             Ok((item.py, item.last_at, tree))
         })();
         let under_began = std::time::Instant::now();
+        // WHETHER A RUN NO END NAMES WAS READ is the record's answer, not only what was read
+        // ([`Rec::close_runs`]), for an item worded or not. Where the record can't say just now,
+        // the runs stay as read: the item moves with what is observed of runs, never the reverse
+        let _ = rec.close_runs();
         let set = rec.read_set();
         let mut under: HashSet<String> = HashSet::new();
         under.insert(trunk.id.clone());

@@ -779,3 +779,169 @@ fn requests_recorded_since_are_named_by_whom_they_are_listed_for() {
     assert_eq!(named(Listed::Operations), vec![other.clone(), child.clone()]);
     assert_eq!(named(Listed::OwnRight), vec![other]);
 }
+
+/// The items `refresh` projects again when only what is observed of runs moves, and the kept model
+/// against a rebuild, at every step of a delegation chain beside reviewed and claimed work.
+fn observed_only_pass(c: &Chain, run: &(String, String), n: u64) -> u64 {
+    let kept = &c.ctx.current_work;
+    let was = kept.stats().projected;
+    c.runs.update_at(
+        &format!("sess-{}", run.0),
+        &json!({"sessionUpdate": "tool_call", "toolCallId": format!("t-more-{n}"),
+                "title": "Terminal", "status": "pending"}),
+        c.at + n as f64 / 8.0,
+    );
+    assert_ne!(
+        c.ctx.current_work.with(|m| m.expect("built").observed.clone()),
+        kept.projector().and_then(|p| p.observation()),
+        "what is observed of runs moved"
+    );
+    kept.refresh(&*c.ctx.record).unwrap();
+    kept.stats().projected - was
+}
+
+fn moving(c: &Chain) -> Vec<String> {
+    let mut got = c.ctx.current_work.with(|m| m.expect("built").items.moving());
+    got.sort();
+    got
+}
+
+fn same_as_rebuilt(c: &Chain, step: &str) {
+    assert_eq!(
+        c.ctx.current_work.reconcile(&*c.ctx.record).unwrap(),
+        Vec::<String>::new(),
+        "{step}: what was kept differs from a rebuild"
+    );
+}
+
+/// ONLY ITEMS WITH A RUN THE RECORD HAS NOT ENDED MOVE WITH WHAT IS OBSERVED OF RUNS
+/// (ops-model-lag, 2026-12-08). A reading that lists a request's acts without its runs' acts --
+/// the review verdicts' index reads the reviewed work's acts for every item that asks whether a
+/// verdict verifies it -- once made every item it reached "moving": half of TEST's items, all
+/// projected again at each run event, start or end, while agents worked (80 s passes, the board
+/// 60 changes behind). Here each such change projects again only the items whose run is open, and
+/// at every step what is kept is what a rebuild holds.
+#[test]
+fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
+    let mut c = Chain::new("open-runs", true);
+    let owner = c.owner.clone();
+    let (caretaker, magnet, dewey, reviewer) =
+        ("ent-caretaker", "ent-magnet", "ent-dewey", "ent-reviewer");
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+
+    // reviewed work: run, claimed, a review delegated under it that returns a verdict
+    let work = c.request(&owner, caretaker, None, "Build the thing");
+    let w = c.start(caretaker, &work);
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: caretaker.into(),
+        act: "outcome-claimed".into(),
+        execution: Some(w.1.clone()),
+        caused_by: Some(work.clone()),
+        about: Some(Py::List(vec![Py::str(&work)])),
+        detail: Some(pyjson::dict([("claimed_by", Py::str(&w.1))])),
+        ..ActRecord::default()
+    });
+    c.end(caretaker, &w);
+    let review = c.id("opr");
+    let review_turn = c.id("ent-turn");
+    c.act(ActRecord {
+        id: review.clone(),
+        actor: caretaker.into(),
+        act: "expectation-recorded".into(),
+        turn: Some(review_turn),
+        caused_by: Some(work.clone()),
+        about: Some(Py::List(vec![Py::str(reviewer)])),
+        detail: Some(
+            pyjson::loads(
+                &json!({"expects": "result", "request": "Review the thing",
+                        "repository": {"review_of": work}})
+                .to_string(),
+            )
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    });
+    let r = c.start(reviewer, &review);
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: reviewer.into(),
+        act: "review-verdict".into(),
+        execution: Some(r.1.clone()),
+        caused_by: Some(review.clone()),
+        about: Some(Py::List(vec![Py::str(&review)])),
+        detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+        ..ActRecord::default()
+    });
+    c.end(reviewer, &r);
+    // other work, claimed: it asks whether a verdict verifies it
+    for n in 0..3 {
+        let other = c.request(&owner, dewey, None, &format!("Other work {n}"));
+        let o = c.start(dewey, &other);
+        let id = c.id("opr");
+        c.act(ActRecord {
+            id,
+            actor: dewey.into(),
+            act: "outcome-claimed".into(),
+            execution: Some(o.1.clone()),
+            caused_by: Some(other.clone()),
+            about: Some(Py::List(vec![Py::str(&other)])),
+            detail: Some(pyjson::dict([("claimed_by", Py::str(&o.1))])),
+            ..ActRecord::default()
+        });
+        c.end(dewey, &o);
+    }
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    assert_eq!(moving(&c), Vec::<String>::new(), "every run here has ended");
+    same_as_rebuilt(&c, "reviewed and claimed work, every run ended");
+
+    // a delegation chain, each transition: a run event projects again only the open runs' items
+    let root = c.request(&owner, caretaker, None, "Create me a magnet");
+    let a = c.start(caretaker, &root);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    assert_eq!(moving(&c), vec![root.clone()], "the owner's request is running");
+    assert_eq!(observed_only_pass(&c, &a, 1), 1, "a run event projects its item alone");
+    same_as_rebuilt(&c, "owner's request running");
+
+    let mid = c.delegate(caretaker, magnet, &root, &a, "Create the Magnet");
+    c.end(caretaker, &a);
+    let b = c.start(magnet, &mid);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    let held = moving(&c);
+    assert!(held.contains(&mid) && held.len() <= 2, "{held:?}");
+    assert!(observed_only_pass(&c, &b, 2) <= 2);
+    same_as_rebuilt(&c, "first-level child running");
+
+    let leaf = c.delegate(magnet, dewey, &mid, &b, "Drive the UI");
+    let d = c.start(dewey, &leaf);
+    c.end(magnet, &b);
+    let a2 = c.start(caretaker, &root);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    let held = moving(&c);
+    assert!(held.len() <= 3, "only the chain's items: {held:?}");
+    assert!(observed_only_pass(&c, &d, 3) <= 3);
+    same_as_rebuilt(&c, "leaf running, the owner's request resumed");
+
+    c.end(caretaker, &a2);
+    c.end(dewey, &d);
+    let b2 = c.start(magnet, &mid);
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: magnet.into(),
+        act: "outcome-claimed".into(),
+        execution: Some(b2.1.clone()),
+        caused_by: Some(mid.clone()),
+        about: Some(Py::List(vec![Py::str(&mid)])),
+        detail: Some(pyjson::dict([("claimed_by", Py::str(&b2.1))])),
+        ..ActRecord::default()
+    });
+    c.end(magnet, &b2);
+    let a3 = c.start(caretaker, &root);
+    c.end(caretaker, &a3);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    assert_eq!(moving(&c), Vec::<String>::new(), "the chain has ended");
+    same_as_rebuilt(&c, "every run ended");
+}

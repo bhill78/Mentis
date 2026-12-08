@@ -48,6 +48,8 @@ const SUBMITTED: &str = "artifact-submitted";
 const SUPPLIED: &str = "artifact-supplied";
 const RESTRICTED: &str = "work-restricted";
 const EXPECTATION: &str = "expectation-recorded";
+/// What ends a run, naming its start (`caused_by`): what [`Contribution`] counts a run ended by.
+const RUN_ENDS: [&str; 3] = ["result-returned", "delivery-failed", "result-recovered"];
 const PRODUCED: &str = "produced";
 const PURGED: &str = "purged";
 const LOCATOR: &str = "sha256:";
@@ -387,6 +389,8 @@ pub(crate) struct ReadSet<'a> {
     pub(crate) entries: Vec<&'a str>,
     /// What readings shared with other items stand for here ([`Rec::contribute`]).
     pub(crate) contributions: &'a [std::sync::Arc<Contribution>],
+    /// Runs read whose end the record holds though it was not read ([`Rec::close_runs`]).
+    pub(crate) ended_runs: Option<&'a HashSet<String>>,
 }
 
 /// What a reading depends on, as the kept items count it (`work_items::kept`): the ids a write
@@ -439,11 +443,10 @@ impl Contribution {
         for e in &set.entries {
             out.under.insert(format!("name:{e}"));
         }
+        out.ends.extend(set.ended_runs.into_iter().flatten().cloned());
         for a in &set.details {
-            if matches!(
-                a.act.as_str(),
-                "result-returned" | "delivery-failed" | "result-recovered"
-            ) && let Some(started) = a.caused_by.as_deref()
+            if RUN_ENDS.contains(&a.act.as_str())
+                && let Some(started) = a.caused_by.as_deref()
             {
                 out.ends.insert(started.to_owned());
             }
@@ -547,6 +550,8 @@ pub(crate) struct Rec<'t, 's> {
     shared_places: Option<std::sync::Arc<crate::work_items::Places>>,
     /// What readings done for many items stand for in this one.
     contributions: Vec<std::sync::Arc<Contribution>>,
+    /// Runs read whose end the record holds though it was not read ([`Rec::close_runs`]).
+    ended_runs: HashSet<String>,
     /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
     /// its request and its Turn's text), left here for the job.
     pub(crate) after: Option<(String, String)>,
@@ -616,6 +621,7 @@ impl<'t, 's> Rec<'t, 's> {
             annotation: None,
             shared_places: None,
             contributions: Vec::new(),
+            ended_runs: HashSet::new(),
             after: None,
             rendered_after: None,
             refused: false,
@@ -661,6 +667,45 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(Some(read))
     }
 
+    /// RUNS READ WITHOUT THEIR ENDS, closed from the record: every run start among the children
+    /// read whose end (an act naming it, [`Contribution`]'s ends) was not read too is asked of the
+    /// record, so [`Contribution::settle`] says a run no end names only of a run the record has not
+    /// ended -- as Python's `_project` does, which reads every read node's descendants. Without
+    /// this, a reading that lists a request's acts (the review verdicts' index, a wait's children)
+    /// and never its runs' acts made every item it reached "moving": 3,460 of TEST's 7,221 items,
+    /// every one projected again at each change in what is observed of runs (ops-model-lag,
+    /// 2026-12-08).
+    ///
+    /// No dependency is added: an end written later names its start (`caused_by`), which the
+    /// reading already depends on, having read it.
+    pub(crate) fn close_runs(&mut self) -> R<()> {
+        let mut ended: HashSet<&str> = HashSet::new();
+        let mut starts: Vec<&str> = Vec::new();
+        for a in self.children.values().flatten() {
+            if a.is("execution-started") {
+                starts.push(&a.id);
+            } else if RUN_ENDS.contains(&a.act.as_str())
+                && let Some(started) = a.caused_by.as_deref()
+            {
+                ended.insert(started);
+            }
+        }
+        let open: Vec<String> = starts
+            .into_iter()
+            .filter(|s| !ended.contains(s) && !self.ended_runs.contains(*s))
+            .map(str::to_owned)
+            .collect();
+        for start in open {
+            let kids = self.acts_shared(0, ACTS_CAUSED_BY, &start)?;
+            if kids.iter().any(|a| {
+                RUN_ENDS.contains(&a.act.as_str()) && a.caused_by.as_deref() == Some(start.as_str())
+            }) {
+                self.ended_runs.insert(start);
+            }
+        }
+        Ok(())
+    }
+
     /// What this `Rec` has read, by reference: every node whose children it read, those children
     /// (each with its Turn and execution), every act it read by id, and every entry. What a kept
     /// projection depends on (`mentis_ops::current_work::items`).
@@ -679,6 +724,7 @@ impl<'t, 's> Rec<'t, 's> {
         out.entries.extend(self.entries.keys().map(String::as_str));
         out.entries.extend(self.now.keys().map(String::as_str));
         out.contributions = &self.contributions;
+        out.ended_runs = Some(&self.ended_runs);
         out
     }
 
@@ -702,6 +748,8 @@ impl<'t, 's> Rec<'t, 's> {
                 let mut own = Rec::reading(&mut **scope, &root);
                 own.shared_places = shared;
                 let got = read(&mut own)?;
+                // as an item's own reading: unanswered, the runs stay as read (`kept.rs`)
+                let _ = own.close_runs();
                 let said = Contribution::of(&own.read_set());
                 Ok(Some((got, said)))
             }
