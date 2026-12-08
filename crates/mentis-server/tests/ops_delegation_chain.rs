@@ -279,12 +279,12 @@ impl Chain {
     fn expect(&self, step: &str, want: &[(&str, &str, &str)]) {
         let board = self.board();
         assert!(
-            board["mentis"]["model"]["behind"] != json!(true)
+            board["meta"]["model"]["behind"] != json!(true)
                 && board["warnings"].as_array().is_none_or(|w| w.iter().all(|w| {
                     !w.as_str().unwrap_or("").contains("behind")
                 })),
             "{step}: the board answered from a model behind the record: {:#}",
-            board["mentis"]["model"]
+            board["meta"]["model"]
         );
         let items = board["mentis"]["items"].as_array().unwrap();
         let work = self.work();
@@ -416,4 +416,122 @@ fn chain(mut c: Chain) {
     );
     c.end(caretaker, &a3);
     c.expect("all returned", &[(&root, "returned", "returned")]);
+}
+
+/// Repositories that are slow to answer: every item's stage asked git, and asking it again takes
+/// `PER_ITEM` an item, as TEST's update passes did (52-72 s each, nothing projected, while agents
+/// ran). Everything else is the server's own projector.
+struct SlowGit(Arc<dyn mentis_ops::current_work::items::Projector>);
+
+const PER_ITEM: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl mentis_ops::current_work::items::Projector for SlowGit {
+    fn project(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        trunks: &[Arc<mentis_ops::acts::Act>],
+        now: f64,
+        relations: &Arc<mentis_ops::current_work::relations::Relations>,
+    ) -> Result<Vec<mentis_ops::current_work::items::Projected>, mentis_ops::OpError> {
+        use mentis_ops::current_work::items::{GitAsked, GitQuestion};
+        let mut got = self.0.project(scope, trunks, now, relations)?;
+        for p in &mut got {
+            p.git = vec![GitAsked {
+                question: GitQuestion::Tip { repo: "repo".into(), rev: p.id.clone() },
+                said: "abc".into(),
+            }];
+        }
+        Ok(got)
+    }
+    fn thread_above(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        turn: &str,
+    ) -> Result<Vec<String>, mentis_ops::OpError> {
+        self.0.thread_above(scope, turn)
+    }
+    fn root_of(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        id: &str,
+    ) -> Result<String, mentis_ops::OpError> {
+        self.0.root_of(scope, id)
+    }
+    fn detail(
+        &self,
+        scope: &mut dyn mentis_record::ReadScope,
+        trunk: &Arc<mentis_ops::acts::Act>,
+        now: f64,
+        relations: &Arc<mentis_ops::current_work::relations::Relations>,
+    ) -> Result<Py, String> {
+        self.0.detail(scope, trunk, now, relations)
+    }
+    fn observation(&self) -> Option<(String, std::collections::HashSet<String>)> {
+        self.0.observation()
+    }
+    fn git_moved(&self, asked: &[Arc<mentis_ops::current_work::items::Projected>]) -> Vec<String> {
+        std::thread::sleep(PER_ITEM * asked.len() as u32);
+        Vec::new()
+    }
+    fn git_moved_within(
+        &self,
+        asked: &[Arc<mentis_ops::current_work::items::Projected>],
+        most: std::time::Duration,
+    ) -> (Vec<String>, usize) {
+        let began = std::time::Instant::now();
+        let mut n = 0;
+        for _ in asked {
+            if n > 0 && began.elapsed() >= most {
+                break;
+            }
+            std::thread::sleep(PER_ITEM);
+            n += 1;
+        }
+        (Vec::new(), n)
+    }
+}
+
+/// While a round asking git again is under way, a request recorded is on the board at once: the
+/// pass that reads it asks git for at most `GIT_PASS_MOST`, and the round goes on in the passes
+/// after until every item has been asked.
+#[test]
+fn the_record_is_never_held_behind_a_slow_round_of_git() {
+    let mut c = Chain::new("slow-git", true);
+    let owner = c.owner.clone();
+    let inner = c.ctx.current_work.projector().unwrap();
+    c.ctx.current_work.set_projector(Arc::new(SlowGit(inner)));
+    let mut asked = Vec::new();
+    for i in 0..40 {
+        asked.push(c.request(&owner, "ent-caretaker", None, &format!("work {i}")));
+    }
+    // requests nothing has run for are not on the board's window; /api/work lists them, from
+    // the same kept model
+    assert_eq!(c.work()["counts"]["all"], 40);
+    // a round is due: asking all 40 again takes 4 s
+    c.ctx.current_work.git_overdue();
+    let late = c.request(&owner, "ent-caretaker", None, "recorded during the round");
+    let began = std::time::Instant::now();
+    let work = c.work();
+    let took = began.elapsed();
+    assert!(
+        work["items"].as_array().unwrap().iter().any(|i| i["expectation"] == late),
+        "the request recorded is listed"
+    );
+    assert!(
+        took < std::time::Duration::from_millis(1500),
+        "/api/work waited {took:?} behind git (40 items x {PER_ITEM:?})"
+    );
+    let board = c.board();
+    assert!(board["meta"]["model"]["behind"] != json!(true), "{:#}", board["meta"]["model"]);
+    let stats = c.ctx.current_work.stats();
+    assert!(stats.git_left > 0, "the round goes on after the pass: {stats:?}");
+    assert!(stats.git_time_max < std::time::Duration::from_millis(600), "{stats:?}");
+    // the round finishes over the passes after, and every item is asked
+    for _ in 0..40 {
+        if c.ctx.current_work.stats().git_left == 0 {
+            break;
+        }
+        c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    }
+    assert_eq!(c.ctx.current_work.stats().git_left, 0, "the round ended");
 }

@@ -359,13 +359,29 @@ impl Projector for KeptItems {
     }
 
     fn git_moved(&self, asked: &[Arc<Projected>]) -> Vec<String> {
+        self.git_moved_within(asked, std::time::Duration::MAX).0
+    }
+
+    fn git_moved_within(
+        &self,
+        asked: &[Arc<Projected>],
+        most: std::time::Duration,
+    ) -> (Vec<String>, usize) {
         // ONE PASS ASKS EACH QUESTION ONCE, however many items asked it
         let mut git = crate::git_read::Git::default();
-        asked
-            .iter()
-            .filter(|p| !p.git.iter().all(|said| git.still(said)))
-            .map(|p| p.id.clone())
-            .collect()
+        let began = std::time::Instant::now();
+        let mut moved = Vec::new();
+        let mut n = 0;
+        for p in asked {
+            if n > 0 && began.elapsed() >= most {
+                break;
+            }
+            n += 1;
+            if !p.git.iter().all(|said| git.still(said)) {
+                moved.push(p.id.clone());
+            }
+        }
+        (moved, n)
     }
 
     fn pass_ended(&self) {

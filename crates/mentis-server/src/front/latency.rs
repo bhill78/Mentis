@@ -150,6 +150,7 @@ impl RecordLog {
             "asked_wait_ms_max": ms(kept.asked_wait_max), "asked_behind": kept.asked_behind,
             "asked_not_ready": kept.asked_not_ready, "asked_failed": kept.asked_failed, "asked_unchecked": kept.asked_unchecked,
             "transient_failures": kept.transient_failures, "retrying": kept.retrying,
+            "git_ms_total": ms(kept.git_time), "git_ms_max": ms(kept.git_time_max), "git_left": kept.git_left,
         });
         let body = serde_json::json!({"pools": pools, "writer": writer, "kept": kept}).to_string();
         if self.last.as_deref() == Some(body.as_str()) {

@@ -47,6 +47,10 @@ pub const WAIT: Duration = Duration::from_secs(2);
 /// How often the keeper brings the model up to date unasked (`current_work.MAINTAIN_S`).
 pub const MAINTAIN: Duration = Duration::from_secs(5);
 
+/// How soon the keeper comes back while a round asking git again is under way
+/// ([`items::GIT_PASS_MOST`] a pass).
+pub const GIT_ROUND_PAUSE: Duration = Duration::from_secs(1);
+
 /// The longest an item whose projection the record was too busy or slow for waits before it is
 /// projected again ([`CurrentWork`]'s retries: [`MAINTAIN`], doubling to this).
 pub const RETRY_MOST: Duration = Duration::from_secs(60);
@@ -74,8 +78,11 @@ pub struct Model {
     /// The run observation the items were projected with (`rtsig`), and the requests its held
     /// executions name.
     pub observed: Option<(String, std::collections::HashSet<String>)>,
-    /// When the items that asked git were last projected again (`git_at`).
+    /// When the round asking git again last began (`git_at`).
     pub git_at: f64,
+    /// The items the round under way has not asked git again yet, in order: a round longer than
+    /// [`items::GIT_PASS_MOST`] goes on in the passes after.
+    pub git_left: Vec<String>,
     /// The pick-ups and carried completions the items' results read.
     pub relations: Arc<Relations>,
 }
@@ -110,6 +117,11 @@ pub struct Stats {
     /// again for that now.
     pub transient_failures: u64,
     pub retrying: usize,
+    /// The time passes spent asking git again, in all and at most in one pass, and the items the
+    /// round under way has still to ask.
+    pub git_time: Duration,
+    pub git_time_max: Duration,
+    pub git_left: usize,
 }
 
 impl Stats {
@@ -373,6 +385,7 @@ impl CurrentWork {
             items: Items::default(),
             observed,
             git_at: started,
+            git_left: Vec::new(),
             relations,
         });
         *self.warming.lock().unwrap_or_else(|e| e.into_inner()) = every;
@@ -416,22 +429,44 @@ impl CurrentWork {
                 .items
                 .due(clock)
         });
-        // A MERGE OR A DEPLOY WRITES NOTHING: every `GIT_S`, what items asked git is asked again,
-        // and those whose answer differs are projected again
-        let asking: Vec<Arc<items::Projected>> = self.with(|model| {
+        // A MERGE OR A DEPLOY WRITES NOTHING: every `GIT_S` a round begins that asks git again
+        // what items asked it, and those whose answer differs are projected again. A pass asks for
+        // at most `GIT_PASS_MOST`; the round goes on where it stopped in the passes after, so the
+        // record's writes are never held back behind the repositories (ops-delegated D3)
+        let (asking, round): (Vec<Arc<items::Projected>>, bool) = self.with(|model| {
             let model = model.expect("an update is asked only of a model");
-            if clock - model.git_at >= items::GIT_S {
+            let round = model.git_left.is_empty() && clock - model.git_at >= items::GIT_S;
+            let asking = if round {
                 model.items.git()
             } else {
-                Vec::new()
-            }
+                model
+                    .git_left
+                    .iter()
+                    .filter_map(|id| model.items.get(id).cloned())
+                    .collect()
+            };
+            (asking, round)
         });
-        let git_due = !asking.is_empty();
+        let git_due = round || !asking.is_empty();
         // asked before any scope is open: git's answers take what the repositories take
-        let git: Vec<String> = match self.projector() {
-            Some(projector) if git_due => projector.git_moved(&asking),
-            _ => Vec::new(),
+        let asked_at = Instant::now();
+        let (git, asked_n): (Vec<String>, usize) = match self.projector() {
+            Some(projector) if !asking.is_empty() => {
+                projector.git_moved_within(&asking, items::GIT_PASS_MOST)
+            }
+            _ => (Vec::new(), asking.len()),
         };
+        let git_left: Vec<String> = asking[asked_n.min(asking.len())..]
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        if !asking.is_empty() {
+            let took = asked_at.elapsed();
+            let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+            stats.git_time += took;
+            stats.git_time_max = stats.git_time_max.max(took);
+            stats.git_left = git_left.len();
+        }
         let mut scope = scope_of(reader)?;
         let now = scope.position();
         // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
@@ -451,7 +486,10 @@ impl CurrentWork {
             if git_due
                 && let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut()
             {
-                model.git_at = clock;
+                if round {
+                    model.git_at = clock;
+                }
+                model.git_left = git_left;
             }
             return Ok(());
         }
@@ -554,7 +592,10 @@ impl CurrentWork {
             model.observed = observed;
             model.cursor = now;
             if git_due {
-                model.git_at = clock;
+                if round {
+                    model.git_at = clock;
+                }
+                model.git_left = git_left;
             }
         }
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
@@ -623,6 +664,7 @@ impl CurrentWork {
     pub fn git_overdue(&self) {
         if let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
             model.git_at = 0.0;
+            model.git_left.clear();
         }
     }
 
@@ -685,11 +727,18 @@ impl CurrentWork {
                         Err(_) => std::thread::sleep(MAINTAIN),
                     }
                     if me.is_warming() { continue; }
+                    // A ROUND OF GIT UNDER WAY goes on sooner than `MAINTAIN`: each pass asks for
+                    // at most `GIT_PASS_MOST`, so it costs at most a fifth of the keeper's time
+                    let pause = if me.with(|m| m.is_some_and(|m| !m.git_left.is_empty())) {
+                        GIT_ROUND_PAUSE
+                    } else {
+                        MAINTAIN
+                    };
                     let (gate, wake) = &me.wanted;
                     let mut wanted = gate.lock().unwrap_or_else(|e| e.into_inner());
                     if !*wanted {
                         wanted = wake
-                            .wait_timeout(wanted, MAINTAIN)
+                            .wait_timeout(wanted, pause)
                             .unwrap_or_else(|e| e.into_inner())
                             .0;
                     }

@@ -85,8 +85,15 @@ pub struct Below {
     pub no_continuation: bool,
 }
 
-/// How often what items asked git is asked again (s).
+/// How often what items asked git is asked again (s): a round begins at most this often.
 pub const GIT_S: f64 = 60.0;
+
+/// The most one pass of the keeper spends asking git again (ops-delegated D3). A round that needs
+/// more goes on in the passes after, where it stopped: git's answers never hold the record's
+/// writes back from the model for longer than this. TEST, 2026-12-08: update passes that projected
+/// nothing took 52-72 s, one after another, while agents ran, and the board read a model 7-48
+/// changes behind.
+pub const GIT_PASS_MOST: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// What projects the items: the server's, over its own readers.
 pub trait Projector: Send + Sync {
@@ -120,6 +127,16 @@ pub trait Projector: Send + Sync {
     /// again. A projector that cannot ask again names them all.
     fn git_moved(&self, asked: &[Arc<Projected>]) -> Vec<String> {
         asked.iter().map(|p| p.id.clone()).collect()
+    }
+
+    /// [`Projector::git_moved`] for as many of `asked`, in order, as are asked within `most` (at
+    /// least one): which moved, and how many were asked. The rest are asked in a later pass.
+    fn git_moved_within(
+        &self,
+        asked: &[Arc<Projected>],
+        _most: std::time::Duration,
+    ) -> (Vec<String>, usize) {
+        (self.git_moved(asked), asked.len())
     }
 
     /// The first entry of `id`'s supersession line: what a name is kept under (`_root_of`).
