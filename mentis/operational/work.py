@@ -297,6 +297,23 @@ def is_trunk(cv, act) -> bool:
     return True
 
 
+def is_work_item(cv, act) -> bool:
+    """Whether Operations lists this expectation as a Work item of its own:
+    in `/api/work`, on the board under its Conversation, and openable by
+    `/api/work/<id>`.
+
+    Every request that is not a decision or an input. A request somebody
+    DELEGATED is one too, besides being carried in its parent's roll-up
+    (ops-delegated, 2026-12-08: a delegated child that did not itself
+    delegate was in no list and its drawer answered 404). Whether it is work
+    IN ITS OWN RIGHT -- for a Workflow change or a coordinator -- is still
+    `is_trunk`, which this does not change.
+    """
+    if act["act"] != "expectation-recorded":
+        return False
+    return (act.get("detail") or {}).get("expects") not in ASKED_UNDER_WORK
+
+
 class _Seq:
     """The record's own write order (`seq`) for any act, looked up by id.
 

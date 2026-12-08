@@ -61,14 +61,15 @@ def test_every_kind_of_write_leaves_the_model_equal_to_a_full_projection(
     second = cv.expect(turn, of=None, kind="result", by=world["who"]["@brian"],
                        conversation=cid)
     _same_as_full(cv, cid)
-    # a delegation: the child is under the run's request, not a trunk
+    # a delegation: the child is under the run's request, and a Work item of
+    # its own too (`work.is_work_item`, ops-delegated)
     bob = _present(world, cid, "@Bob")
     out = _delegate(world, run["grant"], participant=bob, work="a part")
     web.dispatch_oracle_soon(world["state"], conversation=out["conversation"],
                       turn=out["turn"], participant=bob, work="a part",
                       expectation=out["expectation"])
     _, model = _same_as_full(cv, cid)
-    assert out["expectation"] not in model.of(cid)
+    assert out["expectation"] in model.of(cid)
     # waiting on other work, and that work moving
     cv.await_work(run["grant"]["expectation"], second,
                   by=run["grant"]["participant"], because="needs it first")
@@ -484,7 +485,7 @@ def test_a_form_answer_rebuilds_so_input_readiness_is_current():
         assert kind in cw.REBUILDS and kind not in cw.PLACED, kind
 
 
-def test_only_work_of_its_own_is_listed_as_just_recorded(world, runs):
+def test_only_work_items_are_listed_as_just_recorded(world, runs):
     from mentis.core.orientation import outstanding
     cv = world["cv"]
     cid = a_conversation(world)
@@ -508,4 +509,6 @@ def test_only_work_of_its_own_is_listed_as_just_recorded(world, runs):
     finally:
         kept._updating.release()
     assert parent in got
-    assert child not in got and asked not in got
+    # a delegated child is a Work item of its own (`work.is_work_item`,
+    # ops-delegated); a decision asked under the work is not
+    assert child in got and asked not in got

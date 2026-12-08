@@ -2,8 +2,9 @@
 
 A PROJECTION, NOT A STATUS SYSTEM. Nothing here is stored and there is no
 field anywhere that this reads back. Each Work item is a TRUNK
-(`work.is_trunk`) and every word about it comes from what the record already
-holds, through the readers that already say it:
+(`work.is_work_item`: a delegated child included) and every word about it
+comes from what the record already holds, through the readers that already
+say it:
 
     state, you owe, last act    `work.trunk_status` (or `work._unreadable`)
     each execution              `runs.run_state`, one run at a time
@@ -72,7 +73,7 @@ from mentis.operational import stage as _stage
 from mentis.operational.runs import run_state
 from mentis.operational.work import (ENDS, FAILED, RECOVERED, RETURNED,
                                      STARTED, UNKNOWN, _Seq, _unreadable,
-                                     is_trunk, trunk_status)
+                                     is_trunk, is_work_item, trunk_status)
 
 #: In the order items are returned. `returned` is only ever filled by a read
 #: scoped with `active_since`; unscoped, it is always empty.
@@ -1109,24 +1110,10 @@ def _trunks(cv, conversation=None) -> list[dict]:
     else:
         rows = [a for a in cv.history(act="expectation-recorded")
                 if a.get("conversation")]
-    # `is_trunk`'s own rule, asked of every row from ONE read of the record's
-    # delegations instead of two `caused_by` reads per row.
-    handed = {}
-    try:
-        for d in cv.history(act="work-delegated"):
-            if d.get("caused_by") and d["about"]:
-                handed.setdefault(d["caused_by"], set()).add(d["about"][0])
-    except Exception:                                     # noqa: BLE001
-        handed = None
-
+    # `is_work_item`'s rule: every request but a decision or an input; a
+    # delegated child is listed too (ops-delegated). It reads the row alone.
     def trunk(a):
-        if handed is None:
-            return is_trunk(cv, a)
-        if (a.get("detail") or {}).get("expects") in ASKED_UNDER_WORK:
-            return False
-        if a["id"] in handed.get(a.get("caused_by"), ()):
-            return a["id"] in handed
-        return True
+        return is_work_item(cv, a)
 
     out = []
     for a in rows:
@@ -1383,12 +1370,13 @@ def overview(cv, *, viewer, runtime, conversation=None, completed_since=None,
 
 
 def detail(cv, expectation, *, viewer, runtime) -> dict | None:
-    """`WorkDetail` for one trunk, or None when it is not a trunk."""
+    """`WorkDetail` for one Work item (`is_work_item`: a delegated child
+    included), or None when it is not one."""
     act = cv._act(expectation)
     if act is None or act["act"] != "expectation-recorded":
         return None
     try:
-        trunk = is_trunk(cv, act)
+        trunk = is_work_item(cv, act)
     except Exception:                                     # noqa: BLE001
         trunk = True          # unreadable work is still work; said as unknown
     if not trunk:

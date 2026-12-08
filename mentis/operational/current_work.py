@@ -685,9 +685,10 @@ class CurrentWork:
         """The trunks once `acts` are written, from `trunks` before them,
         in write order, as `work_overview._trunks` lists them -- reading only
         the expectations those acts can change: each one recorded, and the
-        two ends of each delegation (the child stops being a trunk; a
-        delegated child that delegates becomes one). M0: every request
-        recorded read every expectation and delegation in the Brain again.
+        two ends of each delegation (`work.is_work_item` lists a delegated
+        child too, so a delegation no longer changes which are listed; its
+        ends are read again all the same). M0: every request recorded read
+        every expectation and delegation in the Brain again.
 
         Where an expectation written earlier than the newest trunk becomes a
         trunk, its place in write order is not known here: then, and only
@@ -821,8 +822,9 @@ class CurrentWork:
                 new_trunk = True
                 owed.add(a["id"])
             if a["act"] == "work-delegated":
-                # WHAT IS A TRUNK CAN CHANGE: an expectation handed on under
-                # another stops being one (`work_overview._trunks`).
+                # both ends of a delegation are read again
+                # (`_trunks_after`); a delegated child stays a Work item
+                # (`work.is_work_item`).
                 new_trunk = True
             if a["act"] == "work-discovered" and a.get("about"):
                 found = found | set(a["about"])
@@ -1108,8 +1110,9 @@ class CurrentWork:
                 for a in got[1] if a["act"] == "expectation-recorded"
                 and a["id"] not in model.items
                 and (cid is None or a.get("conversation") == cid)
-                # ONLY WORK OF ITS OWN, by the overview's own rule: not a
-                # delegated child, a decision or an input (re-review)
+                # ONLY WORK ITEMS, by the overview's own rule: not a
+                # decision or an input (`work.is_work_item`; a delegated
+                # child is one)
                 and _is_trunk(self.cv, a)]
         return out
 
@@ -1185,11 +1188,12 @@ def forget() -> None:
 
 
 def _is_trunk(cv, act) -> bool:
-    """`work.is_trunk`; an act whose standing cannot be read is listed, as
-    the overview lists unreadable work rather than dropping it."""
-    from mentis.operational.work import is_trunk
+    """`work.is_work_item` (the overview's item rule; a delegated child is
+    listed); an act whose standing cannot be read is listed, as the overview
+    lists unreadable work rather than dropping it."""
+    from mentis.operational.work import is_work_item
     try:
-        return is_trunk(cv, act)
+        return is_work_item(cv, act)
     except Exception:                                     # noqa: BLE001
         return True
 
