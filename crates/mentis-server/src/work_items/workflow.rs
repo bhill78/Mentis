@@ -223,6 +223,20 @@ pub(crate) fn changeable(
     if owner.is_none_or(str::is_empty) {
         return Ok(said(false, Some("this record names no owner")));
     }
+    // a delegated step opens as an Operations Work item, but its Workflow is still the work it was
+    // asked under: only work in its own right changes Workflow (`work.is_trunk`, as Python's
+    // `workflow_change.changeable` and the change route `change_workflow.rs`)
+    if !crate::work_api::is_trunk(rec, &act)? {
+        return Ok(said(
+            false,
+            Some(
+                concat!(
+                    "a decision, an input or a delegated step: its Workflow is the work it was ",
+                    "asked under"
+                ),
+            ),
+        ));
+    }
     if met {
         return Ok(said(false, Some("the work is met")));
     }

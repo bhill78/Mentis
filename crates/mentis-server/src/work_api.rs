@@ -800,7 +800,7 @@ fn delegated_children(rec: &mut Rec<'_, '_>, expectation: &str) -> R<HashSet<Str
 }
 
 /// `work.is_trunk(cv, act)`: whether `act` heads its own piece of work.
-fn is_trunk(rec: &mut Rec<'_, '_>, act: &crate::artifacts::Act) -> R<bool> {
+pub(crate) fn is_trunk(rec: &mut Rec<'_, '_>, act: &crate::artifacts::Act) -> R<bool> {
     if act.act != "expectation-recorded" {
         return Ok(false);
     }
