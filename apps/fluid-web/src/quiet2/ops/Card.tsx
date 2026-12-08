@@ -38,6 +38,9 @@ export default function Card({ item, selectedWorkId, onInspect, onOpenConversati
     <div className="q-card-title" title={item.title}>{item.title}</div>
     <div className="q-card-meta"><span className="q-owner"><span className="q-who-dot" style={{ background: whoColor(item.owner) }} />{item.owner ? `@${item.owner}` : 'Unassigned'}</span><span className={`q-state-tag ${stateTagClass(item)}`}>{item.wait_category === 'completed_ended' && item.objective_met === true ? 'Objective met' : item.wait_label || item.stage || '—'}</span></div>
     {liveJob ? <div className="q-card-wait w-live"><span className="q-pulse" /> Running on <strong>{String(liveJob.node_label || liveJob.node || 'Unknown node')}</strong></div> : wait && <div className={`q-card-wait ${wait[0]}`} title={wait[1]}>{wait[1].slice(0, 110)}</div>}
+    {/* AN OPEN DECISION ON WORK THAT IS STILL RUNNING (owner feedback 2026-12-07): the
+        card stays where its execution puts it and says the decision is waiting */}
+    {!!item.decisions_open && item.wait_category !== 'owner_intervention' && <div className="q-card-wait w-owner q-card-decision" data-card-decision>{item.decisions_open} open decision{item.decisions_open === 1 ? '' : 's'} for you</div>}
     <div className="q-card-foot">{convId ? <button type="button" className="q-card-conv" title={`Open originating Conversation '${convName}' beside this board`} onClick={(e) => { e.stopPropagation(); onOpenConversation(convId, undefined, true) }}>{convName.slice(0, 26) || 'Conversation'}</button> : <span className="q-card-conv" title={convName}>{convName.slice(0, 26)}</span>}<span className="q-ops-mono" title={item.state_duration ? `Basis: ${item.state_duration.basis ?? 'Not recorded'}` : undefined}>{fmtDur(item.state_duration?.seconds)}{item.is_stale_work ? ' · stale' : ''}</span></div>
   </article>
 }

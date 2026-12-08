@@ -268,7 +268,7 @@ function LegacySent() {
   )
 }
 
-function NeedsItemRow({ it, about, aboutError, rereading, stale, go, beside, openers, remember }: {
+export function NeedsItemRow({ it, about, aboutError, rereading, stale, go, beside, openers, remember }: {
   it: NeedsItem; about: About | null; aboutError: string | null
   /** a later read of what this is about is on its way */
   rereading: boolean

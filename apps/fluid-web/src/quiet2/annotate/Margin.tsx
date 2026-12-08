@@ -59,6 +59,9 @@ import { refusalWords } from '../refusal'
 import { repairText } from '../text'
 import { markLabel, RECORDS_GLYPH, RecordsPanel } from '../epistemic/Records'
 import { homeOf, usePostRecords } from '../epistemic/read'
+import { useConversationOverview } from '../workHere'
+import { RELATION_WORDS, workRelationsOf } from '../opsRelations'
+import { OperationsGlyph } from '../../surfaces/PlaceIcons'
 import './margin.css'
 
 /** A mark's height, for stacking two that would otherwise overlap. */
@@ -68,6 +71,10 @@ const WANT = { beside: 300, below: 420 }
 
 /** The records mark's key in the stack: never an anchor's id (`ent-…`). */
 const RECORDS = 'records'
+/** The Operations mark's key: the Work this post is related to by the record
+ *  (opsRelations.ts). It stands with the post's other associated-record marks,
+ *  after its records -- where a learning mark would also stand. */
+const OPS = 'ops'
 /** What else stands in this margin, measured so no mark sits over it. */
 const KEEP = ':scope > .q2-answering-note, :scope > .q2-st-ear, .q2-aside-mark, [data-q2-margin-keep]'
 
@@ -105,6 +112,13 @@ function Layer({ post }: { post: PostT }) {
   const home = homeOf(post.id, post.conversation)
   const { held } = usePostRecords(post.id, home)
   const recs = held?.length ?? 0
+  /* THE WORK THIS POST IS PART OF, only where a host lends Operations and
+     the record relates the post to Work (never for an ordinary post) */
+  const pageNow = usePage()
+  const opsOn = !!pageNow?.openWork && post.real !== false
+  const overview = useConversationOverview(opsOn ? post.conversation ?? null : null, opsOn)
+  const works = useMemo(() => (opsOn ? workRelationsOf(post.id, post.status, overview) : []), [opsOn, post.id, post.status, overview])
+  const ops = works.length
   /* re-adapted (an edit, a re-read) with the post: its words as drawn now */
   const src = useMemo(() => sourceOfPost(post.id), [post])
   /* the same post may be drawn twice (the flow and a working surface): each
@@ -124,20 +138,20 @@ function Layer({ post }: { post: PostT }) {
   }, [owner])
 
   /* WHERE EACH MARK GOES, and the wash, measured together */
-  const live = useRef({ list, src, recs })
-  live.current = { list, src, recs }
+  const live = useRef({ list, src, recs, ops })
+  live.current = { list, src, recs, ops }
   const measure = useCallback(() => {
     const el = layer.current
     const body = el?.parentElement
     if (!el || !body) return
-    const { list, src, recs } = live.current
+    const { list, src, recs, ops } = live.current
     const origin = el.getBoundingClientRect().top
     const art = body.closest('.q2-post')
     const byline = art?.querySelector(':scope > .q2-byline')?.getBoundingClientRect()
     const atByline = byline ? byline.top + byline.height / 2 - origin - MARK / 2 : 0
     const rs = new Map<string, Range>()
     /* the records first: the sort keeps it ahead of a whole-post annotation */
-    const ys = [...(recs ? [{ id: RECORDS, y: atByline, placed: true }] : []), ...list.map((a) => {
+    const ys = [...(recs ? [{ id: RECORDS, y: atByline, placed: true }] : []), ...(ops ? [{ id: OPS, y: atByline, placed: true }] : []), ...list.map((a) => {
       if (a.selector.type === 'version') {
         return { id: a.anchor, y: atByline, placed: !!byline }
       }
@@ -172,12 +186,12 @@ function Layer({ post }: { post: PostT }) {
 
   useLayoutEffect(() => {
     measure()
-  }, [list, src, recs, measure])
+  }, [list, src, recs, ops, measure])
 
   useEffect(() => {
     const el = layer.current
     const body = el?.parentElement
-    if (!el || !body || (!list.length && !recs)) return
+    if (!el || !body || (!list.length && !recs && !ops)) return
     let frame = 0
     const soon = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure) }
     /* a change of shape: the column's width, an arrangement, a picture */
@@ -194,7 +208,7 @@ function Layer({ post }: { post: PostT }) {
       cancelAnimationFrame(frame); ro.disconnect(); mo.disconnect()
       window.removeEventListener('resize', soon)
     }
-  }, [list, recs, measure])
+  }, [list, recs, ops, measure])
 
   useEffect(() => () => { highlightFor(WASH, owner, []); highlightFor(HERE, owner, []) }, [owner])
   useEffect(() => { paintActive() }, [open, hot, paintActive])
@@ -210,7 +224,8 @@ function Layer({ post }: { post: PostT }) {
   /* an annotation that no longer carries anything closes its card */
   const shown = open ? list.find((a) => a.anchor === open) ?? null : null
   const recordsOpen = open === RECORDS && recs > 0
-  useEffect(() => { if (open && !shown && !recordsOpen) setOpen(null) }, [open, shown, recordsOpen])
+  const opsOpen = open === OPS && ops > 1
+  useEffect(() => { if (open && !shown && !recordsOpen && !opsOpen) setOpen(null) }, [open, shown, recordsOpen, opsOpen])
 
   const marks = useRef(new Map<string, HTMLButtonElement>())
   const close = useCallback(() => {
@@ -221,7 +236,7 @@ function Layer({ post }: { post: PostT }) {
 
   return (
     <div ref={layer} className="q2m" data-src-skip="">
-      {(list.length > 0 || recs > 0) && (
+      {(list.length > 0 || recs > 0 || ops > 0) && (
         <div className="q2m-marks" role="group" aria-label="Margin marks on this post">
           {held && recs > 0 && (() => {
             const at = tops[RECORDS]
@@ -234,6 +249,20 @@ function Layer({ post }: { post: PostT }) {
                 onClick={() => setOpen(open === RECORDS ? null : RECORDS)}>
                 <span className="q2m-glyph">{RECORDS_GLYPH}</span>
                 <span className="q2m-n" aria-hidden="true">{recs}</span>
+              </button>
+            )
+          })()}
+          {ops > 0 && (() => {
+            const at = tops[OPS]
+            const label = ops === 1 ? `Operations: ${RELATION_WORDS[works[0].relation].toLowerCase()} of Work ${works[0].title ? `“${repairText(works[0].title)}”` : works[0].work}. Locate it in Operations` : `Operations: this post is related to ${ops} pieces of Work. Choose one to locate`
+            return (
+              <button key={OPS} type="button" ref={(b) => { if (b) marks.current.set(OPS, b); else marks.current.delete(OPS) }}
+                className={'q2m-mark q2-ops-mark' + (open === OPS ? ' on' : '')} data-ops-mark={works.map((w) => w.work).join(',')}
+                style={{ top: (at?.y ?? 0) + 'px', visibility: at ? undefined : 'hidden' }}
+                aria-expanded={ops > 1 ? open === OPS : undefined} aria-haspopup={ops > 1 ? 'dialog' : undefined} aria-label={label} title={label}
+                onClick={() => { if (ops === 1) pageNow.openWork!(works[0].work); else setOpen(open === OPS ? null : OPS) }}>
+                <span className="q2m-glyph"><OperationsGlyph size={12} /></span>
+                {ops > 1 && <span className="q2m-n" aria-hidden="true">{ops}</span>}
               </button>
             )
           })()}
@@ -260,6 +289,22 @@ function Layer({ post }: { post: PostT }) {
         <Card key={shown.anchor} id={'q2m-card-' + shown.anchor} label={`Annotation on ${shown.selector.type === 'version' ? 'the whole post' : 'a passage'}`}
           mark={() => marks.current.get(shown.anchor) ?? null} onClose={close}>
           <AnchorCard a={shown} post={post} onClose={close} />
+        </Card>
+      )}
+      {opsOpen && (
+        <Card key={OPS} id={'q2m-card-ops-' + post.id} label="Work this post belongs to" mark={() => marks.current.get(OPS) ?? null} onClose={close}>
+          <div className="q2m-head"><span className="q2m-what">Work this post belongs to</span><button type="button" className="q2m-x" aria-label="Close" title="Close (Esc)" onClick={close}>×</button></div>
+          <ul className="q2-ops-choose" aria-label="Choose the Work to locate in Operations">
+            {works.map((w) => (
+              <li key={`${w.work}:${w.relation}`}>
+                <button type="button" className="q2-ops-choose-row" data-ops-work={w.work} onClick={() => { setOpen(null); pageNow.openWork!(w.work) }}>
+                  <span className="q2-ops-choose-kind">{RELATION_WORDS[w.relation]}{w.who ? ` · ${w.who.split(', ').map((a) => '@' + a.replace(/^@/, '')).join(', ')}` : ''}</span>
+                  <span className="q2-ops-choose-name">{w.title ? repairText(w.title) : w.work}</span>
+                  <span className="q2-ops-choose-meta">{[w.status, w.at ? ago(Date.parse(/Z|[+-]\d\d:\d\d$/.test(w.at) ? w.at : w.at + 'Z') / 1000) : null, w.work].filter(Boolean).join(' · ')}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
         </Card>
       )}
       {recordsOpen && held && (

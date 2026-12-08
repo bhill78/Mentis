@@ -1,0 +1,83 @@
+/* OPERATIONS AS ONE OF MENTIS'S WORKSPACES (owner feedback 2026-12-07).
+   The approved Operations look is kept; what changes is that it now stands on
+   the same background as Quiet, with Quiet's own reading-surface opacity and
+   blur (Look.tsx, set on .q2 as --q2-surface-alpha / --q2-bg-blur), and its
+   own dimming (opsLook.ts, --q-ops-dim). At 100% opacity and dimming every
+   layer is exactly the colour it was. */
+.q2 .q-shell { background: color-mix(in srgb, var(--canvas) var(--q-ops-dim, 70%), transparent); }
+.q2 .q-shell .q-stage { background: transparent; }
+.q2 .q-shell .q-pane, .q2 .q-shell .q-pane.is-conv-pane, .q2 .q-shell .q-markers { background: color-mix(in srgb, var(--surface) var(--q2-surface-alpha, 86%), transparent); }
+.q2 .q-shell .q-pane-head { background: transparent; }
+.q2 .q-shell .q-ops-bar, .q2 .q-shell .q-edge,
+.q2 .q-shell .q-kanban-wrap, .q2 .q-shell .q-swim-scroll { background: color-mix(in srgb, var(--surface-sunken) var(--q2-surface-alpha, 86%), transparent); }
+.q2 .q-shell .q-col { background: color-mix(in srgb, var(--surface-deep) var(--q2-surface-alpha, 86%), transparent); }
+/* the header bar follows Quiet's Header bar setting: solid, glass or clear */
+.q2.q2-topbar-glass .q-shell .q-top { background: color-mix(in srgb, var(--surface) 62%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.q2.q2-topbar-clear .q-shell .q-top { background: transparent; }
+
+/* THE PILL: Quiet's glass and controls (dock.css), Operations' contextual
+   buttons. It steps to the left edge when the conversation (and its
+   composer) is the rightmost pane (D8). */
+.q2 .q-shell .q-gdock {
+  background: color-mix(in srgb, var(--surface-raised, var(--surface)) 96%, transparent);
+  border-color: color-mix(in srgb, var(--line) 70%, transparent);
+  box-shadow: 0 4px 16px rgb(0 0 0 / .12);
+  max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: flex-end;
+}
+.q2 .q-shell .q-gdock.q-gdock-left { right: auto; left: 56px; }
+.q2 .q-shell .q-gdock-btn.on { background: var(--accent-wash, var(--accent-soft)); color: var(--accent-ink); }
+.q2 .q-shell .q-gdock-icon { width: 28px; padding: 0; justify-content: center; }
+.q2 .q-shell .q-gdock-launch { color: var(--text-faint); }
+.q2 .q-shell .q-gdock-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* SETTINGS, over the pill, drawn as Quiet's dock panel */
+.q2 .q-shell .q-ops-set-dock {
+  position: fixed; right: 56px; bottom: 52px; z-index: 46;
+  width: min(400px, calc(100vw - 24px)); max-height: min(78vh, calc(100vh - 120px));
+  display: flex; flex-direction: column; min-height: 0; box-sizing: border-box;
+  padding: 10px 6px 6px; border-radius: 12px; outline: none;
+  background: color-mix(in srgb, var(--surface-raised, var(--surface)) 96%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow-pop);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  font: 400 .8125rem/1.35 var(--q2-sans, var(--font));
+}
+.q2 .q-shell .q-ops-set-dock.q-gdock-left { right: auto; left: 56px; }
+.q2 .q-shell .q-ops-set-dock .q2-gdock-close { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-dim); font-size: 1.05rem; line-height: 1; cursor: pointer; }
+.q2 .q-shell .q-ops-set-dock .q2-gdock-close:hover { background: var(--wash); color: var(--text); }
+.q2 .q-shell .q-ops-set-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 6px; }
+.q2 .q-shell .q-ops-settings-panel { position: static; width: auto; padding: 0 4px 6px; border: 0; box-shadow: none; background: transparent; }
+.q2 .q-shell .q-ops-settings-panel section + section { border-top: 1px solid var(--line); margin-top: 8px; }
+.q2 .q-shell .q-ops-settings-panel .q2-seg button:disabled { opacity: .45; cursor: default; }
+.q2 .q-shell .q-ops-settings-panel label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; color: var(--text-dim); }
+.q2 .q-shell .q-ops-settings-panel .q2-set-range { justify-content: flex-start; }
+.q2 .q-shell .q-ops-set-boards { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.q2 .q-shell .q-ops-set-boards li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 2px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.q2 .q-shell .q-ops-set-boards .q2-set-note { margin: 0 0 0 6px; }
+.q2 .q-shell .q-ops-set-tools h3 { font: var(--type-section, 600 11px/1.3 var(--font)); text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); margin: 12px 0 8px; }
+.q2 .q-shell .q-ops-set-tools button { margin: 2px 4px 2px 0; }
+
+/* ABOUT THIS DATA: what the snapshot reports, and what it does not */
+.q-shell .q-ops-about-btn { width: 26px; padding: 0; justify-content: center; font-size: 13px; }
+.q-shell .q-ops-about {
+  position: absolute; top: 52px; left: 14px; z-index: 60; width: min(460px, calc(100vw - 28px));
+  max-height: calc(100vh - 70px); overflow-y: auto; padding: 10px 14px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised, var(--surface)); box-shadow: var(--shadow-pop);
+}
+.q-shell .q-ops-about .q-mc-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 6px; }
+.q-shell .q-ops-about-kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0 0 8px; font-size: 12px; }
+.q-shell .q-ops-about-kv dt { color: var(--text-faint); }
+.q-shell .q-ops-about-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.q-shell .q-ops-about-list { margin: 4px 0 8px; padding-left: 18px; font-size: 12px; color: var(--text-dim); }
+.q-shell .q-ops-about-list li + li { margin-top: 4px; }
+.q-shell .q-ops-about-note { font-size: 11.5px; color: var(--text-faint); margin: 0; }
+
+
+@media (max-width: 700px) {
+  .q2 .q-shell .q-gdock, .q2 .q-shell .q-gdock.q-gdock-left { left: 8px; right: 8px; bottom: 8px; justify-content: center; }
+  .q2 .q-shell .q-ops-set-dock, .q2 .q-shell .q-ops-set-dock.q-gdock-left { left: 8px; right: 8px; width: auto; bottom: 56px; }
+}
+
+/* A WORK LOCATED FROM A QUIET POST (locate.ts): its card, marked a moment */
+.q-shell .q-card-located { outline: 2px solid var(--accent); outline-offset: 2px; animation: q-ops-located 2.4s ease-out; }
+@keyframes q-ops-located { 0%, 40% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent); } 100% { box-shadow: none; } }
+@media (prefers-reduced-motion: reduce) { .q-shell .q-card-located { animation: none; } }

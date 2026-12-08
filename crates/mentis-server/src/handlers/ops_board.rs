@@ -27,6 +27,31 @@ pub const RESPONSE_MOST: usize = 4 * 1024 * 1024;
 const AUX_MOST: usize = 500;
 /// Conversation names read beyond the conversation list, per snapshot.
 const NAMES_MOST: usize = 256;
+/// The most items whose owed expectations one snapshot reads (owner feedback 2026-12-07): only
+/// Work that waits on the viewer or carries an open decision is read, each through the trunk's
+/// own `you_owe` (`work_items::trunk_status_json`), so the inspector can offer exactly what the
+/// owner owes on it.
+const OWED_MOST: usize = 32;
+const OWED_ROWS: usize = 32;
+
+/// What the viewer owes under this Work, as the trunk status words it (`you_owe.value`): rows of
+/// `{expectation, expects, turn, number, conversation, asked_by, asked_by_alias, because, ...}`.
+/// `Null` where it could not be read: absent is never said as nothing owed.
+fn owed_of(context: &Context, id: &str, viewer: Option<&str>, now: f64) -> Value {
+    let Ok(mut scope) = context.record.read_scope(ReadClass::Foreground) else {
+        return Value::Null;
+    };
+    match crate::work_items::trunk_status_json(scope.as_mut(), &context.brain, id, viewer, now, None) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) => match v["you_owe"]["value"].as_array() {
+                Some(rows) => Value::Array(rows.iter().take(OWED_ROWS).cloned().collect()),
+                None => Value::Null,
+            },
+            Err(_) => Value::Null,
+        },
+        Err(_) => Value::Null,
+    }
+}
 
 /// Held, native observations supplied by the connection after the FluidGet door. None means
 /// unreported, Some(empty) means observed empty. Never pass owner/security session rows here.
@@ -896,6 +921,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
     let mut details_unavailable = 0;
     let mut workflows_unread = 0;
     let mut workflows_held = 0;
+    let mut owed_read = 0;
     for mut item in raw {
         let id = text(&item["expectation"]).to_owned();
         let open_decisions = decisions_of.remove(&id).unwrap_or_default();
@@ -1054,6 +1080,13 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
             }
         }
         item["blockers"] = json!(blockers);
+        let waits_on_viewer = text(&item["state"]) == "waiting-on-you"
+            || text(&item["group"]) == "needs_you"
+            || item["decisions_open"].as_u64().is_some_and(|n| n > 0);
+        if waits_on_viewer && owner.is_some() && owed_read < OWED_MOST {
+            owed_read += 1;
+            item["owed"] = owed_of(context, &id, owner.as_deref(), now);
+        }
         item["detail"] = detail.unwrap_or(Value::Null);
         item["links"] = json!({"api_work_url":format!("/api/work/{id}")});
         let item = bounded(&item, 8, &mut cut);

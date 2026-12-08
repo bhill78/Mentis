@@ -588,6 +588,10 @@ export interface PostPage {
    *  given one. The mapping is never inferred here from author, reply or
    *  expectations. */
   results?: { of: PostResultsLookup; host: ResultsHost }
+  /** OPERATIONS, from a post the record relates to Work (opsRelations.ts):
+   *  locate that Work in Operations and open its inspector. Absent: no
+   *  Operations mark is drawn (the sample, a host without Operations). */
+  openWork?: (work: Id) => void
   /** A BOUNDED HOST (the Magnet's compact Conversation, §5): the same post,
    *  drawn by this same component, in a card that has no annotation margin to
    *  stand marks in and no working surface to open a table or a code block in.

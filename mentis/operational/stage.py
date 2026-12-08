@@ -664,6 +664,12 @@ def _plain(state, v, owed_n, met, seen, awaits, everything, key,
                                      "moving")
         return _result("blocked", "Blocked: " + _clip(why, 90), "computed",
                        _evidence(blocked={"why": why, "act": None}))
+    # Owner feedback 2026-12-07: an open decision does not stop work that is
+    # still moving; it is said as building with the decision open.
+    if owed_n and (v in _RUNNING or (v == "started-no-end" and seen == "live")
+                   or (v == "waiting-on-work" and awaits == "moving")):
+        return _result("building", _building_owed(owed_n), "computed",
+                       _evidence())
     if owed_n:
         return _result("awaiting_owner", WORDS["awaiting_owner"]
                        + (f" · {owed_n} open" if owed_n > 1 else ""),
@@ -685,6 +691,12 @@ def _plain(state, v, owed_n, met, seen, awaits, everything, key,
         return _result("ended", _ended_words(state),
                        "computed", _evidence())
     return unknown(f"no stage rule covers its state {v!r}")
+
+
+def _building_owed(owed_n):
+    """Moving work with an open decision for the owner."""
+    return (WORDS["building"]
+            + f" · {owed_n} decision{'' if owed_n == 1 else 's'} open for you")
 
 
 def stage_of(ctx, act, *, state, everything, children, execs, owed_n,
@@ -878,6 +890,10 @@ def _stage_of(ctx, act, *, state, everything, children, execs, owed_n,
                            .get("id"), latest, latest["source"])
 
     # -- 2. the owner's decision --------------------------------------------
+    # Owner feedback 2026-12-07: moving work with an open decision is building.
+    if owed_n and impl_moving:
+        return _result("building", _building_owed(owed_n), "computed",
+                       _evidence(head=head))
     if owed_n:
         return _result("awaiting_owner", WORDS["awaiting_owner"]
                        + (f" · {owed_n} open" if owed_n > 1 else ""),
