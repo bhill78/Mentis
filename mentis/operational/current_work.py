@@ -1089,12 +1089,17 @@ class CurrentWork:
                 out.append(e)
         return out
 
-    def standing(self, model, cid=None) -> dict | None:
+    def standing(self, model, cid=None, *, own_right=False) -> dict | None:
         """HOW THIS ANSWER STANDS, said only when it is not current: the
         record has moved past the model (`behind`), the last refresh failed
         (`failed`), and the work recorded since the model's cursor, here,
         that it does not hold yet (`recorded_since`) -- so newly recorded work
-        is never missing without a word (review). None when current."""
+        is never missing without a word (review). None when current.
+
+        `recorded_since` names what the asking read would list: every Work
+        item for Operations (`work.is_work_item`); with `own_right`, for an
+        agent's brief or `work_overview`, only work in its own right
+        (`work.is_trunk`, ops-delegated review B1 / R2-N4)."""
         store = self.cv._c._store
         now = store.advance()
         behind = any(a > b for a, b in zip(now, parse_cursor(model.cursor)))
@@ -1110,10 +1115,11 @@ class CurrentWork:
                 for a in got[1] if a["act"] == "expectation-recorded"
                 and a["id"] not in model.items
                 and (cid is None or a.get("conversation") == cid)
-                # ONLY WORK OF ITS OWN, by `work.is_trunk`: not a delegated
-                # child, a decision or an input (re-review; ops-delegated
-                # review B1 -- an agent's brief is not the Operations list)
-                and _in_own_right(self.cv, a)]
+                # ONLY WHAT THE READ LISTS: never a decision or an input;
+                # for an agent, never a delegated child either (re-review;
+                # ops-delegated review B1, R2-N4)
+                and (_in_own_right(self.cv, a) if own_right
+                     else _is_trunk(self.cv, a))]
         return out
 
     def _caught_up(self, target, observed=None, asked_at=None) -> bool:

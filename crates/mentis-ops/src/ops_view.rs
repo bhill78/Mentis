@@ -740,7 +740,13 @@ pub fn build_needs_you_hygiene(
                         && array(&w["detail"]["decisions"])
                             .iter()
                             .chain(array(&w["open_decisions"]))
-                            .any(|d| d["expectation"] == *key)
+                            // the Work it was asked under, where a decision is shown on every
+                            // card whose tree holds it (ops-delegated review R2-N2)
+                            .any(|d| {
+                                d["expectation"] == *key
+                                    && (d["asked_under"].is_null()
+                                        || d["asked_under"] == w["expectation"])
+                            })
                 })
             });
         let null = Value::Null;

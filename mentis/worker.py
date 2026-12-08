@@ -1428,7 +1428,12 @@ class Surface:
         except cw.NotReady as exc:
             return {"refused": True, "asked": "work_overview",
                     "not_ready": True, "why_not": str(exc)}
-        items = model.of(cid)
+        # WORK IN ITS OWN RIGHT ONLY (`work.is_trunk`), as the brief lists
+        # it: agents act on this as their outstanding work, so a delegated
+        # request is its parent's to carry here; Operations (`/api/work`,
+        # the board) lists it as a Work item (ops-delegated review R2-B1)
+        items = {i["expectation"]: i
+                 for i in cw.own_right(model, self.cv, model.of(cid).values())}
         outstanding = model.order(i for i in items.values()
                                   if i.get("objective_met") is not True)
         counts = {g: 0 for g in wo.GROUPS}
@@ -1443,7 +1448,7 @@ class Surface:
         viewer = wo.owner_of(self.cv)
         # NOT CURRENT IS SAID: behind the record, or the last update failed,
         # with what was recorded here since (review). Absent when current.
-        standing = kept.standing(model, cid)
+        standing = kept.standing(model, cid, own_right=True)
         # AN EARLIER ROUND THE OWNER HAS SINCE REPLIED PAST IS NOT A FRESH
         # PENDING CHOICE (continuity correction 3): derived from the record
         # for each item shown -- the owner's latest reply in its line of work

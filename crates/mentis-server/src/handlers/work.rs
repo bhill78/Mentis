@@ -283,7 +283,14 @@ fn standing(
         ("failed", Py::opt_str(failed.as_deref())),
     ]);
     if let Some(since) =
-        crate::brief_op::new_requests(scope.as_mut(), cursor, trunks, held, conversation)?
+        crate::brief_op::new_requests(
+            scope.as_mut(),
+            cursor,
+            trunks,
+            held,
+            conversation,
+            crate::brief_op::Listed::Operations,
+        )?
     {
         let rows = since
             .iter()

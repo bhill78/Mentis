@@ -556,17 +556,33 @@ pub fn page_work(all: &[Value], offset: usize, limit: usize) -> (Vec<Value>, Val
     (out, page)
 }
 
-/// Which Work each open Needs You decision was asked under: of the Work items whose tree holds
-/// the decision's expectation, the innermost (the one whose tree is smallest -- a delegated
-/// request is a Work item inside its parent's tree, ops-delegated review N2), the first written
-/// where two are alike. A kept-model read, no history scan.
+/// Where each open Needs You decision is held: the Work it was asked under -- of the Work items
+/// whose tree holds the decision's expectation, the innermost (the one whose tree is smallest: a
+/// delegated request is a Work item inside its parent's tree, ops-delegated review N2), the first
+/// written where two are alike -- and every Work item whose tree holds it, in write order. A
+/// kept-model read, no history scan.
+#[derive(Debug, Default)]
+pub struct DecisionsUnder {
+    /// decision -> the Work it was asked under.
+    pub asked: BTreeMap<String, String>,
+    /// decision -> every Work item whose tree holds it (the one asked under among them).
+    pub held: BTreeMap<String, Vec<String>>,
+}
+
+impl DecisionsUnder {
+    pub fn get(&self, decision: &str) -> Option<&String> {
+        self.asked.get(decision)
+    }
+}
+
 fn decisions_under(
     model: &mentis_ops::current_work::Model,
     wanted: &BTreeSet<String>,
-) -> BTreeMap<String, String> {
+) -> DecisionsUnder {
     let mut under: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut held: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if wanted.is_empty() {
-        return BTreeMap::new();
+        return DecisionsUnder::default();
     }
     for trunk in model.trunks.in_order() {
         let Some(p) = model.items.get(&trunk.id) else {
@@ -574,6 +590,7 @@ fn decisions_under(
         };
         for below in &p.scope {
             if below.act == "expectation-recorded" && wanted.contains(&below.id) {
+                held.entry(below.id.clone()).or_default().push(trunk.id.clone());
                 match under.get(&below.id) {
                     Some((size, _)) if *size <= p.scope.len() => {}
                     _ => {
@@ -583,7 +600,10 @@ fn decisions_under(
             }
         }
     }
-    under.into_iter().map(|(d, (_, w))| (d, w)).collect()
+    DecisionsUnder {
+        asked: under.into_iter().map(|(d, (_, w))| (d, w)).collect(),
+        held,
+    }
 }
 
 /// The Work items in `needs_you` counted so that each open decision counts once (review N2): an
@@ -593,9 +613,9 @@ fn needs_you_once(
     model: &mentis_ops::current_work::Model,
     work: &Py,
     wanted: &BTreeSet<String>,
-    under: &BTreeMap<String, String>,
+    under: &DecisionsUnder,
 ) -> i64 {
-    let asked_under: BTreeSet<&str> = under.values().map(String::as_str).collect();
+    let asked_under: BTreeSet<&str> = under.asked.values().map(String::as_str).collect();
     let mut n = 0;
     for item in work.get("items").and_then(Py::as_list).unwrap_or(&[]) {
         if item.get("group").and_then(Py::as_str) != Some("needs_you") {
@@ -1084,6 +1104,12 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         .with(|m| m.map_or(0, |m| m.git_left.len()));
     if git_left > 0 {
         model_label["git_items_left"] = json!(git_left);
+        // said where the lag is said, so the Board's notes carry it too (review R2-N1); the same
+        // words as the front's `modelLag`
+        warnings.push(format!(
+            "Merges and deploys are still being checked for {git_left} Work item{}; their stage may lag.",
+            if git_left == 1 { "" } else { "s" }
+        ));
     }
     let mut cut = false;
     let mut limitations: Vec<String> = vec![
@@ -1209,9 +1235,16 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         for row in array(&ny["items"]) {
             let key = text(&row["key"]);
             if let Some(work) = under.get(key) {
-                decisions_of.entry(work.clone()).or_default().push(json!({
-                    "expectation":key,"question":needs_question(row),"answered":false,
-                    "owed_by_alias":Value::Null,"kind":row["kind"],"source":"needs_you"}));
+                // ON EVERY CARD WHOSE TREE HOLDS IT, each naming the Work it was asked under: a
+                // parent that needs the owner through its delegated request shows the question
+                // it waits on (review R2-N2); it is counted once, where asked (`needs_you_once`)
+                let holders = under.held.get(key).cloned().unwrap_or_else(|| vec![work.clone()]);
+                for holder in holders {
+                    decisions_of.entry(holder).or_default().push(json!({
+                        "expectation":key,"question":needs_question(row),"answered":false,
+                        "owed_by_alias":Value::Null,"kind":row["kind"],"source":"needs_you",
+                        "asked_under":work}));
+                }
             } else if row["kind"] == "decision" {
                 loose
                     .entry(text(&row["conversation"]))

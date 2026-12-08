@@ -117,7 +117,12 @@ fn work_lineage(record: &dyn RecordReader, work: &str) -> Read {
 fn kept_items(model: &Model, cid: Option<&str>, observes: bool) -> Option<Vec<(usize, Py)>> {
     let mut items: Vec<(usize, Py)> = Vec::new();
     for (pos, act) in model.trunks.in_order().enumerate() {
-        if cid.is_some_and(|c| act.conversation.as_deref() != Some(c)) {
+        // WORK IN ITS OWN RIGHT ONLY (`work.is_trunk`), as the brief lists it: agents act on this
+        // as their outstanding work, so a delegated request is its parent's to carry here;
+        // Operations (`/api/work`, the board) lists it as a Work item (ops-delegated review R2-B1)
+        if cid.is_some_and(|c| act.conversation.as_deref() != Some(c))
+            || !model.trunks.in_own_right(&act.id)
+        {
             continue;
         }
         match model.items.get(&act.id) {

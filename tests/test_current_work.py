@@ -506,10 +506,18 @@ def test_only_work_of_its_own_is_listed_as_just_recorded(world, runs):
                           caused_by=parent)
         got = [w["id"] for w in outstanding(cv, cid)["outstanding_work"]
                if w.get("recorded_since")]
+        # Operations (`/api/work`'s standing) names what it will list: the
+        # delegated request too, never the decision (review R2-N4)
+        model = kept.current(wait_s=0)
+        wide = [r["expectation"]
+                for r in kept.standing(model, cid)["recorded_since"]]
+        narrow = [r["expectation"] for r in
+                  kept.standing(model, cid, own_right=True)["recorded_since"]]
     finally:
         kept._updating.release()
     assert parent in got
     assert child not in got and asked not in got
+    assert wide == [parent, child] and narrow == [parent]
 
 
 def test_a_parents_brief_does_not_list_its_delegated_children(world, runs):
@@ -533,3 +541,28 @@ def test_a_parents_brief_does_not_list_its_delegated_children(world, runs):
     briefed = [w["id"] for w in outstanding(cv, cid)["outstanding_work"]]
     assert parent in briefed
     assert child not in briefed
+
+
+def test_an_agents_work_overview_lists_only_work_of_its_own(world, runs):
+    """ops-delegated review R2-B1: the agent op `work_overview` is what an
+    agent orients by ("Outstanding work"; the brief sends it there for the
+    rest), so it lists what the brief lists (`work.is_trunk`): a resumed
+    parent's overview does not list the leaf it delegated, and delegated
+    requests take no place under its limit. Operations still lists them."""
+    from mentis.core.orientation import outstanding
+    from mentis.web import _surface
+    cv = world["cv"]
+    run = _run_of(world, runs, "gesture")
+    cid, parent = run["cid"], run["grant"]["expectation"]
+    bob = _present(world, cid, "@Bob")
+    children = [_delegate(world, run["grant"], participant=bob,
+                          work=f"part {n}")["expectation"] for n in range(3)]
+    kept = cw.current_work(cv)
+    model = kept.current(wait=True)
+    assert set(children) <= set(model.of(cid))         # Operations items
+    got = _surface(world["state"]).work_overview(cid, limit=1)
+    listed = [i["expectation"] for i in got["items"]]
+    assert listed == [parent] and got["omitted"] == 0, got
+    assert got["outstanding_count"] == 1 and got["counts"]["all"] == 1, got
+    briefed = [w["id"] for w in outstanding(cv, cid)["outstanding_work"]]
+    assert briefed == listed

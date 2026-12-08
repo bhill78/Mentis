@@ -553,6 +553,16 @@ fn the_record_is_never_held_behind_a_slow_round_of_git() {
     );
     let board = c.board();
     assert!(board["meta"]["model"]["behind"] != json!(true), "{:#}", board["meta"]["model"]);
+    // the round is said where the lag is said, and in the Board's notes (review N4, R2-N1)
+    let left = board["meta"]["model"]["git_items_left"].as_u64().unwrap_or(0);
+    assert!(left > 0, "{:#}", board["meta"]["model"]);
+    let notes = board["meta"]["warnings"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with(&format!(
+            "Merges and deploys are still being checked for {left} Work items"
+        )))),
+        "{notes:?}"
+    );
     let stats = c.ctx.current_work.stats();
     assert!(stats.git_left > 0, "the round goes on after the pass: {stats:?}");
     assert!(stats.git_time_max < std::time::Duration::from_millis(600), "{stats:?}");
@@ -616,14 +626,32 @@ fn one_decision_under_a_delegated_request_counts_once() {
         json!(1),
         "one decision ({decision}) under {needs:?}"
     );
-    let with_it: Vec<_> = items
-        .iter()
-        .filter(|i| {
-            i["decisions"].as_array().is_some_and(|d| d.iter().any(|d| d["expectation"] == decision))
-        })
-        .map(|i| i["expectation"].as_str().unwrap())
+    // shown on every card whose tree holds it, each naming the Work it was asked under: the
+    // leaf (review R2-N2) -- no card says needs_you without the question
+    for id in [&root, &mid, &leaf] {
+        let card = items.iter().find(|i| i["expectation"] == *id).unwrap();
+        let open: Vec<_> = card["open_decisions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id}: no open_decisions: {card:#}"))
+            .iter()
+            .filter(|d| d["expectation"] == decision)
+            .collect();
+        assert_eq!(open.len(), 1, "{id}: {card:#}");
+        assert_eq!(open[0]["asked_under"], json!(leaf), "{id}");
+        assert!(open[0]["question"].as_str().is_some_and(|q| q.contains("live Mentis")), "{id}");
+    }
+    // Needs You hygiene links it to the Work it was asked under
+    let rows: Vec<&Value> = board["mentis"]["needs_you_hygiene"]["buckets"]
+        .as_object()
+        .into_iter()
+        .flat_map(|b| b.values())
+        .flat_map(|rows| rows.as_array().into_iter().flatten())
+        .filter(|r| r["key"] == decision || r["expectation"] == decision)
         .collect();
-    assert!(with_it.is_empty() || with_it == [leaf.as_str()], "linked to {with_it:?}");
+    assert!(!rows.is_empty(), "{:#}", board["mentis"]["needs_you_hygiene"]);
+    for r in rows {
+        assert_eq!(r["work_expectation"], json!(leaf), "{r:#}");
+    }
 }
 
 /// The server's own `KeptItems::git_moved_within` (review N7), on this repository: it asks at
@@ -666,4 +694,88 @@ fn the_servers_git_asking_keeps_its_bound_and_its_answers() {
     let (moved, n) = kept.git_moved_within(&asked, std::time::Duration::ZERO);
     assert_eq!((moved, n), (Vec::<String>::new(), 1), "one asked, however small the bound");
     assert_eq!(kept.git_moved(&asked), vec!["moved".to_owned()]);
+}
+
+/// The agent op `work_overview` lists what the brief lists (`work.is_trunk`), in the Rust door
+/// (review R2-B1): a parent's overview does not list the leaves it delegated, and they take no
+/// place under its limit; Operations (`/api/work`) lists them as Work items.
+#[test]
+fn an_agents_work_overview_lists_only_work_of_its_own() {
+    let mut c = Chain::new("agent-overview", true);
+    let owner = c.owner.clone();
+    let root = c.request(&owner, "ent-caretaker", None, "Create me a magnet");
+    let a = c.start("ent-caretaker", &root);
+    let leaves: Vec<String> = (0..3)
+        .map(|n| c.delegate("ent-caretaker", "ent-dewey", &root, &a, &format!("part {n}")))
+        .collect();
+    let listed: Vec<String> = c.work()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["expectation"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(leaves.iter().all(|l| listed.contains(l)), "Operations lists them: {listed:?}");
+    let mut args = serde_json::Map::new();
+    args.insert("conversation".into(), json!(c.conversation));
+    args.insert("limit".into(), json!(1));
+    let got = match mentis_server::work_overview_op::read(
+        &args,
+        &*c.ctx.record,
+        &c.ctx.current_work,
+        &c.root,
+    ) {
+        mentis_server::worker_reads::Read::Body(body) => {
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+        _ => panic!("work_overview not answered natively"),
+    };
+    let ids: Vec<&str> = got["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["expectation"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [root.as_str()], "{got:#}");
+    assert_eq!((got["omitted"].clone(), got["outstanding_count"].clone()), (json!(0), json!(1)));
+    assert_eq!(got["counts"]["all"], json!(1));
+    assert_eq!(c.briefed("ent-caretaker", &root), vec![root.clone()]);
+}
+
+/// What `/api/work` and the brief name as recorded since a model behind the record
+/// (`brief_op::new_requests`, review R2-N4/N5): Operations names a delegated request recorded
+/// since, as it will list it; the brief names only work in its own right.
+#[test]
+fn requests_recorded_since_are_named_by_whom_they_are_listed_for() {
+    use mentis_server::brief_op::{Listed, new_requests};
+    let mut c = Chain::new("recorded-since", true);
+    let owner = c.owner.clone();
+    let root = c.request(&owner, "ent-caretaker", None, "Create me a magnet");
+    let a = c.start("ent-caretaker", &root);
+    c.work();
+    let (cursor, trunks, held) = c
+        .ctx
+        .current_work
+        .with(|m| m.map(|m| (m.cursor, m.trunks.clone(), m.trunks.ids())))
+        .unwrap();
+    // recorded after the model's cursor, not yet read by it
+    let other = c.request(&owner, "ent-caretaker", None, "Another ask");
+    let child = c.delegate("ent-caretaker", "ent-dewey", &root, &a, "Drive the UI");
+    let named = |listed| -> Vec<String> {
+        let mut scope = c.ctx.record.read_scope(mentis_record::ReadClass::Foreground).unwrap();
+        new_requests(
+            scope.as_mut(),
+            cursor,
+            trunks.clone(),
+            &held,
+            Some(&c.conversation),
+            listed,
+        )
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|a| a.id)
+        .collect()
+    };
+    assert_eq!(named(Listed::Operations), vec![other.clone(), child.clone()]);
+    assert_eq!(named(Listed::OwnRight), vec![other]);
 }

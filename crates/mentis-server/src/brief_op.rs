@@ -307,15 +307,25 @@ fn listed(model: &Model, conversation: &str, observes: bool) -> Result<Vec<Py>, 
         .collect())
 }
 
-/// The requests recorded after the model's cursor that it does not hold yet and that are work of
-/// their own, in this Conversation or (`None`) any, in write order. `None` where more was written
-/// than a tail reads.
-pub(crate) fn new_requests(
+/// Whom [`new_requests`] lists for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// Every Work item, as Operations lists them (`/api/work`): a delegated request included.
+    Operations,
+    /// Work in its own right (`work.is_trunk`), as an agent's brief lists it.
+    OwnRight,
+}
+
+/// The requests recorded after the model's cursor that it does not hold yet and that `listed`
+/// lists, in this Conversation or (`None`) any, in write order. `None` where more was written than
+/// a tail reads.
+pub fn new_requests(
     scope: &mut dyn ReadScope,
     model_cursor: Position,
     mut trunks: Trunks,
     held: &[String],
     conversation: Option<&str>,
+    listed: Listed,
 ) -> Result<Option<Vec<Act>>, OpError> {
     let Some(tail) = since(scope, model_cursor, CAP)? else {
         return Ok(None);
@@ -330,8 +340,11 @@ pub(crate) fn new_requests(
                 act.is("expectation-recorded")
                     && conversation.is_none_or(|cid| act.conversation.as_deref() == Some(cid))
                     && !held.contains(&act.id)
-                    // work of its own (`CurrentWork.standing`'s `_in_own_right`)
-                    && trunks.in_own_right(&act.id)
+                    // what the read lists (`CurrentWork.standing(own_right=)`)
+                    && match listed {
+                        Listed::Operations => trunks.contains(&act.id),
+                        Listed::OwnRight => trunks.in_own_right(&act.id),
+                    }
             })
             .collect(),
     ))
@@ -347,7 +360,9 @@ fn recorded_since(
     held: &[String],
     conversation: &str,
 ) -> Result<Option<Vec<Py>>, OpError> {
-    let Some(new) = new_requests(scope, model_cursor, trunks, held, Some(conversation))? else {
+    let Some(new) =
+        new_requests(scope, model_cursor, trunks, held, Some(conversation), Listed::OwnRight)?
+    else {
         return Ok(None);
     };
     let mut rows = Vec::new();

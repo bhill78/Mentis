@@ -233,7 +233,7 @@ def outstanding(cv, cid) -> dict:
             later = None
         if later:
             row["owner_replied"] = threads.replied_words(later)
-    standing = kept.standing(model, cid)
+    standing = kept.standing(model, cid, own_right=True)
     if standing is None:
         return {"outstanding_work": out}
     recent = [{"id": r["expectation"],
