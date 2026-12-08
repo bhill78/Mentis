@@ -83,7 +83,8 @@ export function opsFreshness(snapshot: OpsSnapshot | null, now: number, paused: 
   const at = snapshot ? Date.parse(snapshot.meta.fetched_at) : NaN
   const age = Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 1000)) : null
   const old = (s: number) => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
-  if (!snapshot) return error ? { label: 'Offline', tone: 'offline' } : { label: 'Connecting', tone: 'connecting' }
+  // Before the first snapshot a failed read is retried: never call that "Offline" (D-3).
+  if (!snapshot) return error ? { label: 'Busy · retrying', tone: 'connecting' } : { label: 'Loading…', tone: 'connecting' }
   if (snapshot.meta.instance_reachable === false) return { label: 'Offline', tone: 'offline' }
   if (error) return { label: age === null ? 'Read failed' : `Read failed · showing ${old(age)} old`, tone: 'stale' }
   if (paused) return { label: age === null ? 'Paused' : `Paused · ${old(age)} old`, tone: 'stale' }
@@ -105,3 +106,24 @@ export function openPartial(snapshot: OpsSnapshot | null): { shown: number; tota
 export const atLeast = (n: number, partial: boolean): string => partial ? `≥${n}` : String(n)
 export const partialTitle = (p: { shown: number; total: number } | null): string | undefined =>
   p ? `Partial: this snapshot holds ${p.shown} of ${p.total} open Work items (the most signalling); counts are lower bounds` : undefined
+
+/** What the poller is doing, for every pane: a status line and whether Resume/Retry applies.
+ * Null only when the board is live (a snapshot, no failure, not paused). */
+export interface SourceView {
+  snapshot: OpsSnapshot | null; error: string | null; paused: boolean; manualPause?: boolean; guardReason: string | null
+  retryAt: number | null; loading: boolean; readStartedAt: number | null; readAt: number | null; now: number
+}
+export function opsStatus(s: SourceView): { kind: 'loading' | 'retrying' | 'paused' | 'failed'; text: string; action: 'Resume' | 'Retry now' | null } | null {
+  const secs = (ms: number) => Math.max(0, Math.ceil(ms / 1000))
+  if (!s.snapshot) {
+    if (s.paused) return { kind: 'paused', text: 'Auto-refresh paused; no Operations snapshot has been read yet.', action: 'Resume' }
+    if (s.retryAt !== null) return { kind: 'retrying', text: `${s.error ? `${s.error} Retrying` : 'The server is busy; retrying'} in ${secs(s.retryAt - s.now)}s.`, action: 'Retry now' }
+    const slow = s.readStartedAt !== null ? secs(s.now - s.readStartedAt) : 0
+    return { kind: 'loading', text: `Reading the Operations snapshot…${slow >= 3 ? ` (${slow}s)` : ''}`, action: null }
+  }
+  const age = s.readAt === null ? null : secs(s.now - s.readAt)
+  if (s.error) return { kind: 'failed', text: readFailureWords(s.error, true, age) + (s.guardReason ? ` Auto-refresh paused: ${s.guardReason}.` : ''), action: s.paused ? 'Resume' : null }
+  if (s.guardReason) return { kind: 'paused', text: `Auto-refresh paused: ${s.guardReason}.`, action: 'Resume' }
+  if (s.paused) return { kind: 'paused', text: `Auto-refresh paused${age === null ? '' : `; showing the snapshot read ${age}s ago`}.`, action: 'Resume' }
+  return null
+}

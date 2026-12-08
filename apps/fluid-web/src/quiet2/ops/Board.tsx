@@ -78,6 +78,6 @@ export default function Board(props: BoardProps) {
       {history && <span data-history-page>{history}</span>}
       {omitted && <span className="q-ops-fail">{omitted}</span>}
     </div>}
-    {!snapshot ? <div className="q-empty">Native Operations data is not connected.</div> : useList ? <CompactList columns={cols} items={items} board={board} {...actions} /> : board.swimlane !== 'none' ? <Swimlanes columns={cols} items={items} board={board} {...actions} /> : <div className="q-kanban-wrap"><Columns columns={cols} items={items} board={board} leftOut={scope?.left_out_by} history={history} openPartial={!!openPartial(snapshot)} {...actions} /></div>}
+    {!snapshot ? <div className="q-empty" data-no-snapshot>Reading the Operations snapshot…</div> : useList ? <CompactList columns={cols} items={items} board={board} {...actions} /> : board.swimlane !== 'none' ? <Swimlanes columns={cols} items={items} board={board} {...actions} /> : <div className="q-kanban-wrap"><Columns columns={cols} items={items} board={board} leftOut={scope?.left_out_by} history={history} openPartial={!!openPartial(snapshot)} {...actions} /></div>}
   </div>
 }

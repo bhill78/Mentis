@@ -167,14 +167,19 @@ const defaultSizes = (panes: Pane[]) => {
 function useBrain() {
   const [b, setB] = useState<{ name: string | null; whyNot?: string | null; path?: string | null; key?: SpaceBrainKey | null; unread?: boolean }>({ name: null })
   useEffect(() => {
-    void brainIdentity().then((x) => {
-      /* the identity could not be read: said, so what waits on it can stop waiting */
-      if (!x) { setB((was) => ({ ...was, unread: true })); return }
+    let live = true, tries = 0, timer: ReturnType<typeof setTimeout> | undefined
+    const read = () => void brainIdentity().then((x) => {
+      if (!live) return
+      /* the identity could not be read: said, so what waits on it can stop waiting -- and asked
+         again with bounded backoff, so a busy moment at load does not leave the Brain unnamed */
+      if (!x) { setB((was) => ({ ...was, unread: true })); timer = setTimeout(read, Math.min(30_000, 2_000 * 2 ** tries++)); return }
       setB({
         name: x.corpus_name ?? null, whyNot: x.corpus_name_why_not ?? null, path: x.corpus_path ?? null,
         key: spaceBrainKey({ corpusId: x.corpus_id, origin: location.origin, proxy: BRAIN?.brain ?? null }),
       })
     })
+    read()
+    return () => { live = false; if (timer) clearTimeout(timer) }
   }, [])
   return b
 }

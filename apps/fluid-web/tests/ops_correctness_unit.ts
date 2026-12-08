@@ -218,8 +218,8 @@ const settle = () => new Promise((r) => setTimeout(r, 0))
 }
 
 // ---- Freshness (top bar, D5 #1) ----
-eq(opsFreshness(null, 0, false, null).label, 'Connecting')
-eq(opsFreshness(null, 0, false, 'x').label, 'Offline')
+eq(opsFreshness(null, 0, false, null).label, 'Loading…')
+eq(opsFreshness(null, 0, false, 'x').label, 'Busy · retrying')
 eq(opsFreshness(s1, 1_012_000, false, null), { label: 'Live · 12s', tone: 'live' })
 eq(opsFreshness(s1, 1_120_000, false, null), { label: 'Stale · 2m old', tone: 'stale' })
 eq(opsFreshness(s1, 1_012_000, true, null).label, 'Paused · 12s old')

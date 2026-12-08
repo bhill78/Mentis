@@ -885,7 +885,10 @@ fn held_machine_facts_are_slim_and_allocations_are_not_measured_usage() {
     assert_eq!(snap["external"]["state"], "ready");
     assert_eq!(snap["external"]["machines"][0]["state"], "not_configured");
     assert_eq!(snap["external"]["machines"][1]["state"], "reported");
-    assert_eq!(snap["external"]["sources"][0]["report"]["records"][0]["id"], "coord");
+    assert_eq!(
+        snap["external"]["sources"][0]["report"]["records"][0]["id"],
+        "coord"
+    );
     assert_eq!(snap["external"]["sources"][0]["machine"], "Build machine");
     let m = &snap["mentis"]["machines_inventory"]["machines"][1];
     assert_eq!(m["name"], "Build machine");
@@ -1096,4 +1099,101 @@ async fn fresh_brain_has_owner_client_and_worker_gates_without_python() {
     assert!(front::owner::read_gated("GET", PATH));
     serving.abort();
     let _ = serving.await;
+}
+
+#[test]
+fn a_model_behind_the_moving_record_is_read_as_it_stands_and_said_so_not_refused() {
+    use mentis_ops::current_work::NotCurrent;
+    use mentis_server::handlers::ops_board::settle_model_read;
+    let behind = || NotCurrent::Behind {
+        as_of: mentis_record::Position::default(),
+        record_at: mentis_record::Position {
+            entry: 1,
+            operational: 1,
+            delivery: 0,
+        },
+    };
+    // Caught up at once: the current read, no note.
+    assert_eq!(
+        settle_model_read(|| Ok::<_, NotCurrent>(1), || Some(9)),
+        (Some(1), None)
+    );
+    // Behind once, caught up on the second wait: still current.
+    let mut n = 0;
+    let got = settle_model_read(
+        || {
+            n += 1;
+            if n == 1 { Err(behind()) } else { Ok(2) }
+        },
+        || Some(9),
+    );
+    assert_eq!(got, (Some(2), None));
+    // Behind twice (agents writing faster than the model keeps up): the model as it stands, said so.
+    let (value, why) = settle_model_read(|| Err::<i32, _>(behind()), || Some(7));
+    assert_eq!(value, Some(7));
+    assert!(why.unwrap().contains("a few seconds behind the record"));
+    // A failed update: the model as it stood before, said so.
+    let (value, why) =
+        settle_model_read(|| Err::<i32, _>(NotCurrent::Failed("x".into())), || Some(5));
+    assert_eq!(value, Some(5));
+    assert!(why.unwrap().contains("being rebuilt"));
+    // Never built: nothing to show, so Busy (None) and no invented snapshot.
+    assert_eq!(
+        settle_model_read(|| Err::<i32, _>(NotCurrent::NotReady), || Some(5)),
+        (None, None)
+    );
+    assert_eq!(
+        settle_model_read(|| Err::<i32, _>(behind()), || None),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_paired_node_that_never_linked_is_listed_with_its_state_and_held_link_facts() {
+    let root = fixture("machines-unlinked", 0);
+    let ctx = context(&root);
+    let live = LiveSources {
+        server: Some(json!({"code":{"commit":"abc"},"draining":null})),
+        jobs: Some(json!({"running":[],"queued":[],"held_for_owner":[]})),
+        nodes: Some(vec![
+            json!({"node":"node-ok","label":"Laptop","linked":true,
+                "facts":{"jobs":{"slots":2,"cpus":20,"platform":"windows-x64"},"machine":{"memory_total_mb":16077}},
+                "link":{"links":3,"linked_at":1796600000.0,"gone_at":null,"owed":false}}),
+            json!({"node":"node-wsl","label":"Laptop WSL","linked":false,"facts":null,
+                "link":{"links":0,"never_linked":true,"paired_at":"2026-12-04T18:56:43+00:00","expires":"2027-12-04T18:56:43+00:00"}}),
+        ]),
+        execution: None,
+        capacity: None,
+        external: None,
+    };
+    let (status, snap) = parsed(answer_with_live(&ctx, &ask("window=48h"), live));
+    assert_eq!(status, 200);
+    let machines = snap["mentis"]["machines_inventory"]["machines"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        machines.len(),
+        3,
+        "host + both nodes: the failing one is not dropped"
+    );
+    let ok = machines.iter().find(|m| m["id"] == "node-ok").unwrap();
+    assert_eq!(ok["connectivity"]["status"], "linked");
+    assert_eq!(
+        ok["hardware"]["memory_mb"], 16077,
+        "node RAM size from its hello"
+    );
+    assert!(
+        ok["connectivity"]["log_tail"]
+            .as_str()
+            .unwrap()
+            .contains("last linked 2026-")
+    );
+    let wsl = machines.iter().find(|m| m["id"] == "node-wsl").unwrap();
+    assert_eq!(wsl["name"], "Laptop WSL");
+    assert_eq!(wsl["connectivity"]["status"], "paired, never linked");
+    let log = wsl["connectivity"]["log_tail"].as_str().unwrap();
+    assert!(
+        log.contains("paired 2026-12-04") && log.contains("never linked"),
+        "{log}"
+    );
 }
