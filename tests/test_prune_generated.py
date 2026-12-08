@@ -320,6 +320,42 @@ def test_build_output_under_an_evidence_path_keeps_the_unit_rule(tmp_path):
     assert row["action"] == "keep" and t.exists() and tmp.exists()
 
 
+def test_an_idle_cargo_target_dir_of_its_own_goes_after_a_day(tmp_path):
+    r"""2026-12-07: C:\Work\Mentis-env\cargo-target\opsmech-mars (a CARGO_TARGET_DIR, idle 1.3
+    days) was kept by the 3-day unit rule, though builders and reviewers are told to build there
+    and a `target` in a checkout goes after 24 h idle."""
+    root = tmp_path / "cargo-target"
+    idle = _cargo_target(root / "x").rename(root / "rev-old")        # the unit IS the target
+    (root / "x").rmdir()
+    _age(idle, 30)                                                  # 30 h: under 3 days
+    busy = _cargo_target(root / "y").rename(root / "builder-now")   # written just now
+    (root / "y").rmdir()
+    plain = _unit(root, "not-cargo", {"notes.md": "x"})            # not a Cargo target dir
+    _age(plain, 30)
+    rows = {pathlib.Path(r["unit"]).name: r for r in pg.plan([root], 3.0, [])}
+    assert rows["rev-old"]["action"] == "prune" and rows["rev-old"].get("build")
+    assert rows["rev-old"]["dirs"] == [str(idle)]
+    assert rows["builder-now"]["action"] == "keep" and rows["not-cargo"]["action"] == "keep"
+    exe = str(idle / "release" / "mentis-server.exe")
+    named = pg.processes([{"pid": 1, "cmd": f"{exe} serve", "exe": exe, "cwd": ""}])
+    assert {pathlib.Path(r["unit"]).name: r for r in pg.plan([root], 3.0, named)}["rev-old"]["action"] == "keep"
+    pg.prune([rows["rev-old"], rows["builder-now"]], True, str(tmp_path / "log.jsonl"), io.StringIO(),
+             procs=lambda: [])
+    assert not idle.exists() and busy.exists() and plain.exists()
+
+
+def test_a_cargo_target_dir_written_since_planning_is_kept(tmp_path):
+    root = tmp_path / "cargo-target"
+    t = _cargo_target(root / "x").rename(root / "rev")
+    (root / "x").rmdir()
+    _age(t, 30)
+    rows = pg.plan([root], 3.0, [])
+    assert rows[0]["action"] == "prune"
+    (t / "debug" / ".cargo-lock").write_text("")                    # a build started meanwhile
+    got = pg.prune(rows, True, str(tmp_path / "log.jsonl"), io.StringIO(), procs=lambda: [])
+    assert t.exists() and got["freed"] == 0
+
+
 def test_a_build_tree_is_checked_again_just_before_deletion(tmp_path):
     """Review D3: written since it was planned, or the unit named by a process now: skipped."""
     root = tmp_path / "ws"
