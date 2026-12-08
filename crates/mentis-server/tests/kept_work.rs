@@ -610,3 +610,43 @@ fn an_item_the_record_was_too_slow_for_is_projected_again_and_answered() {
         }
     }
 }
+
+/// perf-reads (2026-12-07): A DRAWER IS NOT HANDED TO PYTHON FOR THE MODEL BEING BEHIND. While
+/// agents ran, the kept model often lagged the record by more than the 2 s a drawer waited, and
+/// every such `/api/work/<id>` was forwarded (TEST: 139 at 3.3 s each). Now, where the model is
+/// not current, the drawer reads the record as it stands -- the trunk and the pick-ups and carried
+/// completions a fresh build would hold -- as Python's `work_overview.detail` does: the same words
+/// as from a current model.
+#[test]
+fn a_drawer_with_the_model_behind_is_read_from_the_record_and_answered_the_same() {
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "kept-work-drawer-live");
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("drawer.pickle");
+    assert_eq!(side(&["step", &brain_dir, &state.to_string_lossy(), "9", "init"]).trim(), "true");
+    let runtime_file = dir.with_file_name("runtime.json");
+    side(&["runtime", &brain_dir, &runtime_file.to_string_lossy()]);
+    let kept = kept_model(&dir, Some(runtime_file.as_path()));
+    let brain = Brain::open(&dir).unwrap();
+    kept.refresh(&brain).unwrap();
+    assert!(kept.observes());
+    let ids: Vec<String> = kept.with(|m| m.unwrap().trunks.ids());
+    let current: Vec<Option<String>> = ids
+        .iter()
+        .map(|id| mentis_server::handlers::work::detail_json(&brain, &kept, &dir, id, ""))
+        .collect();
+    assert!(current.iter().filter(|d| d.is_some()).count() > 3, "drawers worded from the model");
+    // the keeper can no longer read: the model is not current for any read now
+    let stuck = Stuck(std::sync::Arc::new(Brain::open(&dir).unwrap()));
+    let mut compared = 0;
+    for (id, from_model) in ids.iter().zip(&current) {
+        let Some(from_model) = from_model else { continue };
+        let live = mentis_server::handlers::work::detail_json(&stuck, &kept, &dir, id, "")
+            .unwrap_or_else(|| panic!("{id}: with the model behind, the drawer was handed on"));
+        assert_eq!(timeless(&live), timeless(from_model), "{id}");
+        compared += 1;
+    }
+    assert!(compared > 3);
+    assert!(kept.failed().is_some(), "the model was indeed not current");
+    // not a trunk: still none, as Python's `detail` says None
+    assert!(mentis_server::handlers::work::detail_json(&stuck, &kept, &dir, "opr-000000000000", "").is_none());
+}

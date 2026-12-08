@@ -49,7 +49,7 @@ pub const MAINTAIN: Duration = Duration::from_secs(5);
 
 /// The longest an item whose projection the record was too busy or slow for waits before it is
 /// projected again ([`CurrentWork`]'s retries: [`MAINTAIN`], doubling to this).
-pub const RETRY_MOST: Duration = Duration::from_secs(300);
+pub const RETRY_MOST: Duration = Duration::from_secs(60);
 
 /// Whether a projection's failure was only the record being busy or slow just then (its scope ran
 /// past its limit, its pool was full, SQLite's lock wait), not something about the item: such an
