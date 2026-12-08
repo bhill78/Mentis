@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { OpsSnapshot, OpsWorkItem } from './contract'
 import { duration, hygieneRows } from './NeedsYou'
 import { Meter, number, numeric, record, records, words } from './Machines'
-import { openPartial } from './notes'
+import { modelLag, openPartial } from './notes'
 import './monitor.css'
 
 export function monitorData(snapshot: OpsSnapshot | null) {
@@ -104,6 +104,8 @@ export default function Monitor(props: MonitorProps) {
   const partialSub = partial ? ` · partial: ${partial.shown} of ${partial.total} open shown` : ''
   const none = (said: string) => partial ? `None among the ${partial.shown} of ${partial.total} open Work items in this snapshot.` : said
   const timing = monitorTiming(snapshot?.meta.fetched_at, now, paused || guard?.paused === true, hidden, props.nextRefreshAt)
+  const lag = modelLag(snapshot)
+  if (lag && !paused) timing.freshness = lag.label
   const kpis = [
     { label: 'Active Execution', value: snapshot ? `${ge}${data.active.length + data.openRuns.length + data.runningJobs.length}${data.runsReported && data.jobsReported ? '' : '+'}` : '—', sub: `${data.runsReported ? data.openRuns.length : 'unreported'} runs · ${data.jobsReported ? data.runningJobs.length : 'unreported'} jobs${partialSub}`, color: '--live' },
     { label: 'Actionable Decisions', value: ny ? data.decisions.length : '—', sub: ny ? `${ny.total} open (${ny.bucket_counts.test_related ?? 'unreported'} test-marked)` : 'Unreported', color: '--attention' },
@@ -126,7 +128,7 @@ export default function Monitor(props: MonitorProps) {
       <Panel title="Linked Machines & Runtimes" count={snapshot?.mentis.machines_inventory ? data.machines.length : undefined}>{data.machines.map((m, i) => {
         const alloc = record(m.allocated), meas = record(m.measured)
         return <div className="q-mon-row" key={i}><div className="q-mon-row-title q-ops-row-title"><span>{words(m.name)}</span><span className="mono muted">{words(record(m.connectivity).status)}</span></div><div className="q-mon-row-meta"><span>{alloc.kind === 'job_slots' ? `Alloc: ${numeric(alloc.slots_used)}/${numeric(alloc.slots_total)} slots · ${numeric(alloc.cpus_used)}/${numeric(alloc.cpus_total)}c` : `${numeric(alloc.slots_used)} open runs · ${records(m.local_models).length} Ollama models`}</span><span>{number(meas.ram_pct) !== null ? `Measured: ${meas.ram_pct}% RAM · ${numeric(meas.cpu_pct, '% CPU')}` : 'OS CPU/RAM unreported'}</span></div><Meter value={alloc.kind === 'job_slots' ? alloc.slots_pct : null} /></div>
-      })}{!data.machines.length && <div className="q-empty">No machines reported.</div>}</Panel>
+      })}{!data.machines.length && <div className="q-empty">{!snapshot ? 'Reading the Operations snapshot…' : snapshot.mentis.machines_inventory ? 'No machines reported.' : 'Machines unavailable in this read.'}</div>}</Panel>
       <Panel title="External Coordinator Activity" external>{props.externalActivity ?? <div className="q-empty">External activity unavailable · no snapshot received. Native Mentis Work is shown in the other tiles.</div>}</Panel>
     </div></div>
 }

@@ -8,10 +8,12 @@ import Monitor from '../src/quiet2/ops/Monitor'
 import OpsPlace from '../src/quiet2/ops/OpsPlace'
 import OpsStatus from '../src/quiet2/ops/OpsStatus'
 import { opsPreset, type OpsSnapshot, type OpsWorkItem } from '../src/quiet2/ops/contract'
-import { opsFreshness, opsStatus, type SourceView } from '../src/quiet2/ops/notes'
+import { modelLag, opsFreshness, opsStatus, type SourceView } from '../src/quiet2/ops/notes'
 import { OpsPoller, OpsReadError, firstReadBackoffMs } from '../src/quiet2/ops/poller'
 import { defaultProjections } from '../src/quiet2/ops/projections'
-import { attentionConversations, railConversations } from '../src/quiet2/ops/rail'
+import { attentionConversations, railConversations, withAttentionConversations } from '../src/quiet2/ops/rail'
+import Machines from '../src/quiet2/ops/Machines'
+import NeedsYou from '../src/quiet2/ops/NeedsYou'
 import { leftNeedsYou, stillOwed } from '../src/quiet2/ops/answered'
 
 let checks = 0
@@ -129,5 +131,44 @@ const inspectorSource = (await import('node:fs')).readFileSync(new URL('../src/q
 ok(/if \(gone\.length\) \{[\s\S]*answeredRef\.current\?\.\(\)/.test(inspectorSource), 'the inspector tells its host when an ask is answered')
 const workspaceSource = (await import('node:fs')).readFileSync(new URL('../src/quiet2/ops/OpsWorkspace.tsx', import.meta.url), 'utf8')
 ok(workspaceSource.includes('onAnswered={source.refresh}'), 'and the host reads the board again at once')
+
+// ---- Review R1: a model read behind the record is never shown as Live ----
+{
+  const behind = snap([item('opr-1')], { fetched_at: new Date(1_000_000).toISOString(), model: { behind: true, why: 'behind', changes_behind: 54, model_position: '10.100.5', record_position: '13.150.6' } })
+  eq(opsFreshness(behind, 1_005_000, false, null), { label: 'Behind · 54 changes', tone: 'stale' })
+  eq(modelLag(behind)?.words, 'The Work model was 54 record changes behind the record when this was read; counts and states may lag.')
+  const rebuilding = snap([], { model: { behind: true, why: 'failed', changes_behind: null } })
+  eq(opsFreshness(rebuilding, 1_005_000, false, null), { label: 'Rebuilding', tone: 'stale' })
+  eq(opsFreshness(snap([], { model: { behind: false } }), 1_005_000, false, null).label, 'Live · 5s', 'not behind: Live')
+  const mon = renderToStaticMarkup(createElement(Monitor, { snapshot: behind, onInspect: () => {}, onBack: () => {} }))
+  has(mon, 'Behind · 54 changes'); eq(/Live · /.test(mon), false, 'the Monitor does not say Live')
+  const host = { slot: 'primary' as const, surface: 'surface:needs_you' as const, filters: { search: '', participant: '', waitFilter: '', window: '48h' as const, hideLoadHarness: true }, listView: false, totalPanes: 1, onInspect: () => {}, onOpenConversation: () => {}, onRecede: () => {}, onClose: () => {}, onOpenInbox: () => {} }
+  has(renderToStaticMarkup(createElement(NeedsYou, { ...host, snapshot: behind })), 'data-model-behind')
+  // Review L2: no "none" claims before the first snapshot or when the sub-read failed.
+  const nyNone = renderToStaticMarkup(createElement(NeedsYou, { ...host, snapshot: null }))
+  has(nyNone, 'Reading the Operations snapshot…'); eq(nyNone.includes('No Needs You items'), false)
+  has(renderToStaticMarkup(createElement(NeedsYou, { ...host, snapshot: snap() })), 'Needs You unavailable in this read')
+  const mHost = { ...host, surface: 'surface:machines' as const }
+  has(renderToStaticMarkup(createElement(Machines, { ...mHost, snapshot: null })), 'Reading the Operations snapshot…')
+  has(renderToStaticMarkup(createElement(Machines, { ...mHost, snapshot: snap() })), 'Machines unavailable in this read.')
+  const noMachines = snap(); noMachines.mentis.machines_inventory = { machines: [] }
+  has(renderToStaticMarkup(createElement(Machines, { ...mHost, snapshot: noMachines })), 'No machines reported.')
+  eq(renderToStaticMarkup(createElement(Monitor, { snapshot: null, onInspect: () => {}, onBack: () => {} })).includes('No machines reported'), false)
+}
+// ---- Review L1: an attention conversation outside the 500-row list still reaches the rail ----
+{
+  const listed = Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, name: `C${i}`, work_count: 1, last_activity_ts: 100 - i }))
+  const s2 = snap([item('w-dev', { column: 'in_development', origin: { conversation: 'ent-uiux', conversation_name: 'Mentis UI/UX' } }), item('w-dev2', { column: 'in_development', origin: { conversation: 'ent-uiux', conversation_name: 'Mentis UI/UX' } })])
+  s2.mentis.needs_you_hygiene = { total: 1, bucket_counts: { actionable: 1 }, buckets: { actionable: [{ conversation: 'ent-far', conversation_name: 'Unnamed 2026-11-28T15:57:00Z' }] } }
+  const all = withAttentionConversations(listed, s2)
+  eq(all.slice(20).map((c) => [c.id, c.name, c.work_count]), [['ent-uiux', 'Mentis UI/UX', 2], ['ent-far', 'Unnamed 2026-11-28T15:57:00Z', 0]])
+  const rail2 = railConversations(all, true, 16, attentionConversations(s2)).map((c) => c.id)
+  ok(rail2.includes('ent-uiux') && rail2.includes('ent-far'), 'both on the rail')
+  eq(withAttentionConversations(listed, snap()), listed, 'nothing to add: the same list')
+}
+// ---- Review L3 / L4: answers only on Needs You evidence; unread owed rows are said ----
+const inspectorText = (await import('node:fs')).readFileSync(new URL('../src/quiet2/ops/Inspector.tsx', import.meta.url), 'utf8')
+ok(inspectorText.includes('if (needs === null) return') && inspectorText.includes('const listed = new Set(needs.flatMap((it) => it.asks))') && inspectorText.includes('leftNeedsYou(shownAsks.current, listed)'), 'answered = absent from a Needs You read, not from the owed set')
+ok(inspectorText.includes("item?.owed_status === 'unreported'"), 'the inspector says when owed rows could not be read')
 
 console.log(`ops_live_unit: ${checks} passed, 0 failed, 0 skipped, 0 errors`)

@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { OperationsGlyph } from '../../surfaces/PlaceIcons'
 import { readOpsLayout, saveOpsLayout } from '../prefs'
-import { attentionConversations, markerWidth, railConversations } from './rail'
+import { attentionConversations, markerWidth, railConversations, withAttentionConversations } from './rail'
 import OpsSettings from './OpsSettings'
 import { useOpsLook } from './opsLook'
 import './workspace.css'
@@ -105,7 +105,7 @@ export default function OpsPlace(props: OpsPlaceProps) {
   const receded = layout.arr !== 'one' ? layout.recededSlot : null
   const edge = receded && ((receded === 'primary') === (layout.side === 'left') ? 'left' : 'right')
   const boards = props.projections?.length ? props.projections : [{ id: 'board-sdlc-default', name: 'Software Delivery' }]
-  const conversations = railConversations(snapshot?.mentis.conversations ?? [], filters.hideLoadHarness, undefined, attentionConversations(snapshot))
+  const conversations = railConversations(withAttentionConversations(snapshot?.mentis.conversations ?? [], snapshot), filters.hideLoadHarness, undefined, attentionConversations(snapshot))
   const openKeys = slots.map(content)
   // The right rail's Boards place reopens the board last shown, not always the default (D12).
   const lastBoard = useRef<`board:${string}`>('board:board-sdlc-default')

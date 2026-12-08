@@ -86,6 +86,9 @@ export function opsFreshness(snapshot: OpsSnapshot | null, now: number, paused: 
   // Before the first snapshot a failed read is retried: never call that "Offline" (D-3).
   if (!snapshot) return error ? { label: 'Busy · retrying', tone: 'connecting' } : { label: 'Loading…', tone: 'connecting' }
   if (snapshot.meta.instance_reachable === false) return { label: 'Offline', tone: 'offline' }
+  // The Work model was read as it stood, behind the record: never shown as Live (review R1).
+  const lag = modelLag(snapshot)
+  if (lag) return { label: lag.label, tone: 'stale' }
   if (error) return { label: age === null ? 'Read failed' : `Read failed · showing ${old(age)} old`, tone: 'stale' }
   if (paused) return { label: age === null ? 'Paused' : `Paused · ${old(age)} old`, tone: 'stale' }
   if (age !== null && age > 90) return { label: `Stale · ${old(age)} old`, tone: 'stale' }
@@ -126,4 +129,15 @@ export function opsStatus(s: SourceView): { kind: 'loading' | 'retrying' | 'paus
   if (s.guardReason) return { kind: 'paused', text: `Auto-refresh paused: ${s.guardReason}.`, action: 'Resume' }
   if (s.paused) return { kind: 'paused', text: `Auto-refresh paused${age === null ? '' : `; showing the snapshot read ${age}s ago`}.`, action: 'Resume' }
   return null
+}
+
+/** The snapshot's measured Work-model lag (`meta.model`), when it was read behind the record. */
+export function modelLag(snapshot: OpsSnapshot | null): { label: string; words: string } | null {
+  const m = snapshot?.meta.model as { behind?: unknown; why?: unknown; changes_behind?: unknown } | undefined
+  if (!m || m.behind !== true) return null
+  const n = typeof m.changes_behind === 'number' ? m.changes_behind : null
+  const changes = n === null ? 'an unmeasured amount' : `${n} record change${n === 1 ? '' : 's'}`
+  return m.why === 'failed'
+    ? { label: n === null ? 'Rebuilding' : `Rebuilding · ${n} behind`, words: `The Work model is being rebuilt; this shows it as it stood, ${changes} behind the record.` }
+    : { label: n === null ? 'Behind' : `Behind · ${n} change${n === 1 ? '' : 's'}`, words: `The Work model was ${changes} behind the record when this was read; counts and states may lag.` }
 }

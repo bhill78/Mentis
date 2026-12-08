@@ -55,7 +55,11 @@ def board(route, request):
         return route.fulfill(status=503, content_type='application/json', body=json.dumps({'kind': 'Busy', 'error': 'Mentis is busy; try again shortly.'}))
     if how == 'hang':
         return  # never answered: the client's own timeout must handle it
-    return route.fulfill(status=200, content_type='application/json', body=json.dumps(snapshot()))
+    snap = snapshot()
+    if how == 'behind':
+        snap['meta']['model'] = {'behind': True, 'why': 'behind', 'changes_behind': 54, 'model_position': '10.100.5', 'record_position': '13.150.6'}
+        snap['meta']['warnings'] = ['The record was moving faster than the Work model caught up; this snapshot shows the model as it stands, 54 record change(s) behind the record.']
+    return route.fulfill(status=200, content_type='application/json', body=json.dumps(snap))
 
 
 def guard(route, request):
@@ -135,6 +139,19 @@ with sync_playwright() as pw:
     p.get_by_role('button', name='Refresh', exact=True).click()
     p.wait_for_selector('[data-ops-status="failed"]', timeout=10000)
     check(p.locator('.q-card').count() == 2 and p.locator('[data-ops-status] button').inner_text() == 'Resume', 'with data: kept, paused, Resume')
+    ctx.close()
+
+    # Review R1: a model read behind the record is never shown as Live, on the pill or the Monitor.
+    ctx, p = page_for(browser, '/?operations=1', ['behind'])
+    p.wait_for_selector('.q-card', timeout=30000)
+    pill = p.locator('.q-ops-fresh').inner_text()
+    check(pill.startswith('Behind') and '54' in pill and 'Live' not in pill, 'pill says Behind with the measured lag', pill)
+    check('54 record change(s) behind' in p.locator('[data-ops-warnings]').inner_text(), 'the warning carries the measured lag')
+    p.screenshot(path=str(OUT / 'l05-model-behind.png'))
+    ctx.close()
+    ctx, p = page_for(browser, '/?operations=1&mode=monitor', ['behind'])
+    p.wait_for_function("() => /Behind/.test(document.querySelector('.q-mon-top .q-pill-fresh')?.textContent || '')", timeout=30000)
+    check('Live' not in p.locator('.q-mon-top .q-pill-fresh').inner_text(), 'Monitor pill not Live when behind')
     ctx.close()
     check(not plan['blocked'], 'nothing written', plan['blocked'])
     browser.close()

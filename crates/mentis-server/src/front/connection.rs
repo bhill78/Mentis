@@ -1375,7 +1375,12 @@ async fn request(
             // window), from the same held reading: never a probe (D4).
             let capacity_view = shared.capacity.held_view();
             // A paired node's own label (no digest, no credential), as the owner named it (D5).
-            let paired = shared.mars.node_links().map(|links| links.paired()).unwrap_or_default();
+            let (paired, pairing_error) = match shared.mars.node_links().map(|links| links.paired_read()) {
+                Some(Ok(rows)) => (rows, None),
+                Some(Err(why)) => (Vec::new(), Some(why)),
+                None => (Vec::new(), None),
+            };
+            let started = shared.identity.started_at();
             let labels: std::collections::HashMap<String, serde_json::Value> = paired
                 .iter()
                 .filter_map(|row| Some((row["node"].as_str()?.to_owned(), row["label"].clone())))
@@ -1393,17 +1398,20 @@ async fn request(
                 let facts = shared.mars.remote(id).and_then(|link| link.facts()).or(known.facts.clone());
                 let label = labels.get(id).cloned().unwrap_or(serde_json::Value::Null);
                 serde_json::json!({"node": id, "label": label, "linked": known.linked, "facts": facts,
-                    "link": {"links": known.links, "linked_at": known.linked_at, "gone_at": known.gone_at, "owed": known.owed}})
+                    "link": {"links": known.links, "linked_at": known.linked_at, "gone_at": known.gone_at, "owed": known.owed,
+                        "server_started_at": started}})
             }).collect();
-            // A node paired with this server that has never linked (e.g. its link refused) is still
-            // a machine the owner must act on: listed with its pairing, never as linked (D-4).
+            // A node paired with this server that has not linked since this server started (MARS
+            // knows only links since start) is still a machine the owner may need to act on:
+            // listed with its pairing, never as linked and never as "never linked" (D-4, R2).
             for row in &paired {
                 let Some(id) = row["node"].as_str() else { continue };
                 if known.iter().any(|(k, _)| k == id) {
                     continue;
                 }
                 nodes.push(serde_json::json!({"node": id, "label": row["label"], "linked": false, "facts": null,
-                    "link": {"links": 0, "never_linked": true, "paired_at": row["created"], "expires": row["expires"]}}));
+                    "link": {"not_linked_since_start": true, "server_started_at": started,
+                        "paired_at": row["created"], "last_used": row["last_used"], "expires": row["expires"]}}));
             }
             // External activity, per machine, as held: this server's own (when configured) and
             // what each node's last hello carried (`mars/external`). Nothing is read here.
@@ -1438,7 +1446,7 @@ async fn request(
             Some(handlers::ops_board::LiveSources {
                 server, jobs: Some(super::jobs::view(shared)), execution,
                 capacity: capacity_view,
-                nodes: Some(nodes),
+                nodes: Some(nodes), pairing_error,
                 external: Some(external),
             })
         } else { None };

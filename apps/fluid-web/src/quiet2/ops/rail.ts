@@ -35,3 +35,26 @@ export function attentionConversations(snapshot: OpsSnapshot | null): Set<string
   }
   return out
 }
+
+/** The conversation list with every attention conversation present: one outside the capped
+ * conversation list (500 rows) is added from what the snapshot itself says of it -- the Work
+ * items' own origin names and the Needs You rows' conversation names (review L1). */
+export function withAttentionConversations(conversations: OpsConversation[], snapshot: OpsSnapshot | null): OpsConversation[] {
+  const attention = attentionConversations(snapshot)
+  const have = new Set(conversations.map((c) => c.id))
+  const added = new Map<string, OpsConversation>()
+  for (const i of snapshot?.mentis.items ?? []) {
+    const c = i.origin?.conversation
+    if (!c || have.has(c) || !attention.has(c)) continue
+    const row = added.get(c) ?? { id: c, name: String(i.origin?.conversation_name || c), work_count: 0, last_activity_ts: null }
+    row.work_count = (row.work_count ?? 0) + 1
+    added.set(c, row)
+  }
+  const actionable = snapshot?.mentis.needs_you_hygiene?.buckets.actionable
+  for (const r of Array.isArray(actionable) ? actionable as { conversation?: unknown; conversation_name?: unknown }[] : []) {
+    const c = typeof r.conversation === 'string' ? r.conversation : ''
+    if (!c || have.has(c) || added.has(c)) continue
+    added.set(c, { id: c, name: typeof r.conversation_name === 'string' && r.conversation_name ? r.conversation_name : c, work_count: 0, last_activity_ts: null })
+  }
+  return added.size ? [...conversations, ...added.values()] : conversations
+}

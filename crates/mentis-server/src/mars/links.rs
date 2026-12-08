@@ -448,20 +448,25 @@ impl Links {
 
     /// Every paired node: id, label, created, expires. No digest.
     pub fn paired(&self) -> Vec<Value> {
+        self.paired_read().unwrap_or_default()
+    }
+
+    /// [`Links::paired`], with `last_used`, saying when the pairing file could not be read
+    /// rather than answering no nodes.
+    pub fn paired_read(&self) -> Result<Vec<Value>, String> {
         let mut held = self.lock();
-        let Ok(data) = self.data(&mut held) else {
-            return Vec::new();
-        };
-        data.get("sessions")
+        let data = self.data(&mut held)?;
+        Ok(data.get("sessions")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter(|s| s.get("kind").and_then(Value::as_str) == Some("node"))
             .map(|s| {
                 json!({"node": s.get("node"), "label": s.get("label"),
-                       "created": s.get("created"), "expires": s.get("expires")})
+                       "created": s.get("created"), "expires": s.get("expires"),
+                       "last_used": s.get("last_used")})
             })
-            .collect()
+            .collect())
     }
 }
 

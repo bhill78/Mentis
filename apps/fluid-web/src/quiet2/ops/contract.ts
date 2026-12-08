@@ -68,6 +68,8 @@ export interface OpsWorkItem {
   /** What the viewer owes under this Work (the trunk status `you_owe`); read only for Work that
    *  waits on the viewer or carries an open decision; null where it could not be read. */
   owed?: Record<string, unknown>[] | null
+  /** "unreported" when what the viewer owes could not be read (never shown as nothing owed). */
+  owed_status?: string
 }
 export interface OpsConversation { id: string; name: string; work_count?: number; active_work_count?: number; blocked_work_count?: number; post_count?: number; last_activity_ts?: number | null; is_load_harness?: boolean; is_test_marked?: boolean }
 export interface OpsSnapshot {
