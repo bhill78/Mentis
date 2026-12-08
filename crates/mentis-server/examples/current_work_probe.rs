@@ -244,6 +244,8 @@ fn main() {
             }
         }
         println!("Python's, by why: {why:?}");
+        // what a change in what is observed of runs projects again, every time (`Items::moving`)
+        println!("moving (a run no end names): {} items", items.moving().len());
         println!(
             "held: {} items, {under} dependencies on {ids} ids, {tree} tree acts, {said} bytes of item words, {questions} git answers",
             items.len()
