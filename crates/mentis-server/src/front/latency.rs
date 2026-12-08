@@ -133,6 +133,10 @@ impl RecordLog {
                 "refused_full": w.refused_full, "queued": w.queued(),
                 "pinned_ms_max": w.pinned_ms_max, "backpressure": w.backpressure,
                 "checkpoints": w.checkpoints, "wal_frames": w.wal_frames,
+                "held_ms_total": w.held_micros_total as f64 / 1000.0,
+                "held_ms_max": w.held_micros_max as f64 / 1000.0,
+                "queued_ms_total": w.queued_micros_total as f64 / 1000.0,
+                "queued_ms_max": w.queued_micros_max as f64 / 1000.0,
             })
         });
         let passes = kept.pass_count;
