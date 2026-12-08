@@ -370,16 +370,11 @@ fn steps(ids: &Value) -> Vec<(Value, Value)> {
         ),
         build,
     ));
-    out.push((here(&s("c5"), "coach", json!({}), "k21"), json!({})));
     // Record-only posts in a Magnet's Conversation (`message_context.post_refusal`): anybody but
-    // the owner may post; the owner's own goes through the managed door, unless it answers a
-    // question (`chose`, which `posting.chosen` then checks).
+    // the owner may post, and the owner may answer a question (`chose`, which `posting.chosen`
+    // then checks). The owner's own asking or plain post there is the Conversation's managed
+    // request, which this module forwards (`what_a_managed_request_forwards_writes_nothing`).
     out.push((note(&s("c5"), &s("coach"), "k21b", json!({})), json!({})));
-    out.push((note(&s("c5"), &s("owner"), "k21c", json!({})), json!({})));
-    out.push((
-        note(&s("c5"), &s("owner"), "k21d", json!({"replies_to": s("formed_post")})),
-        json!({}),
-    ));
     out.push((
         note(&s("c5"), &s("owner"), "k21e", json!({"replies_to": s("formed_post"),
             "chose": {"expectation": "opr-000000000000", "option": 0}})),
@@ -741,15 +736,14 @@ fn quoting(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("q12", &c1, json!({"replies_to": s("gone"),
               "parts": [anchor("gone_anchor"), words]})),
         // Owner's anchored comment in a Magnet's Conversation: valid passes `post_refusal` and
-        // records natively; invalid anchor refuses natively; `governed` hits the managed door.
+        // records natively; invalid anchor refuses natively. (With `governed` it is a managed
+        // request, which is forwarded: `what_a_managed_request_forwards_writes_nothing`.)
         ("q13", &c5, json!({"replies_to": s("magnet_post"),
               "parts": [anchor("magnet_anchor"), words]})),
         ("q14", &c5, json!({"replies_to": s("magnet_post"),
               "parts": [anchor("quoted_anchor"), words]})),
         ("q15", &c5, json!({"replies_to": s("magnet_post"),
               "parts": [{"type": "anchor", "ref": "ent-000000000000"}, words]})),
-        ("q16", &c5, json!({"replies_to": s("magnet_post"),
-              "parts": [anchor("magnet_anchor"), words], "governed": [s("discipline")]})),
     ];
     for (op, conversation, extra) in steps {
         out.push((note(conversation, &owner, op, extra), json!({})));
@@ -1450,6 +1444,69 @@ fn what_an_agent_post_forwards_writes_nothing() {
     drop(writer);
     task.join();
     assert_eq!(before, rows(&base), "nothing was written");
+}
+
+/// In a Conversation a Magnet claims, the owner's asking post, plain post and reply, and an
+/// anchored comment that carries `governed`, are that Conversation's managed request: forwarded to
+/// the request door (`commands.post_command` -> `agent_request`), never refused with a routing
+/// instruction, and nothing is written here. Anybody else's post there still records natively.
+#[test]
+fn what_a_managed_request_forwards_writes_nothing() {
+    let (base, mut ids) = seeded("managed");
+    let of = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let quoted: Value = serde_json::from_str(&side(&[
+        "quoted",
+        base.to_str().unwrap(),
+        &of("owner"),
+        &of("c1"),
+        &of("c4"),
+        &of("c5"),
+    ]))
+    .unwrap();
+    for (key, value) in quoted.as_object().unwrap() {
+        ids[key] = value.clone();
+    }
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c5) = (s("owner"), s("c5"));
+    let anchored = json!({"replies_to": s("magnet_post"), "governed": [s("discipline")],
+        "parts": [{"type": "anchor", "ref": s("magnet_anchor")},
+                  {"type": "text", "text": "about that"}]});
+    let mut ask_mentis = note(&c5, &owner, "m4", json!({"action": "ask-mentis"}));
+    ask_mentis["dispatch"] = json!([]);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let before = rows(&base);
+    for body in [
+        post(&c5, &owner, "check the page", json!([who(&s("coach"), json!({}))]), "m1"),
+        note(&c5, &owner, "m2", json!({})),
+        note(&c5, &owner, "m3", json!({"replies_to": s("formed_post")})),
+        ask_mentis,
+        note(&c5, &owner, "m5", anchored),
+    ] {
+        let step = json!({"body": body, "at": T0, "ids": (0..24).map(|i| format!("m-{i}")).collect::<Vec<_>>()});
+        let said = decide(&writer, &base, &step, None).unwrap();
+        assert!(
+            matches!(said, Decision::Forward(why) if why.contains("managed request")),
+            "{body}: {said:?}"
+        );
+    }
+    assert_eq!(before, rows(&base), "nothing was written");
+    let step = json!({"body": note(&c5, &s("coach"), "m6", json!({})), "at": T0,
+                      "ids": (0..24).map(|i| format!("n-{i}")).collect::<Vec<_>>()});
+    assert!(matches!(decide(&writer, &base, &step, None).unwrap(), Decision::Posted(_)));
+    drop(writer);
+    task.join();
+    // Where a door cannot send it (the production Turns door), the refusal is Python's own,
+    // word for word, and names no route.
+    let mut said = python();
+    said.arg("-c").arg(
+        "import json\nfrom mentis.fluid.message_context import DOOR_REFUSAL\nprint(json.dumps(DOOR_REFUSAL))",
+    );
+    let python_says: Value = serde_json::from_str(&ran(said)).unwrap();
+    let rust_says: Value =
+        serde_json::from_str(&agent_post::managed_door_refusal_body().dumps()).unwrap();
+    assert_eq!(python_says, rust_says);
+    assert_eq!(rust_says["code"], "managed-request-door");
+    assert!(!rust_says["error"].as_str().unwrap().contains('/'), "{rust_says}");
 }
 
 #[test]

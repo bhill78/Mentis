@@ -50,6 +50,21 @@ export const UNNAMED_POST = 'Nothing was sent: this page cannot say which Brain 
 export const MOVED_POST = 'Nothing was recorded: this server now serves another Brain than this post was prepared for. '
   + 'Reload for the Brain it serves; your words are still here.'
 
+/** THE MANAGED-DOOR REFUSAL, IN WORDS THE OWNER CAN ACT ON (owner report
+ *  2026-12-08). The server answers a post in a Magnet's Conversation as that
+ *  Conversation's managed request itself, so this composer never chooses a
+ *  route; where a server still refuses one by its machine `code`
+ *  (`managed-request-door`), the owner is told what happened, never a route. */
+export const MANAGED_DOOR_CODE = 'managed-request-door'
+export const MANAGED_POST = 'Nothing was recorded: this Conversation belongs to a Magnet, and the server '
+  + 'could not take this message as its request. Your words are still here; send again, or reload if it keeps happening.'
+
+/** What the owner is told of a refused post: the server's own words, except a
+ *  refusal known by its code, which has words of its own here. */
+export const refusalWords = (got: Record<string, unknown> | null, fallback: string): string =>
+  got?.code === MANAGED_DOOR_CODE ? MANAGED_POST
+    : (typeof got?.error === 'string' ? got.error : null) ?? fallback
+
 /** A SUBMISSION THAT CARRIES PLACED VALUES AND NAMES NO BRAIN -- asked of the
  *  draft the body is built from, which is where the values are (the draft's
  *  own Ask Mentis selections, and every addressee that took a copy of them:
@@ -73,6 +88,6 @@ export async function sendPost(body: Record<string, unknown>, built: Draft, brai
     page.move()
     throw new Error(typeof got?.error === 'string' ? got.error : MOVED_POST)
   }
-  if (!res.ok || !got || got.error) throw new Error((typeof got?.error === 'string' ? got.error : null) ?? res.statusText)
+  if (!res.ok || !got || got.error) throw new Error(refusalWords(got, res.statusText))
   return got
 }

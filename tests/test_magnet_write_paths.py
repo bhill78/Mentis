@@ -325,9 +325,18 @@ def test_nonmagnet_send_back_keeps_existing_handover_contract(world):
 
 def test_public_record_only_flags_do_not_grant_owner_a_post_bypass(world):
     _, cid, _, _ = setup_post(world)
-    status, out = post(world, {"conversation": cid, "author": world["who"]["@brian"],
-        "text": "bypass", "action": "record-only", "_record_only": True, "_managed": True}, path="posts")
-    assert status == 422 and out["code"] == "managed-request-door"
+    body = {"conversation": cid, "author": world["who"]["@brian"],
+        "text": "bypass", "action": "record-only", "_record_only": True, "_managed": True}
+    # Unkeyed, it is no managed request either: nothing is recorded past the door.
+    before = world["cv"]._c.advance()
+    status, out = post(world, body, path="posts")
+    assert status == 400 and "operation key" in out["error"], out
+    assert world["cv"]._c.advance() == before
+    # Keyed, the post is the Conversation's managed request (`post_command`), with its
+    # frozen context: the internal flags are body text and grant no bypass of it.
+    status, out = post(world, {**body, "op": "flags"}, path="posts")
+    assert status == 200, out
+    assert world["cv"]._c.operational(act=M.ROUTED, turn=out["post"])[0]["detail"]["managed_context"]
 
 
 def test_a_retained_artifact_in_answer_context_is_still_held_to_the_magnet_scope(world):
@@ -469,3 +478,156 @@ def test_an_existing_magnet_is_unchanged_by_proposing_for_it(world):
     assert _magnet.read(world["root"], mid) == was
     assert record_size(world) == before
     assert not world["sent"]
+
+
+# -- the conversation composer in a Magnet's Conversation (owner report 2026-12-08) -----------
+#
+# Quiet's composer sends every post to `POST /fluid/api/posts`. In a Conversation a Magnet
+# claims, a post the managed door would refuse is that Conversation's managed request,
+# answered by `agent_request` itself (`commands.post_command`): never a routing instruction.
+
+def _composer_body(w, cid, action, op, *, author=None, to=None):
+    """The shared composer's body (`composer/draft.ts`, `bodyOf`), as Quiet sends it."""
+    text = "  What did NASA publish today?\r\n🙂é  "
+    body = {"author": author or w["who"]["@brian"], "parts": [{"type": "text", "text": text}],
+            "text": text, "addressed_to": [], "topics": [], "because": None,
+            "action": action, "dispatch": [], "conversation": cid, "op": op}
+    if to:
+        body["addressed_to"] = [to]
+        body["dispatch"] = [{"participant": to, "runtime": None, "model": None, "effort": None,
+                             "persona": None, "new_instance": False, "coordinate": False}]
+    return body
+
+
+def _managed_conversation(w):
+    mid = a_magnet(w, sources=[])
+    return mid, own_conversation_of(w, mid)
+
+
+def _expectations(w, turn):
+    return w["cv"]._c.operational(act="expectation-recorded", turn=turn)
+
+
+@pytest.mark.parametrize("action", ["ask-mentis", "ask-participant", "record-only"])
+def test_a_composer_post_in_a_magnets_conversation_is_its_managed_request(world, action):
+    mid, cid = _managed_conversation(world)
+    agent = world["cv"].create_participant("@NewsAgent")
+    to = agent if action == "ask-participant" else None
+    body = _composer_body(world, cid, action, f"composer-{action}", to=to)
+    status, out = post(world, body, path="posts")
+    assert status == 200, out
+    assert out["route"] == {"rule": "conversation", "conversation": cid, "created": False}
+    assert "managed-request-door" not in str(out)
+    stored = world["cv"]._c.read([out["post"]])[0]
+    assert stored["body"]["parts"] == body["parts"]
+    assert world["cv"].conversation_of(out["post"]) == cid
+    routed = world["cv"]._c.operational(act=M.ROUTED, turn=out["post"])
+    assert len(routed) == 1
+    frozen = routed[0]["detail"]["managed_context"]
+    assert frozen["magnet"] == mid and frozen["conversation"] == cid
+    assert frozen["turn"] == out["post"] and frozen["author"] == body["author"]
+    assert frozen["selector"]["mode"] == "ordinary" and frozen["action"] == action
+    assert M.words(world["cv"], frozen) == body["text"]
+    asked = _expectations(world, out["post"])
+    if action == "record-only":
+        assert not asked and not world["sent"]
+    else:
+        # The Work the side view's request creates: one request, bounded to what it was
+        # made with, accepted under the frozen context, handed to dispatch once.
+        assert len(asked) == 1 and len(world["sent"]) == 1, (asked, world["sent"])
+        assert asked[0]["detail"].get("reach") == "work"
+        assert world["sent"][0]["expectation"] == asked[0]["id"]
+        assert M.accepted(world["cv"], asked[0]["id"])
+        if to:
+            assert world["sent"][0]["participant"] == agent
+
+
+def test_a_composer_ask_creates_the_work_the_side_view_creates(world):
+    from tests.test_magnet_message_boundary import request, routed as routed_of, send
+    mid, cid = _managed_conversation(world)
+    side = request(world, mid, action="ask-participant", op="side-view")
+    agent = world["agent"]
+    for spec in side["dispatch"]:
+        spec["reach"] = "work"
+    status, by_side = send(world, side)
+    assert status == 200, by_side
+    composed = _composer_body(world, cid, "ask-participant", "main-composer", to=agent)
+    status, by_post = post(world, composed, path="posts")
+    assert status == 200, by_post
+    assert by_side["home"] == by_post["home"] == cid
+    a, b = routed_of(world, by_side), routed_of(world, by_post)
+    for key in ("magnet", "conversation", "configuration_digest", "managed_context_version",
+                "policy", "brain", "author", "action"):
+        assert a["managed_context"][key] == b["managed_context"][key], key
+    x, y = _expectations(world, by_side["post"]), _expectations(world, by_post["post"])
+    assert len(x) == len(y) == 1
+    assert x[0]["detail"].get("reach") == y[0]["detail"].get("reach") == "work"
+    assert len(world["sent"]) == 2
+    assert {s["participant"] for s in world["sent"]} == {agent}
+
+
+def test_a_composer_post_replays_under_its_key(world):
+    _, cid = _managed_conversation(world)
+    body = _composer_body(world, cid, "ask-mentis", "composer-replay")
+    status, first = post(world, body, path="posts")
+    assert status == 200, first
+    status, again = post(world, body, path="posts")
+    assert status == 200 and again["post"] == first["post"] and again["replayed"]
+    assert len(world["sent"]) == 1
+    status, other = post(world, {**body, "text": "different", "parts": [
+        {"type": "text", "text": "different"}]}, path="posts")
+    assert status in (409, 422) and other.get("refused"), other
+
+
+def test_a_composer_post_keeps_the_managed_permissions(world):
+    _, cid = _managed_conversation(world)
+    cv = world["cv"]
+    stranger = cv.create_participant("@NotTheOwner")
+    before = cv._c.advance()
+    status, out = post(world, _composer_body(world, cid, "ask-mentis", "p1", author=stranger),
+                       path="posts")
+    assert status == 403 and out["refused"], out
+    status, out = post(world, _composer_body(world, cid, "ask-mentis", "p2"), path="posts",
+                       headers={})
+    assert status == 409 and out["kind"] == "BrainUnconfirmed", out
+    status, out = post(world, _composer_body(world, cid, "ask-mentis", "p3"), path="posts",
+                       headers={"X-Mentis-Brain": "another@brain"})
+    assert status == 409, out
+    assert cv._c.advance() == before and not world["sent"]
+    # Anybody else's record-only post is recorded as it always was: no managed request.
+    status, out = post(world, _composer_body(world, cid, "record-only", "p4", author=stranger),
+                       path="posts")
+    assert status == 200, out
+    assert not cv._c.operational(act=M.ROUTED, turn=out["post"])
+
+
+def test_an_ordinary_conversations_composer_post_is_unchanged(world):
+    cid = a_conversation(world)
+    agent = world["cv"].create_participant("@OrdinaryAgent")
+    status, out = post(world, _composer_body(world, cid, "ask-participant", "o1", to=agent),
+                       path="posts")
+    assert status == 200, out
+    assert "route" not in out
+    assert not world["cv"]._c.operational(act=M.ROUTED, turn=out["post"])
+    asked = _expectations(world, out["post"])
+    assert len(asked) == 1 and asked[0]["detail"].get("reach") is None
+    assert len(world["sent"]) == 1
+
+
+def test_the_conversations_managed_request_reads_no_fluid_arrangement(world, monkeypatch):
+    from mentis.fluid import arrangements
+    _, cid = _managed_conversation(world)
+    monkeypatch.setattr(arrangements, "lift_all", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("a Conversation's managed request lifted Fluid arrangements")))
+    status, out = post(world, _composer_body(world, cid, "ask-mentis", "nolift"), path="posts")
+    assert status == 200, out
+
+
+def test_the_refusal_where_a_door_cannot_send_names_no_route(world):
+    from tests._loop import post as classic
+    _, cid = _managed_conversation(world)
+    out = classic(world, f"/api/conversations/{cid}/turns",
+                  _composer_body(world, cid, "ask-mentis", "classic"))
+    assert out.get("code") == "managed-request-door", out
+    assert "/" not in out["error"] and "api" not in out["error"], out["error"]
+    assert out["error"] == M.DOOR_WORDS

@@ -334,6 +334,11 @@ async fn record(
         };
         match decided {
             Decision::NeedsOffers if !judged => offers = Some(shared.mars.offers().await),
+            // The production Turns door sends no managed request (`/fluid/api/posts` does, in
+            // Python: `commands.post_command`), so it answers as Python's own Turns door does.
+            Decision::Forward(why) if is_production_door && why == agent_post::MANAGED_REQUEST => {
+                return response(422, &agent_post::managed_door_refusal_body(), client_closes);
+            }
             Decision::NeedsOffers | Decision::Forward(_) => return Ended::NotOwned,
             Decision::Refused { status, body } => return response(status, &body, client_closes),
             Decision::Posted(posted) => {

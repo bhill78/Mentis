@@ -173,8 +173,14 @@ def association(cv, conversation):
     return next(iter(magnets), None)
 
 
-DOOR_REFUSAL = {"error": "send managed Magnet messages through /fluid/api/requests",
-                "code": "managed-request-door", "refused": True}
+DOOR_CODE = "managed-request-door"
+#: Said to a person, so it names no route (owner, 2026-12-08). The machine
+#: `code` is what clients and tests recognise. `POST /fluid/api/posts` answers
+#: these posts as the Conversation's managed request instead (`commands.post_command`).
+DOOR_WORDS = ("Nothing was recorded: this Conversation belongs to a Magnet, and this "
+              "way of posting cannot send a request on its behalf. Send it from the "
+              "Conversation's own message box in Quiet; your words are kept.")
+DOOR_REFUSAL = {"error": DOOR_WORDS, "code": DOOR_CODE, "refused": True}
 
 
 def post_refusal(cv, conversation, body, *, managed=False, record_only=False):

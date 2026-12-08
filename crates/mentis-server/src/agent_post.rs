@@ -777,25 +777,38 @@ pub(crate) fn claimed_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Opt
     magnet_of(rec, conversation)
 }
 
-/// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post must go
-/// through the managed request door, or an anchor refusal if an anchored comment fails
-/// `anchors.check_parts`. Work asked of anybody must go through the managed door; so must a
-/// record-only post that carries a dispatch. A post by anybody but the owner may be recorded, and so
-/// may the owner's anchored comment (checked here by `anchors.check_parts`) or answer to a question
-/// already asked (`chose`, which `posting.chosen` then checks). (The intent keys `gate` reads and
-/// `magnet_context` are not in a body this module owns.)
-fn managed_door_refusal(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<Decision>> {
-    let door = || Decision::Refused {
-        status: 422,
-        body: dict([
-            (
-                "error",
-                Py::str("send managed Magnet messages through /fluid/api/requests"),
+/// Why a post is forwarded when it is a Magnet Conversation's managed request.
+pub const MANAGED_REQUEST: &str = "a managed request in a Magnet's Conversation";
+
+/// `message_context.DOOR_REFUSAL`: what a door that cannot send a managed request answers, in
+/// words a person can act on. It names no route; the machine `code` is what clients recognise.
+pub fn managed_door_refusal_body() -> Py {
+    dict([
+        (
+            "error",
+            Py::str(
+                "Nothing was recorded: this Conversation belongs to a Magnet, and this way of posting cannot send a request on its behalf. Send it from the Conversation's own message box in Quiet; your words are kept.",
             ),
-            ("code", Py::str("managed-request-door")),
-            ("refused", Py::Bool(true)),
-        ]),
-    };
+        ),
+        ("code", Py::str("managed-request-door")),
+        ("refused", Py::Bool(true)),
+    ])
+}
+
+/// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post is the
+/// Conversation's managed request, or an anchor refusal if an anchored comment fails
+/// `anchors.check_parts`. Work asked of anybody is a managed request; so is a record-only post that
+/// carries a dispatch, and the owner's own plain post. A post by anybody but the owner may be
+/// recorded, and so may the owner's anchored comment (checked here by `anchors.check_parts`) or
+/// answer to a question already asked (`chose`, which `posting.chosen` then checks). (The intent
+/// keys `gate` reads and `magnet_context` are not in a body this module owns.)
+///
+/// A managed request is FORWARDED, never refused here: the request door (`commands.agent_request`,
+/// reached from `POST /fluid/api/posts` by `commands.post_command`) is its one implementation --
+/// the owner-only author, the confirmed Brain, replay, the frozen context and the Work it creates.
+/// Its refusal, where a door cannot reach it, is `message_context.DOOR_REFUSAL`, in plain words.
+fn managed_door_refusal(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<Decision>> {
+    let door = || Decision::Forward(MANAGED_REQUEST);
     let ignored = match &asked.action {
         Action::RecordOnly(ignored) => ignored,
         _ => return Ok(Some(door())),

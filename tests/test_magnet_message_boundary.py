@@ -83,8 +83,15 @@ def test_brain_owner_and_direct_post_refused(world):
     assert send(world, {**b, "author": other})[0] == 403
     status, answer = send(world, b)
     assert status == 200
-    assert post(world, {"conversation": answer["home"], "author": b["author"],
-                        "text": "bypass", "action": "record-only"}, path="posts")[0] == 422
+    # The owner's post through the conversation door is the same managed request
+    # (`commands.post_command`): the same Brain and owner checks, never a bypass.
+    direct = {"conversation": answer["home"], "author": b["author"],
+              "text": "direct", "action": "record-only", "op": "direct"}
+    assert post(world, direct, path="posts", headers={})[0] == 409
+    assert post(world, {**direct, "author": other}, path="posts")[0] == 200  # not the owner's: ordinary
+    status, through = post(world, {**direct, "op": "direct-owner"}, path="posts")
+    assert status == 200, through
+    assert routed(world, through)["managed_context"]["author"] == b["author"]
 
 
 @pytest.mark.parametrize("changed", ["text", "action", "magnet_context", "dispatch", "replies_to"])
@@ -812,7 +819,10 @@ def test_historic_routed_association_cannot_be_omitted_to_bypass_managed_policy(
     assert send(world, body)[0] == 200
     bad = {**body, "op": "retained-override", "dispatch": [{"work": "old generated instructions"}]}
     assert send(world, bad)[0] == 422
-    assert post(world, {"conversation": cid, "author": owner, "text": "direct post"}, path="posts")[0] == 422
+    # An unkeyed post there is no managed request either (`post_command` -> the request door).
+    before = cv._c.advance()
+    assert post(world, {"conversation": cid, "author": owner, "text": "direct post"}, path="posts")[0] == 400
+    assert cv._c.advance() == before
 
 
 @pytest.mark.parametrize("wrong", ["outer-version", "author", "writer", "parts"])

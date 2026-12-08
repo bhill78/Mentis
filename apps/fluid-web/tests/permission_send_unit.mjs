@@ -70,6 +70,8 @@ const left = []
  *  does (`mentis/web/__init__.py`, `_other_brain`: 409 `BrainChanged`, nothing
  *  written). Null is a server that answers every write. */
 let serving = null
+/** A canned answer for the next write, where a case needs the server to refuse. */
+let refuseWith = null
 globalThis.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : String(input)
   const headers = new Headers(init?.headers ?? undefined)
@@ -81,6 +83,10 @@ globalThis.fetch = async (input, init) => {
     brain: named,
     body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
   })
+  if (refuseWith && method !== 'GET') {
+    const { status, body } = refuseWith
+    return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  }
   if (serving && method !== 'GET' && named && named !== serving)
     return new Response(JSON.stringify({ error: 'Nothing was recorded: this server serves another Brain.', kind: 'BrainChanged' }),
       { status: 409, headers: { 'Content-Type': 'application/json' } })
@@ -94,7 +100,7 @@ const { createBinding, guardWrites, guarding, page } = await import('../src/brai
 const { saveDefault, seedAddressees } = await import('../src/fluid/composer/permissionDefault.ts')
 const { bodyOf, emptyDraft } = await import('../src/composer/draft.ts')
 const { sendRequest, workspaceRequest } = await import('../src/fluid/workspaces/client.ts')
-const { UNNAMED_POST, sendPost, unnamed } = await import('../src/fluid/composer/post.ts')
+const { MANAGED_POST, UNNAMED_POST, sendPost, unnamed } = await import('../src/fluid/composer/post.ts')
 
 let checks = 0
 const is = (a, b, what) => { assert.strictEqual(a, b, what); checks += 1 }
@@ -593,6 +599,54 @@ const settle = () => new Promise((res) => setImmediate(res))
   is(posts[0].brain, BRAIN_B, 'naming the Brain the page is bound to and the body was placed against')
   is(posts[0].body.ask_mentis.consent.mode, 'all', 'carrying that Brain\'s own values')
   serving = null
+  left.length = 0
+}
+
+/* ======================================================================== *
+ * 7. A MAGNET'S CONVERSATION IS NOT THE COMPOSER'S TO ROUTE (owner report
+ *    2026-12-08). Ask Mentis, an @-addressed ask and a plain post all go to
+ *    the one conversation write, naming the Conversation, exactly as in any
+ *    other Conversation: the server answers it as that Conversation's managed
+ *    request. And a refusal by the managed door's code is said in words the
+ *    owner can act on -- never a route.
+ * ======================================================================== */
+{
+  const binding = createBinding()
+  binding.saw(BRAIN_B)
+  const storage = bag()
+  const worker = { participant: 'ent-worker', alias: '@Worker', dispatch: true }
+  for (const [what, draft] of [
+    ['Ask Mentis', { ...emptyDraft(), text: WORDS }],
+    ['an @-addressed ask', { ...emptyDraft(), text: WORDS, to: [worker] }],
+    ['a plain post', { ...emptyDraft(), text: WORDS, action: 'record-only' }],
+  ]) {
+    const seen = mount({ draft, storage, binding, confirm: async () => binding.saw(BRAIN_B) })
+    R.act(() => {})
+    const out = await pressPost(seen)
+    R.act(() => {})
+    ok(out.sent, `${what} goes`)
+    const sent = left.filter((r) => r.method === 'POST')
+    is(sent.length, 1, `${what}: one write`)
+    ok(sent[0].url.endsWith('/fluid/api/posts'), `${what}: through the one conversation write`)
+    is(sent[0].body.conversation, CONV, `${what}: naming the Conversation`)
+    no('from' in sent[0].body, `${what}: with no route of the client's choosing`)
+    left.length = 0
+  }
+  const seen = mount({ draft: { ...emptyDraft(), text: WORDS }, storage, binding,
+    confirm: async () => binding.saw(BRAIN_B) })
+  R.act(() => {})
+  refuseWith = { status: 422, body: { error: 'send managed Magnet messages through /fluid/api/requests',
+    code: 'managed-request-door', refused: true } }
+  const refused = await pressPost(seen)
+  R.act(() => {})
+  no(refused.sent, 'a managed-door refusal is a refusal')
+  is(refused.why, MANAGED_POST, "said in the composer's own words")
+  no(/\/(fluid|api)\//.test(refused.why), 'which name no route')
+  refuseWith = { status: 422, body: { error: 'Choose an agent participant before asking.', refused: true } }
+  const other = await pressPost(seen)
+  R.act(() => {})
+  is(other.why, 'Choose an agent participant before asking.', "any other refusal keeps the server's words")
+  refuseWith = null
   left.length = 0
 }
 

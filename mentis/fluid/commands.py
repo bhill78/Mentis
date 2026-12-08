@@ -299,6 +299,48 @@ def command_of(rest: str) -> tuple[str, str | None] | None:
     return None
 
 
+def post_command(st, body: dict, *, written_by, brain=None,
+                 raw=None) -> tuple[int, dict, list]:
+    """`POST /fluid/api/posts`: the one post every conversation composer sends.
+
+    IN A CONVERSATION A MAGNET CLAIMS, A POST THE MANAGED DOOR WOULD REFUSE IS
+    THAT CONVERSATION'S MANAGED REQUEST (owner report 2026-12-08: Ask Mentis in
+    a Magnet's Conversation answered with a routing instruction). Which posts
+    those are is `message_context.post_refusal`'s to say, unchanged: work asked
+    of anybody, a dispatch, a selector, and the owner's own plain post. Each is
+    answered by `agent_request` itself, from `{"conversation": cid}` -- the
+    Magnet is the one the durable claim names (`message_context.route`) -- so
+    the owner-only author, the confirmed serving Brain (`brain`, the
+    `X-Mentis-Brain` the page sent), the operation-key replay checks, the frozen
+    managed context and the Work it creates are that door's own, written once.
+
+    Like the Magnet's own composer (quiet2/magnets/evidence.ts,
+    `composerRequest`), what is asked here is bounded to what it was made with:
+    `reach: "work"` on Ask Mentis and on each dispatch.
+
+    Every other post, and every post in a Conversation no Magnet claims, is
+    `write_post`'s exactly as before."""
+    from . import message_context as MC
+    status, out, later = write_post(st, body, written_by=written_by)
+    if status != 422 or out.get("code") != MC.DOOR_CODE:
+        return status, out, later
+    if raw is not None:
+        from mentis.conversation.versions import Refused
+        try:
+            MC.check_raw_selector(raw)
+        except Refused as exc:
+            return exc.refusal.get("status", 422), exc.refusal, []
+    request = {k: v for k, v in body.items() if k != "conversation"}
+    request["from"] = {"conversation": body["conversation"]}
+    if request.get("action") == "ask-mentis":
+        asked = request.get("ask_mentis")
+        request["ask_mentis"] = {**(asked if isinstance(asked, dict) else {}), "reach": "work"}
+    if isinstance(request.get("dispatch"), list):
+        request["dispatch"] = [{**spec, "reach": "work"} if isinstance(spec, dict) else spec
+                               for spec in request["dispatch"]]
+    return agent_request(st, request, written_by=written_by, brain=brain)
+
+
 def write_post(st, body: dict, *, written_by, _request=False) -> tuple[int, dict, list]:
     """Write a post into the conversation the body names, through the shared
     operation. Returns (status, answer, dispatches to start)."""
@@ -1924,7 +1966,15 @@ def agent_request(st, body, *, written_by, brain=None,
                 from contextlib import ExitStack
                 import mentis.magnet as magnet
                 with magnet.asking_for_conversation(root, mid), magnet.boundary(root):
-                    arrangements.lift_all(root)
+                    if origin[0] != "conversation":
+                        # A request from a workspace or a Magnet may name a
+                        # Magnet whose definition an arrangement still embeds.
+                        # One from a Conversation names it by the durable
+                        # claim, which only the doors that lift first write
+                        # (activation, the Magnet's own Conversation, a
+                        # request from it), so the Conversation's managed
+                        # request never touches Fluid arrangements.
+                        arrangements.lift_all(root)
                     with ExitStack() as hold:
                         definition = hold.enter_context(SNAP.holding(root, mid))
                         context = MC.prepare(st, mid, body, definition, brain,
@@ -2769,7 +2819,10 @@ def handle_post(handler, parsed, length: int) -> None:
     writer = lambda: _web._observed_writer(st, None)          # noqa: E731
     try:
         if which[0] == POSTS:
-            status, out, later = write_post(st, body, written_by=writer)
+            from mentis.web import BRAIN_HEADER
+            status, out, later = post_command(st, body, written_by=writer,
+                                              brain=handler.headers.get(BRAIN_HEADER),
+                                              raw=raw)
         elif which[0] == REQUESTS:
             from mentis.web import BRAIN_HEADER
             status, out, later = agent_request(st, body, written_by=writer,
