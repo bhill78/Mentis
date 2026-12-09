@@ -1165,7 +1165,7 @@ mod tests {
         let mut asked = resumed();
         asked.workflow_line = Some("The Workflow changed to Bug repair; nothing it may do changed.".into());
         let now = governed_now("[governs · rule] Keep it small.\n\nYour step in this Workflow (fix): fix it", &["ent-rule", "ent-wf"]);
-        let composed = compose_with(&asked, Some(&now)).unwrap();
+        let composed = compose_with(&asked, &now).unwrap();
         let continuation = composed.continuation.as_ref().unwrap();
         let governs = continuation.find(GOVERNS_NOW).expect("the governance section");
         let authority = continuation.find(AUTHORITY_HEADING).expect("the authority section");
@@ -1184,14 +1184,14 @@ mod tests {
         assert!(manifest.labels().contains(&"governance"));
         // Governance that changed since is what is sent: composed again, never remembered.
         let later = governed_now("[governs · rule] Keep it smaller still.", &["ent-rule-2"]);
-        let again = compose_with(&asked, Some(&later)).unwrap();
+        let again = compose_with(&asked, &later).unwrap();
         let continuation = again.continuation.unwrap();
         assert!(continuation.contains("Keep it smaller still.") && !continuation.contains("Keep it small."));
         assert_eq!(again.delivered, vec!["ent-rule-2".to_owned()]);
         // Nothing governing now is said, not left to what the session was told before.
         let mut bare = resumed();
         bare.governing.clear();
-        let composed = compose_with(&bare, Some(&governed_now("", &[]))).unwrap();
+        let composed = compose_with(&bare, &governed_now("", &[])).unwrap();
         let continuation = composed.continuation.unwrap();
         assert!(continuation.contains(&format!("{GOVERNS_NOW}\n\n{NOTHING_GOVERNS}")), "{continuation}");
         assert!(composed.continuation_manifest.unwrap().tiles(&continuation));
@@ -1203,7 +1203,7 @@ mod tests {
     fn consent_lands_after_the_situation_in_a_continuation_and_before_the_reply_in_full() {
         let mut bare = resumed();
         bare.above = String::new();
-        let composed = compose_with(&bare, Some(&governed_now("[rule] R.", &["ent-r"]))).unwrap();
+        let composed = compose_with(&bare, &governed_now("[rule] R.", &["ent-r"])).unwrap();
         let mut continuation = composed.continuation.unwrap();
         add_consent(&mut continuation, "\n\n---\nRun consent");
         assert!(continuation.contains("[rule] R.\n\n---\n\nRun consent\n\n---\n\n# Before you return"), "{continuation}");
