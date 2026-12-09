@@ -452,10 +452,15 @@ def test_every_owner_only_act_is_refused_to_a_worker_grant(world):
                 raise AssertionError(f"{act}: {door[1]} admitted a worker grant")
             except urllib.error.HTTPError as refused:
                 assert refused.code == 403, (act, refused.code)
-                said = refused.read().decode()
+                said = json.loads(refused.read().decode())["error"]
                 assert "listed by `orient` as owner_only" in said, act
-                # FU-3: the refusal names the act it would have done, in the list's words
-                assert f"{act}: the owner does this (" in said, (act, said)
+                # FU-3, CR4-2: the refusal names the act only where the path alone is that
+                # act; the two routes whose act a body decides keep the pointer alone
+                if door[1] in ("/api/entries", "/api/conversations/c-1/turns"):
+                    assert said.endswith("listed by `orient` as owner_only"), (act, said)
+                    assert not any(named in said for named, *_ in OWNER_ONLY), (act, said)
+                else:
+                    assert f"{act}: the owner does this (" in said, (act, said)
         elif door[0] == "command":
             assert all(door[1].replace(" ", "_") not in held for held in every), act
         else:
@@ -532,27 +537,40 @@ def test_each_owner_only_act_is_refused_at_a_worker_s_real_entry_points(world):
             status, said = _worker_call(world, token, None, None, route=door[1], body={})
             assert status == 403, (act, door[1], status)
             assert "listed by `orient` as owner_only" in json.dumps(said), act
-            assert f"{act}: the owner does this (" in said["error"], (act, said)
+            # FU-3, CR4-2: the act is named only where the path alone is that act; the two
+            # routes whose act a body decides keep the pointer alone
+            if door[1] in ("/api/entries", "/api/conversations/c-1/turns"):
+                assert said["error"].endswith("listed by `orient` as owner_only"), (act, said)
+                assert not any(named in said["error"] for named, *_ in OWNER_ONLY), (act, said)
+            else:
+                assert f"{act}: the owner does this (" in said["error"], (act, said)
     # the owner's own doors on REAL records, presented with the worker's grant: refused, and
-    # each refusal names the act that door does (FU-3)
+    # each refusal whose path alone is a governance act names it (FU-3)
     governance = "establish, adopt or retire governance: the owner does this ("
-    for route, body, named in (
-            (f"/api/entries/{eid}/adopt", {"attributed_to": owner, "because": "x"}, governance),
-            (f"/api/entries/{eid}/place", {"attributed_to": owner, "whole_brain": True},
-             governance),
-            (f"/api/conversations/{cid}/turns",
-             {"author": owner, "text": "grant it", "grants": ["initiate_release"],
-              "expectation": exp}, "grant operations to Work: the owner does this (")):
+    for route, body in (
+            (f"/api/entries/{eid}/adopt", {"attributed_to": owner, "because": "x"}),
+            (f"/api/entries/{eid}/place", {"attributed_to": owner, "whole_brain": True})):
         status, said = _worker_call(world, token, None, None, route=route, body=body)
         assert status == 403, (route, status, said)
         assert "listed by `orient` as owner_only" in said["error"], (route, said)
-        assert named in said["error"], (route, said)
-    # a refusal that is not an owner-only act's keeps the pointer alone: no act is named
-    status, said = _worker_call(world, token, None, None, route="/api/conversations",
-                                body={"name": "Mine"})
-    assert status == 403, (status, said)
-    assert said["error"].endswith("listed by `orient` as owner_only"), said
-    assert not any(act in said["error"] for act, *_ in OWNER_ONLY), said
+        assert governance in said["error"], (route, said)
+    # a refusal that is not an owner-only act's by its path alone keeps the pointer: no act is
+    # named. Among them (CR4-2) the owner's routes whose act a body decides, whatever the body
+    # carries -- an `establish` or a plain finding at `/api/entries`, a Turn that grants or one
+    # that does not -- because the door reads no body before refusing
+    for route, body in (
+            ("/api/conversations", {"name": "Mine"}),
+            ("/api/entries", {"kind": "finding", "body": {"text": "a plain finding"}}),
+            ("/api/entries", {"kind": "rule", "body": {"text": "x"}, "establish": True}),
+            (f"/api/conversations/{cid}/turns",
+             {"author": owner, "text": "noted", "expectation": exp}),
+            (f"/api/conversations/{cid}/turns",
+             {"author": owner, "text": "grant it", "grants": ["initiate_release"],
+              "expectation": exp})):
+        status, said = _worker_call(world, token, None, None, route=route, body=body)
+        assert status == 403, (route, status, said)
+        assert said["error"].endswith("listed by `orient` as owner_only"), (route, said)
+        assert not any(act in said["error"] for act, *_ in OWNER_ONLY), (route, said)
     # the deploy: `initiate_release` is not a worker's, whatever the target
     for environment in ("production", "day-to-day"):
         status, said = _worker_call(world, token, "initiate_release",
@@ -608,8 +626,9 @@ GOVERNANCE_ACT_LINE = (
 
 
 def test_a_refused_owner_act_is_named_in_the_list_s_own_words():
-    """FU-3: the one-door refusal of a request that would itself do an owner-only act names
-    that act in the list's own words, after the door's wording; any other request gets the
+    """FU-3, narrowed by CR4-2: the one-door refusal of a request whose path alone says it
+    would do an owner-only act names that act in the list's own words, after the door's
+    wording; any other request -- the owner's body-dependent routes included -- gets the
     wording and its pointer alone."""
     from mentis.worker import (OWNER_ONLY, one_door_refusal, owner_act_at, owner_act_line,
                                owner_act_refused_by)
@@ -622,8 +641,13 @@ def test_a_refused_owner_act_is_named_in_the_list_s_own_words():
         line = owner_act_line(act)
         assert line.startswith(f"{act}: the owner does this (") and "\n" not in line
         if door[0] == "route":
-            assert owner_act_at("POST", door[1]) == line, act
-            assert owner_act_at("POST", door[1] + "?x=1") == line, act
+            # the Magnet creation route is its act by path alone; `/api/entries` (also a plain
+            # note, finding or candidate) and a Conversation's turns (a Turn need not grant)
+            # are decided by a body the door does not read, so they name none
+            body_decides = door[1] in ("/api/entries", "/api/conversations/c-1/turns")
+            expected = None if body_decides else line
+            assert owner_act_at("POST", door[1]) == expected, act
+            assert owner_act_at("POST", door[1] + "?x=1") == expected, act
             assert owner_act_at("GET", door[1]) is None, act
         elif door[0] == "refused":
             assert owner_act_refused_by(door[1]) == line, act
@@ -634,9 +658,10 @@ def test_a_refused_owner_act_is_named_in_the_list_s_own_words():
         assert owner_act_at("POST", path) == GOVERNANCE_ACT_LINE, path
     assert owner_act_at("POST", "/fluid/api/arrangements/arr-7/magnets") == owner_act_line(
         "create a Magnet")
-    assert owner_act_at("POST", "/api/conversations/c-9f3a/turns") == owner_act_line(
-        "grant operations to Work")
-    for method, path in (("GET", "/api/pulse"), ("GET", "/api/entries/ent-0123456789ab"),
+    for method, path in (("POST", "/api/entries"), ("POST", "/api/entries?x=1"),
+                         ("POST", "/api/conversations/c-9f3a/turns"),
+                         ("POST", "/api/conversations/c-9f3a/turns?x=1"),
+                         ("GET", "/api/pulse"), ("GET", "/api/entries/ent-0123456789ab"),
                          ("POST", "/api/conversations"),
                          ("POST", "/api/entries/ent-0123456789ab/edit"),
                          ("POST", "/api/entries/ent-0123456789ab/delete"),
@@ -648,4 +673,7 @@ def test_a_refused_owner_act_is_named_in_the_list_s_own_words():
     pointer = ("a worker grant authorises the four reads at /api/worker and nothing else; what "
                "only the owner does is listed by `orient` as owner_only")
     assert one_door_refusal(pointer, "GET", "/api/pulse") == pointer
-    assert one_door_refusal(pointer, "POST", "/api/entries") == f"{pointer}. {GOVERNANCE_ACT_LINE}"
+    assert one_door_refusal(pointer, "POST", "/api/entries") == pointer
+    assert one_door_refusal(pointer, "POST", "/api/conversations/c-9f3a/turns") == pointer
+    assert one_door_refusal(pointer, "POST", "/api/entries/ent-0123456789ab/adopt") == (
+        f"{pointer}. {GOVERNANCE_ACT_LINE}")

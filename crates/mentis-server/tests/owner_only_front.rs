@@ -4,8 +4,9 @@
 //! through `initiate_release` itself even where the grant holds it -- is refused and writes
 //! nothing; each proposal path the owner-only line names (`request_adoption`,
 //! `propose_revision`) succeeds through its real handler with valid data and establishes
-//! nothing. Each refusal of an owner-only act names that act in the list's own words, and a
-//! refusal that is not one keeps the pointer alone (FU-3).
+//! nothing. Each refusal whose path alone is an owner-only act names that act in the list's own
+//! words, and every other refusal keeps the pointer alone (FU-3; CR4-2: the owner's routes whose
+//! act a body decides -- `/api/entries`, a Conversation's turns -- name none, as no body is read).
 //! Python's twin is `tests/test_continuation_authority.py`. This is a signpost's proof,
 //! not a security boundary: trusted-local shell access on the server is outside the worker
 //! grant's reach and untouched here.
@@ -264,15 +265,18 @@ async fn owner_only_acts_are_refused_at_a_worker_s_entry_points_and_proposals_ar
                     assert!(said.to_string().contains("nothing was done"), "{act}: {said}");
                 } else {
                     assert_eq!(status, 403, "{act}: {path}: {said}");
-                    assert!(
-                        said.to_string().contains("listed by `orient` as owner_only"),
-                        "{act}: {said}"
-                    );
-                    // FU-3: the refusal names the act it would have done, in the list's words.
-                    assert!(
-                        said["error"].as_str().unwrap().contains(&format!("{act}: the owner does this (")),
-                        "{act}: {said}"
-                    );
+                    let error = said["error"].as_str().unwrap_or_default();
+                    assert!(error.contains("listed by `orient` as owner_only"), "{act}: {said}");
+                    // FU-3, CR4-2: the refusal names the act only where the path alone is that
+                    // act; the two routes whose act a body decides keep the pointer alone.
+                    if ["/api/entries", "/api/conversations/c-1/turns"].contains(&path) {
+                        assert!(error.ends_with("listed by `orient` as owner_only"), "{act}: {said}");
+                        for (named, ..) in OWNER_ONLY {
+                            assert!(!error.contains(named), "{named} named at {path}: {said}");
+                        }
+                    } else {
+                        assert!(error.contains(&format!("{act}: the owner does this (")), "{act}: {said}");
+                    }
                 }
             }
             OwnerDoor::Command(command) => {
@@ -301,32 +305,44 @@ async fn owner_only_acts_are_refused_at_a_worker_s_entry_points_and_proposals_ar
         }
     }
     // The owner's own doors on REAL records, presented with the worker's grant: refused, and
-    // each refusal names the act that door does (FU-3).
+    // each refusal whose path alone is a governance act names it (FU-3).
     let governance = "establish, adopt or retire governance: the owner does this (";
-    for (path, body, named) in [
-        (format!("/api/entries/{lesson}/adopt"), json!({"attributed_to": owner, "because": "x"}), governance),
-        (format!("/api/entries/{candidate}/adopt"), json!({"attributed_to": owner, "because": "x"}), governance),
-        (format!("/api/entries/{lesson}/place"), json!({"attributed_to": owner, "whole_brain": true}), governance),
-        (
-            format!("/api/conversations/{conversation}/turns"),
-            json!({"author": owner, "text": "grant it", "grants": ["initiate_release"],
-                   "expectation": work["expectation"]}),
-            "grant operations to Work: the owner does this (",
-        ),
+    for (path, body) in [
+        (format!("/api/entries/{lesson}/adopt"), json!({"attributed_to": owner, "because": "x"})),
+        (format!("/api/entries/{candidate}/adopt"), json!({"attributed_to": owner, "because": "x"})),
+        (format!("/api/entries/{lesson}/place"), json!({"attributed_to": owner, "whole_brain": true})),
     ] {
         let (status, said) = post(address, &worker, &path, &body).await;
         assert_eq!(status, 403, "{path}: {said}");
         let error = said["error"].as_str().unwrap_or_default();
         assert!(error.contains("listed by `orient` as owner_only"), "{path}: {said}");
-        assert!(error.contains(named), "{path}: {said}");
+        assert!(error.contains(governance), "{path}: {said}");
     }
-    // A refusal that is not an owner-only act's keeps the pointer alone: no act is named.
-    let (status, said) = post(address, &worker, "/api/conversations", &json!({"name": "Mine"})).await;
-    assert_eq!(status, 403, "{said}");
-    let error = said["error"].as_str().unwrap_or_default();
-    assert!(error.ends_with("listed by `orient` as owner_only"), "{said}");
-    for (act, ..) in OWNER_ONLY {
-        assert!(!error.contains(act), "{act} named on a plain refusal: {said}");
+    // A refusal that is not an owner-only act's by its path alone keeps the pointer: no act is
+    // named. Among them (CR4-2) the owner's routes whose act a body decides, whatever the body
+    // carries -- an `establish` or a plain finding at `/api/entries`, a Turn that grants or one
+    // that does not -- because the door reads no body before refusing.
+    for (path, body) in [
+        ("/api/conversations".to_owned(), json!({"name": "Mine"})),
+        ("/api/entries".to_owned(), json!({"kind": "finding", "body": {"text": "a plain finding"}})),
+        ("/api/entries".to_owned(), json!({"kind": "rule", "body": {"text": "x"}, "establish": true})),
+        (
+            format!("/api/conversations/{conversation}/turns"),
+            json!({"author": owner, "text": "noted", "expectation": work["expectation"]}),
+        ),
+        (
+            format!("/api/conversations/{conversation}/turns"),
+            json!({"author": owner, "text": "grant it", "grants": ["initiate_release"],
+                   "expectation": work["expectation"]}),
+        ),
+    ] {
+        let (status, said) = post(address, &worker, &path, &body).await;
+        assert_eq!(status, 403, "{path}: {said}");
+        let error = said["error"].as_str().unwrap_or_default();
+        assert!(error.ends_with("listed by `orient` as owner_only"), "{path}: {said}");
+        for (act, ..) in OWNER_ONLY {
+            assert!(!error.contains(act), "{act} named on a plain refusal at {path}: {said}");
+        }
     }
     assert_eq!(count(reader.as_ref(), "SELECT id FROM operational"), acts_before, "nothing acted");
     assert_eq!(count(reader.as_ref(), "SELECT id FROM entry"), entries_before, "nothing recorded");

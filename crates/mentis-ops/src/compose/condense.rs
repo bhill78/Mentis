@@ -23,8 +23,69 @@ use super::{Component, Composition, WHOLE_BRAIN_SCOPE};
 /// A legacy condition over it is still delivered complete, never cut.
 pub const CONDITION_LIMIT: usize = 240;
 
-/// `NOT_ESTABLISHED`: why a conditional entry stays conditional.
-pub const NOT_ESTABLISHED: &str = "applicability not established";
+/// Every reason `condense` states for a level, each named once (review CR4-3). The producer
+/// below states a level with these and nothing else, and the delivery plan's reason codes
+/// (`mentis-server` `mars::observe::level_reason`) match on the same constants, so rewording a
+/// reason cannot leave the mapper matching a sentence nobody states any more. The bytes a run
+/// reads are unchanged: these are the sentences that were already stated, named. Python's
+/// `condense.py` states the same sentences as literals (it records sentences, not codes).
+pub mod reasons {
+    /// A run that carries one step of a Workflow is given the step, not the whole again.
+    pub const STEP_CARRIED: &str = "this run carries one step of it, which is delivered; the \
+                                    whole Workflow is where to read the rest";
+    /// What does not govern is never condensed.
+    pub const NOT_GOVERNING: &str = "not governing material, so it is delivered exactly as composed";
+    /// The Persona being worn.
+    pub const PERSONA_WORN: &str = "the Persona this run operates as is always delivered in full";
+    /// Named for this work.
+    pub const NAMED: &str = "named for this work: a condition known to apply";
+    /// Listed as known to this work.
+    pub const KNOWN: &str = "listed as known to this work: a condition known to apply";
+    /// A placement that declares no delivery.
+    pub const PLACEMENT_NONE: &str = "its placement declares no delivery, so it is delivered in \
+                                      full, as before";
+    /// A placement declaring `full`.
+    pub const PLACEMENT_FULL: &str = "placed with delivery full";
+    /// A placement declaring `reference`.
+    pub const PLACEMENT_REFERENCE: &str = "placed by reference: it stands, and the run is given \
+                                           where to read it rather than the text";
+    /// `NOT_ESTABLISHED`: why a conditional entry stays conditional (F4).
+    pub const NOT_ESTABLISHED: &str = "applicability not established";
+    // The reasons a placement that cannot be read as declared goes by reference, each said on
+    // the run's own line (`Delivery::stated`, which adds `STATED_SUFFIX` to `why`).
+    /// A conditional placement whose `when` is not text.
+    pub const CONDITION_NOT_TEXT: &str = "its placement records a condition that is not text";
+    /// A conditional placement with no condition to state (no `when`, no `about`).
+    pub const CONDITIONAL_EMPTY: &str = "its placement is conditional but records no condition \
+                                         to state";
+    /// A declared level nothing recognises; the producer follows it with ` (<the level, repr>)`.
+    pub const LEVEL_UNRECOGNISED: &str = "its placement declares a delivery nothing recognises";
+    /// A declared level that is not text.
+    pub const LEVEL_NOT_TEXT: &str = "its placement declares a delivery level that is not text";
+    /// What `Delivery::stated` appends to a stated reason to make the recorded `why`.
+    pub const STATED_SUFFIX: &str = ", so it is delivered by reference with that stated";
+
+    /// Every reason above that opens a recorded `why` (not the suffix), so a guard can prove
+    /// each has a code. `out_of_projects` is not here: its `why` names the projects and the
+    /// repository, and its code is decided from `Delivery::projects`, whatever the words.
+    pub const ALL: [&str; 13] = [
+        STEP_CARRIED,
+        NOT_GOVERNING,
+        PERSONA_WORN,
+        NAMED,
+        KNOWN,
+        PLACEMENT_NONE,
+        PLACEMENT_FULL,
+        PLACEMENT_REFERENCE,
+        NOT_ESTABLISHED,
+        CONDITION_NOT_TEXT,
+        CONDITIONAL_EMPTY,
+        LEVEL_UNRECOGNISED,
+        LEVEL_NOT_TEXT,
+    ];
+}
+
+pub use reasons::NOT_ESTABLISHED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -84,12 +145,14 @@ impl Delivery {
         }
     }
 
-    /// By reference, with the reason the run is told on the line.
-    fn stated(reason: String) -> Delivery {
+    /// By reference, with the reason the run is told on the line (one of [`reasons`], with the
+    /// unrecognised level's repr after [`reasons::LEVEL_UNRECOGNISED`]). Public so the delivery
+    /// plan's guard (`mentis-server` `mars::observe`) maps what this constructor really records.
+    pub fn stated(reason: String) -> Delivery {
         let mut out = Delivery::of(
             Level::Reference,
             None,
-            format!("{reason}, so it is delivered by reference with that stated"),
+            format!("{reason}{}", reasons::STATED_SUFFIX),
         );
         out.stated = Some(reason);
         out
@@ -157,12 +220,7 @@ pub fn condense(
             && c.activity.as_deref().is_none_or(str::is_empty)
             && c.governs();
         out.push(if stepped {
-            Delivery::of(
-                Level::Reference,
-                None,
-                "this run carries one step of it, which is delivered; the whole Workflow is \
-                 where to read the rest",
-            )
+            Delivery::of(Level::Reference, None, reasons::STEP_CARRIED)
         } else {
             delivery(&mut reader, c, &known, question, repository)?
         });
@@ -243,19 +301,11 @@ fn delivery(
 ) -> Result<Delivery, OpError> {
     // 2. WHAT DOES NOT GOVERN IS NEVER CONDENSED.
     if !c.governs() {
-        return Ok(Delivery::of(
-            Level::Full,
-            None,
-            "not governing material, so it is delivered exactly as composed",
-        ));
+        return Ok(Delivery::of(Level::Full, None, reasons::NOT_GOVERNING));
     }
     // 3. THE PERSONA BEING WORN.
     if c.scope == "invocation:persona" {
-        return Ok(Delivery::of(
-            Level::Full,
-            None,
-            "the Persona this run operates as is always delivered in full",
-        ));
+        return Ok(Delivery::of(Level::Full, None, reasons::PERSONA_WORN));
     }
     let id = c.source_id.as_deref().unwrap_or_default();
     // 3a. WRITTEN FOR OTHER PROJECTS.
@@ -265,51 +315,30 @@ fn delivery(
         }
     // 4. NAMED FOR THIS WORK, OR KNOWN TO IT.
     if c.scope == "invocation:named" || c.also.iter().any(|scope| scope == "invocation:named") {
-        return Ok(Delivery::of(
-            Level::Full,
-            None,
-            "named for this work: a condition known to apply",
-        ));
+        return Ok(Delivery::of(Level::Full, None, reasons::NAMED));
     }
     if known.contains(id) {
-        return Ok(Delivery::of(
-            Level::Full,
-            None,
-            "listed as known to this work: a condition known to apply",
-        ));
+        return Ok(Delivery::of(Level::Full, None, reasons::KNOWN));
     }
     // 5. WHAT THE PLACEMENT DECLARES.
     let Some((level, when, link)) = placement_delivery(r, id, &c.scope)? else {
-        return Ok(Delivery::of(
-            Level::Full,
-            None,
-            "its placement declares no delivery, so it is delivered in full, as before",
-        ));
+        return Ok(Delivery::of(Level::Full, None, reasons::PLACEMENT_NONE));
     };
     // Decided in a closure so every early answer below still names the link that decided it.
     let decided = (|| -> Result<Delivery, OpError> {
     match level.as_str() {
-        Some("full") => Ok(Delivery::of(Level::Full, None, "placed with delivery full")),
-        Some("reference") => Ok(Delivery::of(
-            Level::Reference,
-            None,
-            "placed by reference: it stands, and the run is given where to read it rather than \
-             the text",
-        )),
+        Some("full") => Ok(Delivery::of(Level::Full, None, reasons::PLACEMENT_FULL)),
+        Some("reference") => Ok(Delivery::of(Level::Reference, None, reasons::PLACEMENT_REFERENCE)),
         Some("conditional") => {
             let condition = match when.as_ref().filter(|when| when.truthy()) {
                 Some(Py::Str(when)) => when.clone(),
                 Some(_) => {
-                    return Ok(Delivery::stated(
-                        "its placement records a condition that is not text".to_owned(),
-                    ));
+                    return Ok(Delivery::stated(reasons::CONDITION_NOT_TEXT.to_owned()));
                 }
                 None => c.about.clone(),
             };
             if python::strip(&condition).is_empty() {
-                return Ok(Delivery::stated(
-                    "its placement is conditional but records no condition to state".to_owned(),
-                ));
+                return Ok(Delivery::stated(reasons::CONDITIONAL_EMPTY.to_owned()));
             }
             // 6. OVERLAP IS EVIDENCE, NEVER PROOF: the condition is stated complete, applicability
             // stays unestablished, and the words the work shares with it are kept for the record.
@@ -323,12 +352,11 @@ fn delivery(
         }
         // A DECLARED LEVEL NOTHING RECOGNISES is never read as full: by reference, reason stated.
         Some(other) => Ok(Delivery::stated(format!(
-            "its placement declares a delivery nothing recognises ({})",
+            "{} ({})",
+            reasons::LEVEL_UNRECOGNISED,
             super::reader::repr(other)
         ))),
-        None => Ok(Delivery::stated(
-            "its placement declares a delivery level that is not text".to_owned(),
-        )),
+        None => Ok(Delivery::stated(reasons::LEVEL_NOT_TEXT.to_owned())),
     }
     })();
     decided.map(|mut decided| {
