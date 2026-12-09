@@ -149,16 +149,16 @@ def seed(root):
         ref = got["admission"]
         turn = cv.say(c, lead, [text(f"Build to {name}."), artifacts.part(ref, corpus=corpus)],
                       addressed_to=[builder], written_by=lead)
-        child = cv.expect(turn, of=builder, kind="result", by=lead, caused_by=trunk,
+        handed = cv.expect(turn, of=builder, kind="result", by=lead, caused_by=trunk,
                           detail={"required": [ref]})
-        act("work-delegated", lead, trunk, turn=turn, about=[child],
+        act("work-delegated", lead, trunk, turn=turn, about=[handed],
             detail={"participant": builder, "persona": None, "artifacts": [ref]})
         path = pathlib.Path(spine_held.path(corpus.root, got["digest"]))
         if name == "artifact_missing":
             path.unlink()
         elif name == "artifact_corrupt":
             path.write_bytes(b"not the bytes it was held as\n")
-        cases[name] = child
+        cases[name] = handed
     # CR-6: openings shortened where they are made -- a referenced post over the posts block's
     # 160 characters and a reply target over 240 -- and openings told whole.
     long_post = cv.say(c, owner, [text("A long referenced post. " + "word " * 60)],

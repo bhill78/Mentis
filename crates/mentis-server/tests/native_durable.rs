@@ -484,7 +484,8 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     let policy = NativeStartPolicy::from_start(&root, &routed).unwrap();
     let error = writer.run(move |tx| policy.admit(tx)).unwrap_err();
     assert!(error.to_string().contains("managed-context"), "{error}");
-    assert_eq!(count(&writer, "execution-started"), 1);
+    // The one admitted start, and the earlier attempt's start written for CR-5 above.
+    assert_eq!(count(&writer, "execution-started"), 2);
 
     drop(refused_receipt);
     drop(prompt);
