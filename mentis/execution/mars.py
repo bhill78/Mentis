@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from acp import PROTOCOL_VERSION, RequestError, connect_to_agent, text_block
+from acp.connection import StreamDirection
 from acp.schema import (
     AllowedOutcome,
     DeniedOutcome,
@@ -526,7 +527,8 @@ class MarsExecution:
             if self.relay is None:
                 self._stderr_task = asyncio.create_task(self._drain_stderr(proc))
             conn = connect_to_agent(
-                self._client, proc.stdin, proc.stdout, use_unstable_protocol=True
+                self._client, proc.stdin, proc.stdout, use_unstable_protocol=True,
+                observers=[self._outgoing],
             )
             self._conn = conn
             try:
@@ -1000,6 +1002,22 @@ class MarsExecution:
         conn = self._conn
         if conn is not None:
             await conn.cancel(session_id=session_id)
+
+    def _outgoing(self, event: Any) -> None:
+        """THE PROMPT REQUEST WRITTEN (reviews CR3-1, CR4-1). The connection
+        tells its observers of an outgoing message once the transport has
+        finished writing it; a `session/prompt` for a session this execution is
+        sending in marks that send's write complete (`SendBoundary.written`).
+        Correlated by method and session, never by time."""
+        if getattr(event, "direction", None) != StreamDirection.OUTGOING:
+            return
+        message = getattr(event, "message", None) or {}
+        if message.get("method") != "session/prompt":
+            return
+        params = message.get("params") or {}
+        state = self._states.get(params.get("sessionId") or params.get("session_id"))
+        if state is not None and state.boundary is not None:
+            state.boundary.written()
 
     async def _session_update(self, session_id: str, update: Any) -> None:
         state = self._states.get(session_id)

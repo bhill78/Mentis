@@ -2,9 +2,9 @@
 
 Through the real posting route and the real dispatch path (only the run is scripted): the
 composition's governing sources are staged while the run is composed, reach the run's grant on
-the runtime's first acknowledgement of its bytes (review CR3-1: never at the hand-over, which
-Python reports before the bytes go), and are given back when the send then fails; a send that is
-never acknowledged never puts them there. Rust's twin commits after its `prompt-sent` receipt is
+the transport's completed write of its prompt request (reviews CR3-1, CR4-1: never at the
+hand-over, which Python reports before the bytes go, nor on an uncorrelated update), and are given back when the send then fails; a send that is
+never written never puts them there. Rust's twin commits after its `prompt-sent` receipt is
 written (`mars/observe.rs` `committing`).
 """
 from __future__ import annotations
@@ -37,9 +37,10 @@ def _governed_request(world):
     return wf, asked["expectations"][0]
 
 
-def _scripted(world, *, failed: bool, acknowledged: bool = True):
-    """A scripted runtime: it acknowledges its bytes on being called (as a real runtime's first
-    session update does) unless told it never does, looks at its grant, then ends or fails."""
+def _scripted(world, *, failed: bool, written: bool = True):
+    """A scripted runtime: its prompt was written when it is called (as a real transport's write
+    completes before the runtime acts) unless told the write never completed; it looks at its
+    grant, then ends or fails."""
     from mentis.execution import RunResult
     svc = world["state"].agents
     during: list[list[str]] = []
@@ -59,7 +60,7 @@ def _scripted(world, *, failed: bool, acknowledged: bool = True):
         return RunResult(run_id=spec.run_id, backend=spec.backend, started=True,
                          stop_reason="end_turn", text="done", started_at=now, finished_at=now)
 
-    perform.acknowledges = acknowledged
+    perform.written = written
     script_every_backend(svc, perform)
     return during
 
@@ -86,11 +87,11 @@ def test_a_send_that_fails_gives_back_what_it_was_given(world, monkeypatch):
     assert wf in seen[-2] and wf not in seen[-1], seen
 
 
-def test_a_send_handed_over_but_never_acknowledged_never_delivers(world, monkeypatch):
-    """CR3-1: the hand-over alone (reported before the bytes go) puts nothing on the grant."""
+def test_a_send_handed_over_but_never_written_never_delivers(world, monkeypatch):
+    """CR3-1/CR4-1: the hand-over alone (reported before the bytes go) puts nothing on the grant."""
     wf, exp = _governed_request(world)
     seen = _authorised(world, monkeypatch)
-    during = _scripted(world, failed=True, acknowledged=False)
+    during = _scripted(world, failed=True, written=False)
     _run_sent(world, exp)
     assert during and all(wf not in d for d in during), during
     assert seen and all(wf not in d for d in seen), seen

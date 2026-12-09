@@ -387,23 +387,52 @@ def test_a_delivery_account_that_raises_never_fails_the_run(mars, tmp_path):
     assert _events(log) == ["new", "prompt"]
 
 
-def test_the_first_acknowledgement_is_told_once_after_the_hand_over(mars, tmp_path):
-    """REVIEW CR3-1. `on_acknowledged` is the moment a caller may treat THESE bytes as received:
-    never at the hand-over (reported before the bytes go), once, and before the terminal
-    `supplied`; a send that is refused is never acknowledged."""
+def test_the_completed_prompt_write_is_told_once_after_the_hand_over(mars, tmp_path):
+    """REVIEWS CR3-1, CR4-1. `on_written` is the moment a caller may treat THESE bytes as gone:
+    the transport finished writing this send's own `session/prompt` request. Never at the
+    hand-over (reported before the bytes go), once, before the terminal report. A send the
+    other end then refuses was still written: the caller is told, and then told `failed`."""
     ex, log = mars("ok")
     order: list[tuple[str, dict]] = []
     res = ex.perform(_spec(tmp_path, send_gate=_gate(lambda: {"version": 1}),
                            on_delivery=lambda r: order.append(("delivery:" + r["state"], r)),
-                           on_acknowledged=lambda r: order.append(("acknowledged", r))))
+                           on_written=lambda r: order.append(("written", r))))
     assert res.stop_reason == "end_turn"
-    assert [k for k, _ in order] == ["delivery:sent", "acknowledged", "delivery:supplied"], order
-    sent, acked, supplied = (r for _, r in order)
-    assert acked["acknowledged"] in (send.BY_UPDATE, send.BY_RESULT)
-    assert acked["acknowledged_at"] >= sent["sent_at"]
-    assert supplied["acknowledged"] == acked["acknowledged"]
+    assert [k for k, _ in order] == ["delivery:sent", "written", "delivery:supplied"], order
 
     ex2, _ = mars("refuse")
+    order2: list[str] = []
+    ex2.perform(_spec(tmp_path, run_id="r2", send_gate=_gate(lambda: None),
+                      on_delivery=lambda r: order2.append("delivery:" + r["state"]),
+                      on_written=lambda r: order2.append("written")))
+    assert order2 == ["delivery:sent", "written", "delivery:failed"], order2
+
+
+def test_an_update_is_no_evidence_of_the_write_and_only_this_send_s_request_counts():
+    """REVIEW CR4-1. A session update after the hand-over (unsolicited, late, or from an
+    earlier turn) does not mark the prompt written; only the connection's report of this
+    session's own `session/prompt` request does, once."""
+    from types import SimpleNamespace
+    from acp.connection import StreamDirection, StreamEvent
+    from mentis.execution.mars import MarsExecution
     told: list[dict] = []
-    ex2.perform(_spec(tmp_path, run_id="r2", send_gate=_gate(lambda: None), on_acknowledged=told.append))
-    assert told == [], "a send the other end would not take was acknowledged"
+    b = send.SendBoundary(SimpleNamespace(run_id="r", backend="b", on_delivery=None,
+                                          on_written=told.append))
+    b.handed_over()
+    b.acknowledge(send.BY_UPDATE)
+    assert told == [], "an update was taken for the write"
+    ex = MarsExecution(["unused"])
+    ex._states = {"s1": SimpleNamespace(boundary=b)}
+    for event in (StreamEvent(StreamDirection.INCOMING, {"method": "session/prompt",
+                                                         "params": {"sessionId": "s1"}}),
+                  StreamEvent(StreamDirection.OUTGOING, {"method": "session/cancel",
+                                                         "params": {"sessionId": "s1"}}),
+                  StreamEvent(StreamDirection.OUTGOING, {"method": "session/prompt",
+                                                         "params": {"sessionId": "other"}})):
+        ex._outgoing(event)
+    assert told == [], "another message was taken for this send's write"
+    ex._outgoing(StreamEvent(StreamDirection.OUTGOING, {"method": "session/prompt",
+                                                        "params": {"sessionId": "s1"}}))
+    ex._outgoing(StreamEvent(StreamDirection.OUTGOING, {"method": "session/prompt",
+                                                        "params": {"sessionId": "s1"}}))
+    assert len(told) == 1 and told[0]["sent_at"] is not None

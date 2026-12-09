@@ -96,6 +96,8 @@ class SendBoundary:
         #: what the gate returned when it allowed the send, or None
         self.reservation: dict[str, Any] | None = None
         self.sent_at: float | None = None
+        #: when the transport finished writing the prompt request, or None
+        self.written_at: float | None = None
         #: what the acknowledgement of these bytes was read from, or None
         self.acknowledged: str | None = None
         self.acknowledged_at: float | None = None
@@ -147,14 +149,23 @@ class SendBoundary:
         if when < self.sent_at:
             return
         self.acknowledged, self.acknowledged_at = basis, when
-        # THE FIRST EVIDENCE THESE BYTES ARRIVED is told to whoever waits on
-        # it (`RunSpec.on_acknowledged`): not a delivery report, nothing ends.
-        hook = getattr(self.spec, "on_acknowledged", None)
+
+    def written(self, at: float | None = None) -> None:
+        """THE TRANSPORT FINISHED WRITING THIS SEND'S OWN PROMPT REQUEST (reviews
+        CR3-1, CR4-1): told once to `RunSpec.on_written`, after the hand-over.
+        Not a delivery report and nothing ends; it is the moment Rust's
+        `prompt-sent` receipt follows (a completed write), and the earliest a
+        caller may treat the bytes as gone. A session update is no evidence of
+        it: updates are not tied to a request."""
+        if self.sent_at is None or self.written_at is not None:
+            return
+        self.written_at = float(at if at is not None else time.time())
+        hook = getattr(self.spec, "on_written", None)
         if hook is not None:
             try:
-                hook(self._report(SENT, basis=basis))
+                hook(self._report(SENT))
             except Exception:                             # noqa: BLE001
-                log.warning("acknowledgement hook failed for run %s",
+                log.warning("written hook failed for run %s",
                             getattr(self.spec, "run_id", None), exc_info=True)
 
     def say(self, state: str, *, why: str | None = None,
