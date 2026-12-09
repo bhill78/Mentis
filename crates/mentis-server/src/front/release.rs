@@ -1476,6 +1476,33 @@ mod tests {
         );
     }
 
+    /// Delivery correction A2: every owner-only act reached through a worker operation (deploying
+    /// to DAY-TO-DAY or production) is refused by that operation, whatever the run's grant holds.
+    #[test]
+    fn every_owner_only_release_target_is_refused_to_a_run() {
+        use mentis_ops::rules::permitted::{OWNER_ONLY, OwnerDoor};
+        let mut seen = 0;
+        for (act, _, _, door) in OWNER_ONLY {
+            let OwnerDoor::Refused(op, target) = door else {
+                continue;
+            };
+            assert_eq!(op, "initiate_release", "{act}");
+            for environment in [target, "day-to-day", "DAY-TO-DAY", "prod"] {
+                let (status, body) = invocation(
+                    json!({"release": "r1", "environment": environment})
+                        .as_object()
+                        .unwrap(),
+                    None,
+                )
+                .unwrap_err();
+                assert_eq!(status, 403, "{act}: {environment}");
+                assert_eq!(body["refusal"]["boundary"], "owner-only", "{act}");
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 1);
+    }
+
     #[test]
     fn a_release_id_cannot_be_read_as_an_option() {
         for release in ["-h", "--help", ".hidden", "_x"] {

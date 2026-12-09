@@ -372,8 +372,10 @@ pub(crate) fn continued_request(
 
 
 
-/// `posting.carried_workflows`: the Workflows the continued request names as governing it.
-pub(crate) fn carried_workflows(rec: &mut Rec<'_, '_>, continued: &str) -> R<Vec<String>> {
+/// `posting.carried_governed`: the Workflows the continued request names as governing it.
+/// Only a Workflow is carried (owner's scope item 6, 2026-10-29); a Discipline or other material
+/// named for the earlier request is not assumed for this one. Its step is carried with it (R4).
+pub(crate) fn carried_governed(rec: &mut Rec<'_, '_>, continued: &str) -> R<Vec<String>> {
     let Some(request) = rec.act(Some(continued))? else {
         return Ok(Vec::new());
     };

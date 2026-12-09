@@ -113,6 +113,81 @@ pub fn governed() -> Vec<(&'static str, &'static str, &'static str)> {
         .collect()
 }
 
+/// How an owner-only act is out of a run's reach, as [`OWNER_ONLY`]'s test proves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerDoor {
+    /// Done at this owner route of the server: the one-door rule refuses a worker grant there
+    /// (a grant authorises `/api/worker` and nothing else), and no worker operation does it.
+    Route(&'static str),
+    /// Done with the server's own command line, on the server: no door of Mentis does it.
+    Command(&'static str),
+    /// Reached through a worker operation that refuses this target to every run
+    /// (`initiate_release` with environment `production` is refused before anything starts).
+    Refused(&'static str, &'static str),
+}
+
+/// WHAT ONLY THE OWNER DOES (delivery correction A2), named act by act beside [`GOVERNED_ALLOWS`]:
+/// (the act, where the owner does it, the operations a run may use to propose it, how it is out of
+/// a run's reach). A signpost for runs -- told in `orient`, in a run's "# What this run may do"
+/// and after a one-door refusal -- and not a security boundary: the trusted-local boundary is
+/// unchanged, and nothing here grants, widens or narrows anything. The test below proves that
+/// every act listed is refused to a worker grant and that every proposal named is permitted.
+/// Python's twin is `worker.OWNER_ONLY`.
+pub const OWNER_ONLY: [(&str, &str, &[&str], OwnerDoor); 5] = [
+    (
+        "establish, adopt or retire governance",
+        "the owner's Manage Brain",
+        &["request_adoption", "propose_revision"],
+        OwnerDoor::Route("/api/entries"),
+    ),
+    (
+        "create a Magnet",
+        "the owner's Magnet panel",
+        &[],
+        OwnerDoor::Route("/fluid/api/arrangements/home/magnets"),
+    ),
+    (
+        "pair an execution node",
+        "`mentis-server node pair`, run by the owner on the server",
+        &[],
+        OwnerDoor::Command("node pair"),
+    ),
+    (
+        "deploy to DAY-TO-DAY or production",
+        "the owner's release promotion; `initiate_release`, where granted, reaches TEST only",
+        &[],
+        OwnerDoor::Refused("initiate_release", "production"),
+    ),
+    (
+        "grant operations to Work",
+        "the owner's grant on the request",
+        &[],
+        OwnerDoor::Route("/api/conversations/c-1/turns"),
+    ),
+];
+
+/// The operation a run asks the owner with, for any owner-only act.
+pub const OWNER_ASK: &str = "request_decision";
+
+/// [`OWNER_ONLY`] as one line, in the words a run is told (Python's `worker.owner_only_line`).
+pub fn owner_only_line() -> String {
+    let acts: Vec<String> = OWNER_ONLY
+        .iter()
+        .map(|(act, place, proposals, _)| {
+            let named: Vec<String> = proposals.iter().map(|op| format!("`{op}`")).collect();
+            if named.is_empty() {
+                format!("{act} ({place})")
+            } else {
+                format!("{act} ({place}; you may propose with {})", named.join(" or "))
+            }
+        })
+        .collect();
+    format!(
+        "{}. To have one done, ask the owner with `{OWNER_ASK}`.",
+        acts.join("; ")
+    )
+}
+
 /// `worker.DEEP_DIVE`, `RESUME_INTAKE`, `ATTACH_FOLLOW_UP`, `COORDINATE`.
 const DEEP_DIVE: &str = "deep_dive";
 const RESUME_INTAKE: &str = "resume_intake";
@@ -460,6 +535,100 @@ mod tests {
         assert!(!permitted(Some(SESSION_SCOPE), None).contains(&"submit_job"));
         assert!(
             permitted(Some("organising"), Some(&["submit_job".into()])).contains(&"submit_job")
+        );
+    }
+
+    /// Every grant a run can be minted with: each scope, with no operations, every organising and
+    /// governed operation, and the default.
+    fn every_run_grant() -> Vec<Vec<&'static str>> {
+        let all: Vec<String> = ORGANISES
+            .into_iter()
+            .chain([COORDINATE])
+            .chain(GOVERNED)
+            .map(str::to_owned)
+            .collect();
+        let mut out = Vec::new();
+        for scope in [
+            None,
+            Some("worker"),
+            Some("organising"),
+            Some("intake"),
+            Some(SESSION_SCOPE),
+            Some(TRANSIENT_SCOPE),
+            Some("magnet:ent-m"),
+            Some("magnet-synthesis:ent-m"),
+        ] {
+            out.push(permitted(scope, None));
+            out.push(permitted(scope, Some(&[])));
+            out.push(permitted(scope, Some(&all)));
+        }
+        out
+    }
+
+    /// Delivery correction A2: every owner-only act is out of every run grant's reach, and every
+    /// proposal path it names -- and the ask -- is permitted to the plainest worker grant.
+    #[test]
+    fn every_owner_only_act_is_refused_to_a_run_and_every_proposal_is_permitted() {
+        let worker = permitted(Some("worker"), None);
+        assert!(worker.contains(&OWNER_ASK));
+        for (act, place, proposals, door) in OWNER_ONLY {
+            assert!(!act.is_empty() && !place.is_empty());
+            for op in proposals {
+                assert!(worker.contains(op), "{act}: proposal {op} is not permitted");
+            }
+            match door {
+                // One door: a run's grant authorises `/api/worker` and nothing else, so a route
+                // of the owner's is refused to it there (`front::connection::door_refuses`, tested
+                // in mentis-server), and no operation of that door is named like it.
+                OwnerDoor::Route(path) => {
+                    assert_ne!(path, "/api/worker", "{act}");
+                    assert!(path.starts_with("/api/") || path.starts_with("/fluid/api/"), "{act}");
+                }
+                OwnerDoor::Command(command) => {
+                    let op = command.replace(' ', "_");
+                    assert!(every_run_grant().iter().all(|held| !held.contains(&op.as_str())), "{act}");
+                }
+                // The operation may be granted, and it refuses the target itself
+                // (`front::release::checked`, tested in mentis-server).
+                OwnerDoor::Refused(op, target) => {
+                    assert!(GOVERNED.contains(&op), "{act}");
+                    assert!(!target.is_empty());
+                }
+            }
+        }
+        // No run grant holds an operation that establishes, places or adopts anything, creates a
+        // Magnet, pairs a node or grants authority: the names the owner's doors use are not
+        // worker operations.
+        for held in every_run_grant() {
+            for op in [
+                "establish", "adopt", "place", "retire", "create_magnet", "magnet_create",
+                "pair", "node_pair", "promote", "deploy", "grant", "grant_authority",
+            ] {
+                assert!(!held.contains(&op), "{op} in {held:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_owner_only_line_names_each_act_where_the_owner_does_it() {
+        let line = owner_only_line();
+        for (act, place, proposals, _) in OWNER_ONLY {
+            assert!(line.contains(act) && line.contains(place), "{line}");
+            for op in proposals {
+                assert!(line.contains(&format!("`{op}`")), "{line}");
+            }
+        }
+        assert!(!line.contains('\n'));
+        assert!(line.ends_with("ask the owner with `request_decision`."));
+        // Pinned in both twins (`tests/test_continuation_authority.py::OWNER_ONLY_LINE`).
+        assert_eq!(
+            line,
+            "establish, adopt or retire governance (the owner's Manage Brain; you may propose with \
+             `request_adoption` or `propose_revision`); create a Magnet (the owner's Magnet panel); \
+             pair an execution node (`mentis-server node pair`, run by the owner on the server); deploy \
+             to DAY-TO-DAY or production (the owner's release promotion; `initiate_release`, where \
+             granted, reaches TEST only); grant operations to Work (the owner's grant on the request). \
+             To have one done, ask the owner with `request_decision`."
         );
     }
 }

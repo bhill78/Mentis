@@ -1153,7 +1153,7 @@ async fn each_owned_route_takes_the_grant_wording_of_the_door_it_replaced() {
     let topics = text(&exchange(front.address, asked("/fluid/api/topics", true).as_bytes()).await);
     assert!(topics.starts_with("HTTP/1.1 403 "), "{topics}");
     assert!(
-        topics.contains("authorises /api/worker and nothing else"),
+        topics.contains("authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"),
         "{topics}"
     );
     let bare = text(&exchange(front.address, asked("/api/pulse", false).as_bytes()).await);
@@ -1161,7 +1161,7 @@ async fn each_owned_route_takes_the_grant_wording_of_the_door_it_replaced() {
     for grant in [false, true] {
         let ops = text(&exchange(front.address, asked("/fluid/api/operations/board", grant).as_bytes()).await);
         assert!(ops.starts_with("HTTP/1.1 403 "), "{ops}");
-        assert!(ops.contains(if grant { "authorises /api/worker and nothing else" } else { "missing X-Mentis-Client" }), "{ops}");
+        assert!(ops.contains(if grant { "authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only" } else { "missing X-Mentis-Client" }), "{ops}");
     }
     assert!(python.seen.lock().unwrap().is_empty());
 }

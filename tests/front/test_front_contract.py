@@ -184,10 +184,10 @@ def test_a_preflight_grants_nothing(py, pair):
 
 def test_a_grant_on_another_route_gets_that_door_s_own_words(py, pair):
     for path, words in [
-            ("/api/pulse", "a worker grant authorises the four reads at /api/worker and nothing else"),
-            ("/api/conversations", "a worker grant authorises the four reads at /api/worker and nothing else"),
-            ("/fluid/api/topics", "a worker grant authorises /api/worker and nothing else"),
-            ("/fluid/api/names", "a worker grant authorises /api/worker and nothing else")]:
+            ("/api/pulse", "a worker grant authorises the four reads at /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"),
+            ("/api/conversations", "a worker grant authorises the four reads at /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"),
+            ("/fluid/api/topics", "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"),
+            ("/fluid/api/names", "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")]:
         ours = assert_same(py, pair, request("GET", path, headers={"X-Mentis-Worker": "any"},
                                              close=False))
         assert ours.status == 403, path

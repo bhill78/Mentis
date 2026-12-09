@@ -175,7 +175,7 @@ fn the_words_the_front_already_has_are_the_door_s() {
             | "very-long-length-grant-first"
             | "very-long-length-4301-digits-grant-first"
             | "long-zeros-grant-first" => answers::grant_refused(
-                "a worker grant authorises /api/worker and nothing else",
+                "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only",
                 target,
                 true,
             ),

@@ -262,6 +262,7 @@ impl PreparedLifecycle {
                 let mut session = session;
                 // WHICH PAYLOAD GOES, and its spans with it (delivery observability).
                 let mut observed = self.observed;
+                let delivered = std::mem::take(&mut observed.delivered);
                 let (payload, mut manifest) = if resumed {
                     let Some(continuation) = self.continuation_prompt else {
                         let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
@@ -336,6 +337,7 @@ impl PreparedLifecycle {
                     manifest,
                     self.model.clone(),
                     session.evidence().placement.node.clone(),
+                    delivered,
                 ));
                 let end = match super::completion::end_builder_after(
                     writer.clone(),

@@ -1744,8 +1744,19 @@ fn owe(
     // What the author named governs; saying nothing on a continuation carries the Workflow the
     // continued request was selected with.
     let carried = match (&spec.governed, &continued) {
-        (None, Some(continued)) => reply::carried_workflows(rec, continued)?,
+        (None, Some(continued)) => reply::carried_governed(rec, continued)?,
         _ => Vec::new(),
+    };
+    // AND THE STEP IT WAS FOR (delivery correction R4): saying neither what governs nor which
+    // activity carries the continued request's activity, when its Workflow is carried with it.
+    let carried_activity = match (&spec.governed, &spec.activity, &continued) {
+        (None, None, Some(continued)) => crate::delegate::activity_named(rec, continued)?
+            .filter(|label| {
+                label
+                    .split_once('#')
+                    .is_some_and(|(workflow, _)| carried.iter().any(|c| c == workflow.trim()))
+            }),
+        _ => None,
     };
     let governed: Vec<String> = match &spec.governed {
         Some(named) => named.iter().filter(|id| !id.is_empty()).cloned().collect(),
@@ -1760,7 +1771,7 @@ fn owe(
             authority_sensitive,
             advisory_tier,
             advisory_by: Some(&asked.author),
-            activity: spec.activity.as_deref(),
+            activity: spec.activity.as_deref().or(carried_activity.as_deref()),
             persona: persona.as_deref(),
             repository: planned.repository.as_ref(),
             requirements: planned.requirements.as_ref(),
@@ -1876,6 +1887,19 @@ fn owe(
     if let Some(continued) = continued.as_ref().filter(|_| !carried.is_empty()) {
         detail.push(("governed_from".into(), Py::str("continued")));
         detail.push(("governed_continues".into(), Py::str(continued)));
+    }
+    // THE REQUEST IT CONTINUES, where its cause does not already say so (delivery correction
+    // R4): the lineage follows it, so what the work above the continued request carried, and its
+    // references, stay told to every run of this one.
+    if let Some(continued) = continued
+        .as_ref()
+        .filter(|c| planned.plan.continues.as_deref() != Some(c.as_str()))
+    {
+        detail.push(("continues_request".into(), Py::str(continued)));
+    }
+    if let Some(activity) = &carried_activity {
+        detail.push(("activity".into(), Py::str(activity)));
+        detail.push(("activity_from".into(), Py::str("continued")));
     }
     if let Some(replied) = replied {
         detail.push(("in_reply_to".into(), replied));

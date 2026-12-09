@@ -36,6 +36,11 @@ pub struct Observed {
     pub continuation: Option<Manifest>,
     /// The `delivery_plan` for the start act.
     pub plan: Option<Py>,
+    /// The governing ids the run's grant carries as `delivered` -- what the composition sent says
+    /// governs it, the same in the full prompt and the continuation (delivery correction R1/R3).
+    /// Kept on the `prompt-sent` receipt, so the record shows the grant's `delivered` came from
+    /// the composition whose sending it receipts (A-1).
+    pub delivered: Vec<String>,
 }
 
 /// Where a component came from, as a fixed word.
@@ -420,6 +425,7 @@ pub fn receipt_hook(
     manifest: Option<Manifest>,
     model: Option<String>,
     node: String,
+    delivered: Vec<String>,
 ) -> SentHook {
     let start = start.clone();
     Box::new(move |sent: &str| {
@@ -445,6 +451,10 @@ pub fn receipt_hook(
             ("model", Py::opt_str(model.as_deref())),
             ("runtime", Py::opt_str(start.runtime.as_deref())),
             ("node", Py::str(&node)),
+            (
+                "delivered",
+                Py::List(delivered.iter().map(Py::str).collect()),
+            ),
             (
                 "boundary",
                 Py::str("session/prompt written to the MARS transport (line, newline, flush)"),

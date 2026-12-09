@@ -133,15 +133,21 @@ pub(crate) fn edge_of(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Edge>> {
     if crate::artifacts::is_finding(rec, exp)? {
         return Ok(None);
     }
-    Ok(exp
-        .caused_by
-        .clone()
-        .filter(|c| !c.is_empty())
-        .map(|to| Edge {
-            to,
-            via: Via::Continued,
-            source: exp.clone(),
-        }))
+    // An owner's reply continuing a request names it as its cause, or -- where the reply
+    // continued a result rather than open work -- in `continues_request` (delivery correction R4).
+    let continued = match exp.caused_by.clone().filter(|c| !c.is_empty()) {
+        Some(cause) => Some(cause),
+        None => match exp.detail_get("continues_request")? {
+            Some(Py::Str(to)) if !to.is_empty() => Some(to.clone()),
+            Some(v) if v.truthy() => return fwd("a continued request that isn't an id"),
+            _ => None,
+        },
+    };
+    Ok(continued.map(|to| Edge {
+        to,
+        via: Via::Continued,
+        source: exp.clone(),
+    }))
 }
 
 /// The lineage of `request`, or `None` when it is not a request in the record.

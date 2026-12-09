@@ -592,7 +592,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "locked_against_python": true
   },
@@ -623,7 +623,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "locked_against_python": true
   },
@@ -650,7 +650,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "locked_against_python": true
   },
@@ -889,7 +889,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "locked_against_python": true
   },
@@ -1227,7 +1227,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "locked_against_python": false,
    "body_text": "",
@@ -1458,7 +1458,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "very_long_length": true,
    "locked_against_python": false,
@@ -1787,7 +1787,7 @@
     "reason_phrase": "Forbidden",
     "content_type": "application/json",
     "closes": true,
-    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
+    "body": "{\"error\": \"a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only\", \"kind\": \"PermissionError\", \"asked_for\": \"/fluid/api/magnets/mag-a1c7e2f09b3d4e68/activate\"}"
    },
    "long_leading_zeros": true,
    "length_value": 53,
