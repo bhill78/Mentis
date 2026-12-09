@@ -2359,7 +2359,10 @@ def _supersession_refusal(corpus, eid, replacement) -> dict | None:
                          "governed by nothing",
                 "entry": eid, "applies_at": sorted(was_at),
                 "replacement_at": sorted(now_at)}
-    return None
+    # AND AT THE SAME LEVEL (delivery-fix F1, W5): a reference or conditional
+    # placement is not ended by a full one without anybody placing it so.
+    from mentis.conversation import placement_level_refusal
+    return placement_level_refusal(corpus, eid, replacement)
 
 
 def _whole_brain_refusal(corpus, eid) -> dict | None:
@@ -6049,21 +6052,28 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                 if refusal is not None:
                     return {**refusal, "predecessors": predecessors}
             links, answered = {}, {"answers": [], "answers_a_request": False}
-            with corpus.atomic():
-                for pred in predecessors:
-                    links[pred] = corpus.write(
-                        body={"reason": because or "replaced"},
-                        attributed_to=by,
-                        link={"from": replacement, "to": pred,
-                              "relation": "supersedes"})
-                    cv.carry_intake_forward(pred, replacement, by=by)
-                oid = cv.record_act(
-                    actor=by, act="material-superseded",
-                    about=list(predecessors), because=because or None,
-                    detail={"replacement": replacement, "links": links})
-                for pred in predecessors:
-                    answered["answers"] += _answered_asks(
-                        cv, pred, by=by, act="superseded")["answers"]
+            try:
+                with corpus.atomic():
+                    for pred in predecessors:
+                        links[pred] = corpus.write(
+                            body={"reason": because or "replaced"},
+                            attributed_to=by,
+                            link={"from": replacement, "to": pred,
+                                  "relation": "supersedes"})
+                        try:
+                            cv.carry_intake_forward(pred, replacement, by=by)
+                        except _versions.Refused as refused:
+                            raise _Refused({**refused.refusal,
+                                            "predecessors": predecessors})
+                    oid = cv.record_act(
+                        actor=by, act="material-superseded",
+                        about=list(predecessors), because=because or None,
+                        detail={"replacement": replacement, "links": links})
+                    for pred in predecessors:
+                        answered["answers"] += _answered_asks(
+                            cv, pred, by=by, act="superseded")["answers"]
+            except _Refused as refused:
+                return refused.refusal
             answered["answers_a_request"] = bool(answered["answers"])
             if answered["answers_a_request"]:
                 answered["say"] = "The request to you is answered."
@@ -6295,10 +6305,10 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
             refusal = _versions.inert_refusal(corpus, *predecessors)
             if refusal:
                 return {**refusal, "act": act, "predecessors": predecessors}
-            from mentis.conversation import placements_now
+            from mentis.conversation import (placements_now,
+                                             succession_placements)
             placed_at = list(dict.fromkeys(
                 w for p in predecessors for w in placements_now(corpus, p)))
-            already = set(placements_now(corpus, replacement))
             writer = _observed_writer(st, presented)
             try:
                 with corpus.atomic():
@@ -6309,12 +6319,19 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                             written_by=writer,
                             reason=because or "the proposed replacement was "
                                               "accepted")
-                    for where in placed_at:
-                        if where in already:
-                            continue
+                    # WHAT EACH PLACE DECLARES IS CARRIED, and a place the
+                    # replacement already holds is compared, never skipped
+                    # silently (delivery-fix F1).
+                    carried, refusal = succession_placements(
+                        corpus, predecessors, replacement)
+                    if refusal is not None:
+                        raise _Refused({**refusal,
+                                        "predecessors": predecessors,
+                                        "replacement": replacement})
+                    for where, declared in carried:
                         corpus.write(
                             body={"reason": "inherited from the material this "
-                                            "replaces"},
+                                            "replaces", **declared},
                             attributed_to=by, written_by=writer,
                             link={"from": replacement, "to": where,
                                   "relation": "scoped-to"})
@@ -6353,8 +6370,13 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                             attributed_to=by, written_by=writer,
                             link={"from": replacement, "to": pred,
                                   "relation": "supersedes"})
-                        cv.carry_intake_forward(pred, replacement, by=by,
-                                                written_by=writer)
+                        try:
+                            cv.carry_intake_forward(pred, replacement, by=by,
+                                                    written_by=writer)
+                        except _versions.Refused as refused:
+                            raise _Refused({**refused.refusal,
+                                            "predecessors": predecessors,
+                                            "replacement": replacement})
                     oid = cv.record_act(
                         actor=by, act="material-superseded",
                         about=[*predecessors, replacement],
@@ -6649,10 +6671,18 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                         written_by=writer)
                     _ladder.write_grounds(corpus, new, refs, pairs, by=by,
                                           writer=writer)
-                    for where in placed_at:
+                    # WHAT EACH PLACE DECLARES IS CARRIED, not only where
+                    # (delivery-fix F1).
+                    from mentis.conversation import succession_placements
+                    carried, refusal = succession_placements(
+                        corpus, predecessors, new)
+                    if refusal is not None:
+                        raise _Refused({**refusal, "act": act,
+                                        "predecessors": predecessors})
+                    for where, declared in carried:
                         corpus.write(
                             body={"reason": "inherited from the material "
-                                            "this revises"},
+                                            "this revises", **declared},
                             attributed_to=by, written_by=writer,
                             link={"from": new, "to": where,
                                   "relation": "scoped-to"})
@@ -6669,8 +6699,12 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                             attributed_to=by, written_by=writer,
                             link={"from": new, "to": pred,
                                   "relation": "supersedes"})
-                        cv.carry_intake_forward(pred, new, by=by,
-                                                written_by=writer)
+                        try:
+                            cv.carry_intake_forward(pred, new, by=by,
+                                                    written_by=writer)
+                        except _versions.Refused as refused:
+                            raise _Refused({**refused.refusal, "act": act,
+                                            "predecessors": predecessors})
                     oid = cv.record_act(
                         actor=by, act="material-revised",
                         about=[*predecessors, new],

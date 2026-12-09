@@ -138,6 +138,56 @@ fn steps(ids: &Value) -> Vec<Value> {
             on("replacement_old", "establish-replacement"),
             json!({"attributed_to": id("owner"), "because": "proposal accepted", "replacement": id("replacement")}),
         ),
+        // delivery-fix F1: the level and condition are carried; a replacement already placed at
+        // another level refuses the whole act; supersede compares levels; a Persona's new
+        // version carries what is placed on it at its level.
+        (
+            on("placed_old", "establish-replacement"),
+            json!({"attributed_to": id("owner"), "because": "proposal accepted", "replacement": id("placed_new")}),
+        ),
+        (
+            on("clash_old", "establish-replacement"),
+            json!({"attributed_to": id("owner"), "because": "proposal accepted", "replacement": id("clash_new")}),
+        ),
+        (
+            on("level_old", "supersede"),
+            json!({"attributed_to": id("owner"), "because": "full now", "replacement": id("level_new")}),
+        ),
+        (
+            on("persona_old", "establish-replacement"),
+            json!({"attributed_to": id("owner"), "because": "proposal accepted", "replacement": id("persona_new")}),
+        ),
+        // delivery-fix F2: a scope's level is honoured; scopes adoption cannot honour are
+        // refused naming why; a candidate's own placement is kept.
+        (
+            on("scoped", "adopt"),
+            json!({"attributed_to": id("owner"), "because": "adopted with a level",
+                   "scope": {"where": id("conversation"), "delivery": "conditional", "when": "releasing"}}),
+        ),
+        (
+            on("bad_scope", "adopt"),
+            json!({"attributed_to": id("owner"), "because": "unread key",
+                   "scope": {"applies_to": "everything", "scope": "brain_wide"}}),
+        ),
+        (
+            on("bad_scope", "adopt"),
+            json!({"attributed_to": id("owner"), "because": "places nothing",
+                   "scope": {"whole_brain": false, "delivery": "conditional", "when": "x"}}),
+        ),
+        (
+            on("bad_scope", "adopt"),
+            json!({"attributed_to": id("owner"), "because": "too long",
+                   "scope": {"whole_brain": true, "delivery": "conditional", "when": "w".repeat(241)}}),
+        ),
+        (
+            on("held_cand", "adopt"),
+            json!({"attributed_to": id("owner"), "because": "names a held place at another level",
+                   "scope": {"where": id("conversation")}}),
+        ),
+        (
+            on("held_cand", "adopt"),
+            json!({"attributed_to": id("owner"), "because": "keeps its own placement"}),
+        ),
     ])
 }
 
@@ -161,6 +211,7 @@ fn six_owner_entry_governance_actions_match_python_bytes_and_rows() {
     ]))
     .unwrap();
     let (writer, task) = Writer::open(&ours, WriterConfig::default()).unwrap();
+    let mut said: Vec<(String, String)> = Vec::new();
     for (step, python) in script.iter().zip(&expected) {
         let body = pyjson::loads(&step["body"].to_string()).unwrap();
         let asked = entry_governance_writes::asked(step["path"].as_str().unwrap(), &body).unwrap();
@@ -190,7 +241,26 @@ fn six_owner_entry_governance_actions_match_python_bytes_and_rows() {
             python["body_raw"].as_str().unwrap(),
             "response bytes: {step}"
         );
+        said.push((step["body"]["because"].as_str().unwrap_or("").to_owned(), body.dumps()));
     }
+    // delivery-fix F1/F2: what the new steps must say, beside being Python's.
+    let answer = |because: &str, nth: usize| {
+        said.iter()
+            .filter(|(b, _)| b == because)
+            .nth(nth)
+            .map(|(_, body)| body.clone())
+            .unwrap()
+    };
+    assert!(!answer("proposal accepted", 1).contains("\"error\""), "{}", answer("proposal accepted", 1));
+    assert!(answer("proposal accepted", 2).contains("different delivery levels or conditions"));
+    assert!(answer("full now", 0).contains("at a different delivery level or condition"));
+    assert!(!answer("proposal accepted", 3).contains("\"error\""), "{}", answer("proposal accepted", 3));
+    assert!(!answer("adopted with a level", 0).contains("\"error\""));
+    assert!(answer("unread key", 0).contains("scope says \\\"applies_to\\\""), "{}", answer("unread key", 0));
+    assert!(answer("places nothing", 0).contains("whole_brain, when given, is true"));
+    assert!(answer("too long", 0).contains("at most 240 characters"));
+    assert!(answer("names a held place at another level", 0).contains("already placed at reference"));
+    assert!(!answer("keeps its own placement", 0).contains("\"error\""));
     drop(writer);
     task.join();
     let (rust, python) = (rows(&ours), rows(&theirs));

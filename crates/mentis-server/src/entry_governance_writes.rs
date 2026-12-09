@@ -451,7 +451,7 @@ fn carry(
     replacement: &str,
     actor: &str,
     observed: bool,
-) -> R<()> {
+) -> R<Option<Py>> {
     rec.forget();
     let mut writing = crate::agent_post::World {
         root: world.root,
@@ -493,6 +493,253 @@ pub(crate) fn placements(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
         .into_iter()
         .map(|(_, to)| to)
         .collect())
+}
+
+/// One live placement of an entry: where, and what the NEWEST live link there declares (the
+/// link `condense::placement_delivery` reads), with `delivery`/`when` as stored (absent = `None`).
+#[derive(Clone, Debug)]
+pub(crate) struct Placed {
+    pub place: String,
+    pub delivery: Option<Py>,
+    pub when: Option<Py>,
+}
+
+impl Placed {
+    /// What decides delivery: the level (absent is full) and, for a conditional, its condition.
+    fn key(&self) -> (Py, Py) {
+        let level = self.delivery.clone().unwrap_or_else(|| Py::str("full"));
+        let when = if level.as_str() == Some("conditional") {
+            self.when.clone().filter(Py::truthy).unwrap_or(Py::None)
+        } else {
+            Py::None
+        };
+        (level, when)
+    }
+
+    /// The body a carried link is written with: the reason, and the declaration copied verbatim.
+    pub(crate) fn body(&self, reason: &str) -> Py {
+        let mut body = dict([("reason", Py::str(reason))]);
+        if let Some(delivery) = &self.delivery {
+            body.set("delivery", delivery.clone());
+        }
+        if let Some(when) = &self.when {
+            body.set("when", when.clone());
+        }
+        body
+    }
+
+    fn words(&self) -> String {
+        match &self.delivery {
+            None => "full (none declared)".to_owned(),
+            Some(Py::Str(level)) if level == "conditional" => match &self.when {
+                Some(Py::Str(when)) if !when.is_empty() => format!("conditional when \"{when}\""),
+                Some(Py::None) | None => "conditional, no condition recorded".to_owned(),
+                Some(Py::Str(_)) => "conditional, no condition recorded".to_owned(),
+                Some(_) => "conditional, a condition that is not text".to_owned(),
+            },
+            Some(Py::Str(level)) => level.clone(),
+            Some(_) => "a level that is not text".to_owned(),
+        }
+    }
+}
+
+/// `placement_declarations`: every live placement of `entry`, destinations in first-link order,
+/// each with what its newest live link declares.
+pub(crate) fn declared_placements(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<Placed>> {
+    let mut rows = Vec::new();
+    rec.tx.query(PLACEMENTS, &[Param::Text(entry)], &mut |row| {
+        if let (Some(id), Some(to)) = (text_col(row, 0)?, text_col(row, 1)?) {
+            rows.push((id, to));
+        }
+        Ok(Flow::Continue)
+    })?;
+    let mut out: Vec<(Placed, f64)> = Vec::new();
+    for (id, to) in rows {
+        if !versions::standing_of(rec, &id)?.superseded_by.is_empty() {
+            continue;
+        }
+        let Some(link) = rec.entry(&id)? else {
+            continue;
+        };
+        let declared = |name: &str| link.body.get(name).filter(|v| !matches!(v, Py::None)).cloned();
+        let placed = Placed {
+            place: to.clone(),
+            delivery: declared("delivery"),
+            when: declared("when"),
+        };
+        match out.iter_mut().find(|(held, _)| held.place == to) {
+            Some(held) if link.recorded_at >= held.1 => *held = (placed, link.recorded_at),
+            Some(_) => {}
+            None => out.push((placed, link.recorded_at)),
+        }
+    }
+    Ok(out.into_iter().map(|(placed, _)| placed).collect())
+}
+
+/// Several declarations at one place that do not agree, said so the owner can place explicitly.
+fn disagreement(place: &str, held: &[(String, Placed)]) -> Py {
+    let parts: Vec<String> = held
+        .iter()
+        .map(|(entry, placed)| format!("{entry}: {}", placed.words()))
+        .collect();
+    dict([
+        (
+            "error",
+            Py::str(format!(
+                "the material this succeeds is placed at {place} at different delivery levels or \
+                 conditions ({}), so the placement cannot be carried; place it explicitly with the \
+                 owner's place door at the level wanted, then try again",
+                parts.join("; ")
+            )),
+        ),
+        ("place", Py::str(place)),
+        (
+            "placed",
+            Py::List(
+                held.iter()
+                    .map(|(entry, placed)| {
+                        dict([
+                            ("entry", Py::str(entry)),
+                            ("delivery", placed.delivery.clone().unwrap_or(Py::None)),
+                            ("when", placed.when.clone().unwrap_or(Py::None)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+/// `succession_placements` (delivery-fix F1): what a successor inherits from its predecessors'
+/// placements. Per place, the newest live link of each predecessor, and the link the successor
+/// already holds there, must declare the same level and condition; any difference refuses the
+/// whole act (the caller returns the refusal, which rolls the transaction back). A place the
+/// successor already holds keeps its own link. What is carried is checked against the Kind's
+/// placeability, and a legacy condition is copied intact, whatever its length.
+pub(crate) fn succession_placements(
+    rec: &mut Rec<'_, '_>,
+    predecessors: &[String],
+    successor: &str,
+) -> R<Result<Vec<Placed>, Py>> {
+    let mut each = Vec::new();
+    for predecessor in predecessors {
+        each.push((predecessor.clone(), declared_placements(rec, predecessor)?));
+    }
+    let held = declared_placements(rec, successor)?;
+    let mut places: Vec<&str> = Vec::new();
+    for (_, placed) in &each {
+        for p in placed {
+            if !places.contains(&p.place.as_str()) {
+                places.push(&p.place);
+            }
+        }
+    }
+    let mut carried = Vec::new();
+    for place in places {
+        let mut at: Vec<(String, Placed)> = Vec::new();
+        for (predecessor, placed) in &each {
+            if let Some(p) = placed.iter().find(|p| p.place == place) {
+                at.push((predecessor.clone(), p.clone()));
+            }
+        }
+        let own = held.iter().find(|p| p.place == place);
+        if let Some(own) = own {
+            at.push((successor.to_owned(), own.clone()));
+        }
+        let first = at[0].1.key();
+        if at.iter().any(|(_, p)| p.key() != first) {
+            return Ok(Err(disagreement(place, &at)));
+        }
+        if own.is_none() {
+            carried.push(at[0].1.clone());
+        }
+    }
+    for placed in &carried {
+        if let Some(refusal) = crate::entry_writes::placement_declaration_refusal(
+            rec,
+            successor,
+            Some(&placed.place),
+            placed.delivery.as_ref(),
+        )? {
+            return Ok(Err(refusal));
+        }
+    }
+    Ok(Ok(carried))
+}
+
+/// Persona carry (delivery-fix F1, W9): why material placed on an old Persona version cannot be
+/// carried to the new one with what it declares, or `None`. `was` is its declaration, already
+/// moved to the new Persona; `now` what the new Persona already holds of it.
+pub(crate) fn carried_refusal(
+    rec: &mut Rec<'_, '_>,
+    material: &str,
+    was: &Placed,
+    now: Option<&Placed>,
+    predecessor: &str,
+) -> R<Option<Py>> {
+    if let Some(now) = now
+        && now.key() != was.key()
+    {
+        return Ok(Some(dict([
+            (
+                "error",
+                Py::str(format!(
+                    "{material} is carried by Persona {predecessor} at {} and already placed on its new version {} at {}, so the carried placement cannot be decided; place it explicitly with the owner's place door at the level wanted, then try again",
+                    was.words(),
+                    was.place,
+                    now.words()
+                )),
+            ),
+            ("entry", Py::str(material)),
+            ("where", Py::str(&was.place)),
+        ])));
+    }
+    crate::entry_writes::placement_declaration_refusal(
+        rec,
+        material,
+        Some(&was.place),
+        was.delivery.as_ref(),
+    )
+}
+
+fn is_whole_brain(rec: &mut Rec<'_, '_>, place: &str) -> R<bool> {
+    Ok(versions::entry_row(rec, place)?
+        .is_some_and(|row| row.def_name.as_deref() == Some("whole-brain")))
+}
+
+/// The supersede door's question beyond destinations (delivery-fix F1, W5): the replacement is
+/// placed at every predecessor place at the same level and condition.
+fn level_refusal(rec: &mut Rec<'_, '_>, predecessor: &str, replacement: &str) -> R<Option<Py>> {
+    let old = declared_placements(rec, predecessor)?;
+    let new = declared_placements(rec, replacement)?;
+    for was in &old {
+        if let Some(now) = new.iter().find(|p| p.place == was.place)
+            && now.key() != was.key()
+        {
+            let mut refusal = disagreement(
+                &was.place,
+                &[
+                    (predecessor.to_owned(), was.clone()),
+                    (replacement.to_owned(), now.clone()),
+                ],
+            );
+            refusal.set(
+                "error",
+                Py::str(format!(
+                    "the replacement is placed at {} at a different delivery level or condition \
+                     ({predecessor}: {}; {replacement}: {}), so ending this would change how that \
+                     scope is governed without anybody placing it so; place the replacement \
+                     explicitly at the level wanted, then try again",
+                    was.place,
+                    was.words(),
+                    now.words()
+                )),
+            );
+            refusal.set("entry", Py::str(predecessor));
+            return Ok(Some(refusal));
+        }
+    }
+    Ok(None)
 }
 
 fn proposed_predecessors(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
@@ -765,67 +1012,104 @@ fn adopt(
             )));
         }
     }
-    let established = establish(rec, world, &asked.entry, actor, because, true)?;
-    let mut places = placements(rec, &asked.entry)?;
-    for predecessor in &replacements {
-        places.extend(placements(rec, predecessor)?);
-    }
     let scope = asked
         .body
         .get("scope")
         .cloned()
         .or_else(|| request_body.get("scope").cloned());
-    if let Some(scope @ Py::Dict(_)) = scope.as_ref() {
-        if scope.get("whole_brain") == Some(&Py::Bool(true))
-            && scope
-                .get("where")
-                .or_else(|| scope.get("conversation"))
-                .is_some_and(Py::truthy)
-        {
-            return Ok(refused(error_at(
-                "scope names where or whole_brain, not both",
-                &asked.entry,
-                asked.act,
-            )));
-        }
-        if let Some(where_) = scope
-            .get("where")
-            .or_else(|| scope.get("conversation"))
-            .and_then(Py::as_str)
-        {
-            if rec.entry(where_)?.is_none() {
-                return Ok(refused(error_at(
-                    format!("the record holds no such reference: {where_:?}"),
-                    &asked.entry,
-                    asked.act,
-                )));
-            }
-            places.push(where_.to_owned());
-        } else if scope.get("whole_brain") == Some(&Py::Bool(true)) {
-            places.push(whole_brain(rec, world, actor)?);
-        }
-    } else if scope.as_ref().is_some_and(|s| !matches!(s, Py::None)) {
-        return Ok(refused(error_at(
-            "scope must be an object",
-            &asked.entry,
-            asked.act,
-        )));
-    }
-    let mut unique = Vec::new();
-    for place in places {
-        if !unique.contains(&place) {
-            unique.push(place);
+    if let Some(scope) = scope.as_ref() {
+        let kind = current_kind(rec, &asked.entry)?.unwrap_or_default();
+        if let Some(problem) = crate::ladder_writes::scope_refusal(rec, &kind, scope)? {
+            return Ok(refused(error_at(problem, &asked.entry, asked.act)));
         }
     }
+    let established = establish(rec, world, &asked.entry, actor, because, true)?;
     if knowing_of(rec, &asked.entry)?.as_deref() == Some("how") {
-        for place in unique {
+        // WHERE IT ALREADY STANDS IS KEPT, what its predecessors declared is carried (F1), and
+        // the scope's own level is honoured or refused, never dropped (delivery-fix F2).
+        let own = declared_placements(rec, &asked.entry)?;
+        let mut writes = match succession_placements(rec, &replacements, &asked.entry)? {
+            Ok(carried) => carried,
+            Err(refusal) => {
+                let words = refusal.get("error").cloned().unwrap_or(Py::None);
+                return Ok(refused(dict([
+                    ("error", words),
+                    ("entry", Py::str(&asked.entry)),
+                    ("act", Py::str(asked.act.word())),
+                ])));
+            }
+        };
+        if let Some(scope @ Py::Dict(_)) = scope.as_ref() {
+            let place = if scope.get("whole_brain") == Some(&Py::Bool(true)) {
+                whole_brain(rec, world, actor)?
+            } else {
+                let where_ = scope
+                    .get("where")
+                    .or_else(|| scope.get("conversation"))
+                    .and_then(Py::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if rec.entry(&where_)?.is_none() {
+                    return Ok(refused(error_at(
+                        format!("the record holds no such reference: {where_:?}"),
+                        &asked.entry,
+                        asked.act,
+                    )));
+                }
+                where_
+            };
+            let given = |name: &str| scope.get(name).filter(|v| !matches!(v, Py::None)).cloned();
+            let declared = Placed {
+                place: place.clone(),
+                delivery: given("delivery"),
+                when: given("when"),
+            };
+            let existing = own
+                .iter()
+                .chain(writes.iter())
+                .find(|p| p.place == place)
+                .cloned();
+            if let Some(existing) = existing {
+                if existing.key() != declared.key() {
+                    return Ok(refused(error_at(
+                        format!(
+                            "scope places this at {place} at {}, where it is already placed at {}; place it explicitly with the owner's place door at the level wanted, then adopt without that scope",
+                            declared.words(),
+                            existing.words()
+                        ),
+                        &asked.entry,
+                        asked.act,
+                    )));
+                }
+            } else {
+                let mut refusal = crate::entry_writes::placement_declaration_refusal(
+                    rec,
+                    &asked.entry,
+                    Some(&place),
+                    declared.delivery.as_ref(),
+                )?;
+                if refusal.is_none() && is_whole_brain(rec, &place)? {
+                    refusal = crate::entry_writes::whole_brain_refusal(rec, &asked.entry)?;
+                }
+                if let Some(refusal) = refusal {
+                    let words = refusal.get("error").cloned().unwrap_or(Py::None);
+                    return Ok(refused(dict([
+                        ("error", words),
+                        ("entry", Py::str(&asked.entry)),
+                        ("act", Py::str(asked.act.word())),
+                    ])));
+                }
+                writes.push(declared);
+            }
+        }
+        for placed in &writes {
             link(
                 rec,
                 world,
                 &asked.entry,
-                &place,
+                &placed.place,
                 SCOPED_TO,
-                dict([("reason", Py::str(because))]),
+                placed.body(because),
                 actor,
                 true,
             )?;
@@ -850,7 +1134,14 @@ fn adopt(
         )?);
     }
     for predecessor in &replacements {
-        carry(rec, world, predecessor, &asked.entry, actor, true)?;
+        if let Some(refusal) = carry(rec, world, predecessor, &asked.entry, actor, true)? {
+            let words = refusal.get("error").cloned().unwrap_or(Py::None);
+            return Ok(refused(dict([
+                ("error", words),
+                ("entry", Py::str(&asked.entry)),
+                ("act", Py::str(asked.act.word())),
+            ])));
+        }
     }
     let oid = act_at(
         rec,
@@ -985,7 +1276,7 @@ pub(crate) fn supersession_refusal(
             ),
         ])));
     }
-    Ok(None)
+    level_refusal(rec, predecessor, replacement)
 }
 
 fn supersede(
@@ -1046,7 +1337,13 @@ fn supersede(
                 false,
             )?,
         ));
-        carry(rec, world, predecessor, replacement, actor, false)?;
+        if let Some(mut refusal) = carry(rec, world, predecessor, replacement, actor, false)? {
+            refusal.set(
+                "predecessors",
+                Py::List(predecessors.iter().map(Py::str).collect()),
+            );
+            return Ok(refused(refusal));
+        }
     }
     let link_map = Py::Dict(links.iter().map(|(k, v)| (k.clone(), Py::str(v))).collect());
     let oid = act_at(
@@ -1226,7 +1523,6 @@ fn establish_replacement(
         }
         out
     };
-    let already = placements(rec, replacement)?;
     let established = if versions::standing_of(rec, replacement)?.stands {
         None
     } else {
@@ -1243,22 +1539,30 @@ fn establish_replacement(
             true,
         )?)
     };
-    for place in &placed_at {
-        if !already.contains(place) {
-            link(
-                rec,
-                world,
-                replacement,
-                place,
-                SCOPED_TO,
-                dict([(
-                    "reason",
-                    Py::str("inherited from the material this replaces"),
-                )]),
-                actor,
-                true,
-            )?;
+    // WHAT EACH PLACE DECLARES IS CARRIED, and a place the replacement already holds is compared,
+    // never skipped silently (delivery-fix F1).
+    let carried = match succession_placements(rec, &predecessors, replacement)? {
+        Ok(carried) => carried,
+        Err(mut refusal) => {
+            refusal.set(
+                "predecessors",
+                Py::List(predecessors.iter().map(Py::str).collect()),
+            );
+            refusal.set("replacement", Py::str(replacement));
+            return Ok(refused(refusal));
         }
+    };
+    for placed in &carried {
+        link(
+            rec,
+            world,
+            replacement,
+            &placed.place,
+            SCOPED_TO,
+            placed.body("inherited from the material this replaces"),
+            actor,
+            true,
+        )?;
     }
     for predecessor in &predecessors {
         let refusal = supersession_refusal(rec, predecessor, replacement)?;
@@ -1296,7 +1600,14 @@ fn establish_replacement(
                 true,
             )?,
         ));
-        carry(rec, world, predecessor, replacement, actor, true)?;
+        if let Some(mut refusal) = carry(rec, world, predecessor, replacement, actor, true)? {
+            refusal.set(
+                "predecessors",
+                Py::List(predecessors.iter().map(Py::str).collect()),
+            );
+            refusal.set("replacement", Py::str(replacement));
+            return Ok(refused(refusal));
+        }
     }
     let link_map = Py::Dict(links.iter().map(|(k, v)| (k.clone(), Py::str(v))).collect());
     let mut detail = dict([

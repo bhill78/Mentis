@@ -23,6 +23,78 @@ def held(corpus, ref):
     return got[0]
 
 
+#: WHAT AN ADOPTION SCOPE MAY SAY (delivery-fix F2): where it places the
+#: material, and how much of it a run is handed there.
+SCOPE_KEYS = ("whole_brain", "where", "conversation", "delivery", "when")
+LEVELS = ("full", "conditional", "reference")
+
+
+def scope_refusal(corpus, kind, scope) -> str | None:
+    """Why this adoption scope cannot be honoured, or None (delivery-fix F2).
+
+    Asked when adoption is requested and again when it is adopted, so a scope
+    that would place nothing, or place at a level nobody can read, is refused
+    where it is said instead of being stored and then silently ignored. The
+    level is validated exactly as the owner's place door validates it,
+    including the 240-character condition."""
+    if scope is None:
+        return None
+    if not isinstance(scope, dict):
+        return "scope must be an object"
+    for key in scope:
+        if key not in SCOPE_KEYS:
+            return (f'scope says "{key}", which an adoption does not read: a '
+                    f'scope names whole_brain (true) or where (a held '
+                    f'reference), and may say delivery and when')
+    if "whole_brain" in scope and scope["whole_brain"] is not True:
+        return "scope whole_brain, when given, is true"
+    for key in ("where", "conversation"):
+        if key in scope and (not isinstance(scope[key], str)
+                             or not scope[key].strip()):
+            return f"scope {key}, when given, is a held reference"
+    if "where" in scope and "conversation" in scope:
+        return "scope names where or conversation, not both"
+    where = scope.get("where") or scope.get("conversation")
+    if scope.get("whole_brain") and where:
+        return "scope names where or whole_brain, not both"
+    if not scope.get("whole_brain") and not where:
+        return ("scope places nothing: it names whole_brain (true) or where "
+                "(a held reference)")
+    if knowing_of(corpus, kind) != "how":
+        return ("scope places nothing: this Kind's material does not direct "
+                "how work is done, so adopting it places it nowhere; adopt it "
+                "without a scope")
+    delivery, when = scope.get("delivery"), scope.get("when")
+    if delivery is None and when is None:
+        return None
+    if delivery is None:
+        return ("a placement's `when` belongs to its `delivery`; name the "
+                "delivery it conditions")
+    if delivery not in LEVELS:
+        return ("a placement's `delivery` is one of \"full\", "
+                "\"conditional\" or \"reference\"")
+    if when is not None and not isinstance(when, str):
+        return ("a placement's `when` is words: the condition the material "
+                "applies under")
+    if delivery == "conditional" and (when is None or not when.strip()):
+        return ("a conditional placement needs the condition it applies "
+                "under, in `when`")
+    from mentis.conversation.condense import CONDITION_LIMIT
+    if when is not None and len(when) > CONDITION_LIMIT:
+        return (f"a placement's `when` is at most {CONDITION_LIMIT} "
+                f"characters: a conditional delivery states its condition "
+                f"complete on one line, so a longer one is refused; say it "
+                f"shorter, or place the material by reference")
+    return None
+
+
+def scope_declaration(scope) -> dict:
+    """What a scope declares at its place, as a placement link body holds
+    it: `delivery`/`when` only where given."""
+    return {k: scope[k] for k in ("delivery", "when")
+            if scope.get(k) is not None}
+
+
 def reason(because):
     if not isinstance(because, str) or not because.strip():
         raise ValueError("say why in `because`; a blank reason records nothing")
@@ -305,8 +377,9 @@ def request(cv, *, by, because, entry=None, of=None, body=None, scope=None,
         raise ValueError("this material already stands")
     if of and (not isinstance(body, dict) or not body):
         raise ValueError("a revision needs its whole new body")
-    if scope is not None and not isinstance(scope, dict):
-        raise ValueError("scope must be an object")
+    problem = scope_refusal(corpus, original["definition"]["name"], scope)
+    if problem:
+        raise ValueError(problem)
     shown = adoption_presentation(presentation) if presentation is not None else None
     if replaces is not None and (not isinstance(replaces, list) or not all(isinstance(r, str) for r in replaces)):
         raise ValueError("replaces must be a list of held references")
@@ -516,43 +589,66 @@ def owner_act(cv, eid, act, payload, *, by, writer=None, context=None):
         if not isinstance(replaced, list) or not all(isinstance(ref, str) for ref in replaced):
             raise ValueError("replaces must be a list of held entries")
         replaced = list(dict.fromkeys([*replaced, *([eid] if fields is not None else [])]))
-        places = list(placements_now(corpus, eid))
+        scope = payload.get("scope", req.get("scope"))
+        problem = scope_refusal(corpus, kind, scope)
+        if problem:
+            raise ValueError(problem)
         established = corpus.establish(target, attributed_to=by, written_by=writer, reason=said)
         for ref in replaced:
             held(corpus, ref)
-            places.extend(placements_now(corpus, ref))
-        scope = payload.get("scope", req.get("scope"))
-        if scope is not None:
-            if not isinstance(scope, dict):
-                raise ValueError("scope must be an object")
-            where = scope.get("where") or scope.get("conversation")
-            if scope.get("whole_brain"):
-                if where:
-                    raise ValueError("scope names where or whole_brain, not both")
-                where = cv.whole_brain(create=True, by=by, written_by=writer)
-            if where:
-                held(corpus, where)
-                places.append(where)
         if knowing_of(corpus, kind) == "how":
-            from mentis.conversation import declared_placement_refusal
-            for place in dict.fromkeys(places):
-                refusal = declared_placement_refusal(corpus, target, place)
-                if refusal:
-                    raise ValueError(refusal["error"])
-                if cv.is_whole_brain(place):
-                    refusal = cv.whole_brain_refusal(target)
+            # WHERE IT ALREADY STANDS IS KEPT, what its predecessors declared
+            # is carried (F1), and the scope's own level is honoured or
+            # refused -- never dropped (delivery-fix F2).
+            from mentis.conversation import (
+                _declaration_key, _declaration_words, declared_placement_refusal,
+                placement_declarations, succession_placements)
+            own = placement_declarations(corpus, target)
+            carried, refusal = succession_placements(corpus, replaced, target)
+            if refusal:
+                raise ValueError(refusal["error"])
+            writes = list(carried)
+            if scope is not None:
+                where = scope.get("where") or scope.get("conversation")
+                if scope.get("whole_brain"):
+                    where = cv.whole_brain(create=True, by=by, written_by=writer)
+                held(corpus, where)
+                declared = scope_declaration(scope)
+                existing = own.get(where, dict(carried).get(where))
+                if existing is not None:
+                    if _declaration_key(existing) != _declaration_key(declared):
+                        raise ValueError(
+                            f"scope places this at {where} at "
+                            f"{_declaration_words(declared)}, where it is "
+                            f"already placed at "
+                            f"{_declaration_words(existing)}; place it "
+                            f"explicitly with the owner's place door at the "
+                            f"level wanted, then adopt without that scope")
+                else:
+                    refusal = declared_placement_refusal(
+                        corpus, target, where, delivery=declared.get("delivery"))
                     if refusal:
                         raise ValueError(refusal["error"])
+                    if cv.is_whole_brain(where):
+                        refusal = cv.whole_brain_refusal(target)
+                        if refusal:
+                            raise ValueError(refusal["error"])
+                    writes.append((where, declared))
+            for place, declared in writes:
                 edge(corpus, target, place, "scoped-to", by=by, writer=writer,
-                     body={"reason": said})
+                     body={"reason": said, **declared})
         for ref in replaced:
             refusal = _supersession_refusal(corpus, ref, target)
             if refusal:
                 raise ValueError(refusal["error"])
         links = [edge(corpus, target, ref, "supersedes", by=by, writer=writer,
                       body={"reason": said}) for ref in replaced]
+        from mentis.conversation.versions import Refused
         for ref in replaced:
-            cv.carry_intake_forward(ref, target, by=by, written_by=writer)
+            try:
+                cv.carry_intake_forward(ref, target, by=by, written_by=writer)
+            except Refused as refused:
+                raise ValueError(refused.refusal["error"])
         oid = cv.record_act(actor=by, act="material-adopted", about=[eid, target],
                             because=said, detail={"established": established,
                             "replaces": replaced, "links": links, "scope": scope,
