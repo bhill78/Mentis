@@ -25,9 +25,6 @@ use super::manifest::{Manifest, sha256_hex};
 
 /// The act a sent prompt is receipted by.
 pub const PROMPT_SENT: &str = "prompt-sent";
-/// `met_by` bounds (A-8).
-const MET_BY_WORDS: usize = 10;
-const MET_BY_CHARS: usize = 32;
 
 /// What assembly knew of the prompt, handed to the lifecycle beside the strings it sends.
 #[derive(Clone, Debug, Default)]
@@ -113,14 +110,9 @@ fn leading_count(why: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
+/// `met_by` bounded as every record keeps it (A-8): `compose::bounded_met_by`.
 fn bounded_words(words: &[String]) -> Py {
-    Py::List(
-        words
-            .iter()
-            .take(MET_BY_WORDS)
-            .map(|word| Py::str(word.chars().take(MET_BY_CHARS).collect::<String>()))
-            .collect(),
-    )
+    mentis_ops::compose::bounded_met_by(words)
 }
 
 /// The composition part of a run's `delivery_plan`: per composed component what it is, where it
