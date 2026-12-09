@@ -385,3 +385,25 @@ def test_a_delivery_account_that_raises_never_fails_the_run(mars, tmp_path):
                            on_delivery=broken))
     assert res.stop_reason == "end_turn"
     assert _events(log) == ["new", "prompt"]
+
+
+def test_the_first_acknowledgement_is_told_once_after_the_hand_over(mars, tmp_path):
+    """REVIEW CR3-1. `on_acknowledged` is the moment a caller may treat THESE bytes as received:
+    never at the hand-over (reported before the bytes go), once, and before the terminal
+    `supplied`; a send that is refused is never acknowledged."""
+    ex, log = mars("ok")
+    order: list[tuple[str, dict]] = []
+    res = ex.perform(_spec(tmp_path, send_gate=_gate(lambda: {"version": 1}),
+                           on_delivery=lambda r: order.append(("delivery:" + r["state"], r)),
+                           on_acknowledged=lambda r: order.append(("acknowledged", r))))
+    assert res.stop_reason == "end_turn"
+    assert [k for k, _ in order] == ["delivery:sent", "acknowledged", "delivery:supplied"], order
+    sent, acked, supplied = (r for _, r in order)
+    assert acked["acknowledged"] in (send.BY_UPDATE, send.BY_RESULT)
+    assert acked["acknowledged_at"] >= sent["sent_at"]
+    assert supplied["acknowledged"] == acked["acknowledged"]
+
+    ex2, _ = mars("refuse")
+    told: list[dict] = []
+    ex2.perform(_spec(tmp_path, run_id="r2", send_gate=_gate(lambda: None), on_acknowledged=told.append))
+    assert told == [], "a send the other end would not take was acknowledged"

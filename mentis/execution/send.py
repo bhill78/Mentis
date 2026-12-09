@@ -147,6 +147,15 @@ class SendBoundary:
         if when < self.sent_at:
             return
         self.acknowledged, self.acknowledged_at = basis, when
+        # THE FIRST EVIDENCE THESE BYTES ARRIVED is told to whoever waits on
+        # it (`RunSpec.on_acknowledged`): not a delivery report, nothing ends.
+        hook = getattr(self.spec, "on_acknowledged", None)
+        if hook is not None:
+            try:
+                hook(self._report(SENT, basis=basis))
+            except Exception:                             # noqa: BLE001
+                log.warning("acknowledgement hook failed for run %s",
+                            getattr(self.spec, "run_id", None), exc_info=True)
 
     def say(self, state: str, *, why: str | None = None,
             basis: str | None = None) -> None:

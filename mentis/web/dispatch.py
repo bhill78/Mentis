@@ -4195,17 +4195,22 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                 managed_supplied = True
 
         def _commit_delivered(report):
-            # A-1 (review CR2-2): THE COMPOSITION'S SOURCES REACH THE GRANT ONLY
-            # WITH ITS SEND. Python's transport says no completed write (Rust's
-            # receipt follows one): the nearest is the hand-over, reported just
-            # before the bytes go, so the grant takes them then and gives them
-            # back if the send then fails, stays unconfirmed or is refused.
+            # A-1 (reviews CR2-2, CR3-1): THE COMPOSITION'S SOURCES REACH THE
+            # GRANT ONLY WITH ITS SEND. Python's transport says no completed
+            # write, and its hand-over is reported BEFORE the bytes go, so the
+            # grant takes them on the runtime's first acknowledgement of these
+            # bytes (`_acknowledged`, or a `supplied` report that carries one)
+            # and gives them back if the send fails, stays unconfirmed or is
+            # refused. Until then the run holds what it held: only narrower.
             state = report.get("state")
-            if state == "sent":
-                svc.authority.authorise_for(instance.instance_id,
-                                            {**grant_basis, "delivered": delivered})
+            if state == "supplied":
+                _acknowledged(report)
             elif state in ("failed", "unconfirmed", "refused"):
                 svc.authority.authorise_for(instance.instance_id, grant_basis)
+
+        def _acknowledged(report):
+            svc.authority.authorise_for(instance.instance_id,
+                                        {**grant_basis, "delivered": delivered})
 
         def _on_delivery(report):
             _commit_delivered(report)
@@ -4226,6 +4231,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                      timing=clock.spans,
                                      begin_gate=_begin_gate,
                                      on_delivery=_on_delivery,
+                                     on_acknowledged=_acknowledged,
                                      **({"send_gate": _send_gate} if managed else {}))
         clock.mark("ended")
     except Exception as exc:          # a runtime that would not run, or worse

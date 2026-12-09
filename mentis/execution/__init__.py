@@ -89,6 +89,11 @@ class RunSpec:
     #: `prepared`. Preparing is not sending and sending is not delivery. It
     #: permits nothing, and an audit that raises never fails the run.
     on_delivery: Callable[[dict[str, Any]], None] | None = None
+    #: THE FIRST ACKNOWLEDGEMENT OF THESE BYTES (review CR3-1): called once,
+    #: with the send's report, when the runtime first shows it received them
+    #: (a session update after the hand-over, else the turn's result). What
+    #: the run was delivered reaches its grant here, never at the hand-over.
+    on_acknowledged: Callable[[dict[str, Any]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -315,6 +320,14 @@ class FakeExecution:
             boundary.handed_over(sent_at)
             fn = self.script.get(spec.backend)
             if fn is not None:
+                # A SCRIPTED RUNTIME THAT IS CALLED HAS RECEIVED ITS BYTES, as a
+                # real runtime's first session update says before any tool it
+                # calls: whoever waits on that is told (`on_acknowledged`). The
+                # reports keep saying what the script's result says, and a
+                # script may say it never acknowledges (CR3-1 tests).
+                if getattr(fn, "acknowledges", True):
+                    send._tell(getattr(spec, "on_acknowledged", None),
+                               boundary._report(send.SENT, basis=send.BY_UPDATE))
                 got = fn(spec)
                 if session is not None and got.runtime_session is None:
                     got.runtime_session, got.resumed = session, resumed

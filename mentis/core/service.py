@@ -2737,6 +2737,7 @@ class MentisService:
                        begin_gate=None,
                        send_gate=None,
                        on_delivery=None,
+                       on_acknowledged=None,
                        fit=None) -> WorkOutcome:
         """Run the work through MARS, then record what the instance became.
 
@@ -2815,6 +2816,7 @@ class MentisService:
         spec = RunSpec(run_id=instance_id, backend=inst.runtime,
                        workspace=inst.workspace or ".", prompt=work,
                        send_gate=send_gate, on_delivery=watch,
+                       on_acknowledged=on_acknowledged,
                        mcp_servers=mcp_servers, mcp=mcp,
                        options={**{k: v for k, v in (
                            ("model", inst.requested_model),

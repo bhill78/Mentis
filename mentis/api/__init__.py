@@ -138,6 +138,7 @@ class MentisAPI(Protocol):
                        begin_gate=None,
                        send_gate=None,
                        on_delivery=None,
+                       on_acknowledged=None,
                        fit=None) -> WorkOutcome: ...
     #: A RUN IS NOT AN INSTANCE. `run` is the recorded start of one run;
     #: these say which runs THIS process holds and what it has observed of
