@@ -1153,7 +1153,12 @@ pub(crate) fn trunk_status(
             }
         }
         if delegated_here {
-            let carrier = r.state(parent).ok().and_then(|st| st.carrier);
+            // who carries the parent, as its state says it (`assigned_carrier`), read alone: its
+            // state whole reads all the parent's acts, its runs among them
+            let carrier = crate::session_work::assigned_carrier(r.rec, &parent_exp)
+                .ok()
+                .and_then(|(carrier, _)| carrier)
+                .filter(|c| !c.is_empty());
             let shown = match carrier {
                 Some(c) => alias_text(r.rec, Some(&c))?,
                 None => None,

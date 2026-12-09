@@ -887,18 +887,18 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
     }
     step(&c, "reviewed and met work, every run ended", &[], None);
 
-    // the reviewed work runs again (the Caretaker resumed): it moves, and so does its delegated
-    // review, which reads its parent's acts for the delegation that named its Persona
-    // (`status::persona`); never the met work that asked the verdicts' index (review F1)
+    // the reviewed work runs again (the Caretaker resumed): it alone moves -- not its delegated
+    // review, which reads only the delegations, carrier and follow-ups under its parent
+    // (`Rec::delegations_of`, `Rec::kinds_under`), nor the met work that asked the verdicts'
+    // index (review F1, round 3 prep)
     let w2 = c.start(caretaker, &work);
-    step(&c, "reviewed work running again", &[&work, &review], Some((&w2, 1)));
+    step(&c, "reviewed work running again", &[&work], Some((&w2, 1)));
     c.end(caretaker, &w2);
     step(&c, "reviewed work ended again", &[], None);
 
-    // a delegation chain: what moves is the delegation family of each open run -- its request,
-    // the requests above it (whose trees hold it) and the requests below it (each reads the acts
-    // of the requests that delegated it: the delegation naming its Persona, the chain it returns
-    // up). Nothing outside the family moves
+    // a delegation chain: what moves is each open run's request and the requests above it, whose
+    // trees hold it -- never the requests it delegated, which read only the delegations, carrier
+    // and follow-ups of the requests above them
     let root = c.request(&owner, caretaker, None, "Create me a magnet");
     let a = c.start(caretaker, &root);
     step(&c, "owner's request running", &[&root], Some((&a, 2)));
@@ -922,11 +922,11 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
     c.end(caretaker, &a2);
     c.end(dewey, &d);
     let b2 = c.start(magnet, &mid);
-    step(&c, "leaf returned, its parent resumed", &[&root, &mid, &leaf], Some((&b2, 5)));
+    step(&c, "leaf returned, its parent resumed", &[&root, &mid], Some((&b2, 5)));
     claimed_and_met(&mut c, magnet, &mid, &b2);
     c.end(magnet, &b2);
     let a3 = c.start(caretaker, &root);
-    step(&c, "the owner's request resumed last", &[&root, &mid, &leaf], Some((&a3, 6)));
+    step(&c, "the owner's request resumed last", &[&root], Some((&a3, 6)));
     claimed_and_met(&mut c, caretaker, &root, &a3);
     c.end(caretaker, &a3);
     step(&c, "every run ended", &[], None);
@@ -1076,8 +1076,8 @@ fn reviewed_and_met(c: &mut Chain, n: usize) -> Vec<String> {
 
 /// SCALE: what a run event projects again does not grow with how much met and reviewed work the
 /// Brain holds (ops-model-lag review 1, F3). With 2 and with 8 reviewed, met pieces of work, one
-/// of them running again projects again the same items at each of its events: its own and its
-/// review's -- never the other met work that asks the verdicts' index.
+/// of them running again projects again the same items at each of its events: its own alone --
+/// never its review, nor the other met work that asks the verdicts' index.
 #[test]
 fn a_run_event_projects_the_same_however_much_met_and_reviewed_work_there_is() {
     let mut counted = Vec::new();
@@ -1097,7 +1097,7 @@ fn a_run_event_projects_the_same_however_much_met_and_reviewed_work_there_is() {
         step(&c, &format!("{n}: ended again"), &[], None);
     }
     assert_eq!(counted[0].1, counted[1].1, "projected again per run event, by n: {counted:?}");
-    assert!(counted[0].1.iter().all(|k| *k <= 2), "{counted:?}");
+    assert!(counted[0].1.iter().all(|k| *k == 1), "{counted:?}");
 }
 
 /// REVIEW ROUND 2: what kept projects again stays what a rebuild holds when a verdict's review
@@ -1259,4 +1259,121 @@ fn unwordable_verdicts_early_verdicts_and_odd_delegations_stay_a_rebuild() {
         "a delegation whose about isn't a list"
     );
     step(&c, "a delegation whose about isn't a list", &[], None);
+}
+
+/// A coordinator's family: the head delegated several requests (one of which delegated in turn),
+/// they ran, returned and were met or left waiting; the head is resumed and runs.
+fn coordinator_family(c: &mut Chain) -> (String, Vec<String>) {
+    let owner = c.owner.clone();
+    let head = c.request(&owner, "ent-caretaker", None, "Coordinate the release");
+    let a = c.start("ent-caretaker", &head);
+    let mut below = Vec::new();
+    for (k, who) in ["ent-magnet", "ent-dewey", "ent-louie", "ent-huey"].iter().enumerate() {
+        let child = c.delegate("ent-caretaker", who, &head, &a, &format!("Part {k}"));
+        below.push(child);
+    }
+    c.end("ent-caretaker", &a);
+    // the first two ran, returned and were met; the third delegated a grandchild that returned;
+    // the fourth never started
+    for k in 0..2 {
+        let r = c.start(["ent-magnet", "ent-dewey"][k], &below[k].clone());
+        claimed_and_met(c, ["ent-magnet", "ent-dewey"][k], &below[k].clone(), &r);
+        c.end(["ent-magnet", "ent-dewey"][k], &r);
+    }
+    let l = c.start("ent-louie", &below[2].clone());
+    let grand = c.delegate("ent-louie", "ent-huey", &below[2].clone(), &l, "A sub-part");
+    c.end("ent-louie", &l);
+    let g = c.start("ent-huey", &grand);
+    c.end("ent-huey", &g);
+    below.push(grand);
+    // what else a coordinator's request gathers: it waits on the third part, the owner attaches
+    // a follow-up, it is resumed, and its carrier claims part of the outcome
+    let owner = c.owner.clone();
+    for (actor, act, about, detail) in [
+        ("ent-caretaker", "work-awaited", vec![below[2].clone()], json!({})),
+        (owner.as_str(), "follow-up-attached", vec![], json!({"request": head})),
+        ("mentis", "work-resumed", vec!["ent-caretaker".to_owned()], json!({"alone": [below[2]]})),
+        ("ent-caretaker", "authority-granted", vec![], json!({"operations": ["coordinate"]})),
+    ] {
+        let id = c.id("opr");
+        c.act(ActRecord {
+            id,
+            actor: actor.into(),
+            act: act.into(),
+            caused_by: Some(head.clone()),
+            about: Some(Py::List(about.iter().map(Py::str).collect())),
+            detail: Some(pyjson::loads(&detail.to_string()).unwrap()),
+            ..ActRecord::default()
+        });
+    }
+    (head, below)
+}
+
+/// REVIEW ROUND 3 PREP (R2-F4): a coordinator's run moves its own item and those whose words
+/// read its runs -- not every request it delegated. On TEST the largest family (149 requests)
+/// re-projected 140 items, 12-13 s, at each event of its head's run.
+#[test]
+fn a_coordinators_run_moves_only_what_reads_its_runs() {
+    let mut c = Chain::new("coordinator", true);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    let (head, below) = coordinator_family(&mut c);
+    step(&c, "the family at rest", &[], None);
+    let run = c.start("ent-caretaker", &head);
+    step(&c, "the head resumed and running", &[&head], Some((&run, 1)));
+    c.end("ent-caretaker", &run);
+    step(&c, "the head's run ended", &[], None);
+
+    // NEVER UNDER-COUNTED: what the requests below DO read of the head still reaches them. The
+    // owner's follow-up on the head is read down every line (`turns::follow_up_for`)...
+    let owner = c.owner.clone();
+    let follow = c.id("opr");
+    c.act(ActRecord {
+        id: follow.clone(),
+        actor: owner.clone(),
+        act: "expectation-recorded".into(),
+        caused_by: Some(head.clone()),
+        about: Some(Py::List(vec![Py::str("ent-caretaker")])),
+        detail: Some(
+            pyjson::loads(&json!({"expects": "result", "request": "And keep going",
+                                  "follow_up": "allow"}).to_string())
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    });
+    let mut family: Vec<&String> = below.iter().collect();
+    family.push(&head);
+    family.push(&follow);
+    assert_eq!(reprojected(&c), sorted(&family), "a follow-up from the owner: the whole family");
+    step(&c, "a follow-up from the owner", &[], None);
+    // ...and who carries the head is read by the requests it delegated ("returned to")
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: owner.clone(),
+        act: "expectation-assigned".into(),
+        caused_by: Some(head.clone()),
+        about: Some(Py::List(vec![Py::str("ent-magnet")])),
+        ..ActRecord::default()
+    });
+    let mut direct: Vec<&String> = below[..4].iter().collect();
+    direct.push(&head);
+    assert_eq!(
+        reprojected(&c),
+        sorted(&direct),
+        "the head reassigned: it and the requests it delegated"
+    );
+    step(&c, "the head reassigned", &[], None);
+    // ...and the owner's stop on the head: the head's own words change; nothing below it reads
+    // the stop in its projection (`session_work::parked_over`, narrowed too, is not on that path)
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: owner.clone(),
+        act: "work-parked".into(),
+        caused_by: Some(head.clone()),
+        about: Some(Py::List(vec![Py::str(&head)])),
+        ..ActRecord::default()
+    });
+    assert_eq!(reprojected(&c), sorted(&[&head]), "the head parked by the owner");
+    step(&c, "the head parked by the owner", &[], None);
 }

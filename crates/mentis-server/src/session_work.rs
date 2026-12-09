@@ -100,7 +100,9 @@ pub(crate) fn parked_over(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<
         if owner.is_some() && level.actor == owner {
             fresh = fresh.max(level.seq);
         }
-        let acts = rec.children(&level.id)?;
+        // only its retries and parks (`Rec::kinds_under`): a request below must not move with
+        // the runs of the requests above it
+        let acts = rec.kinds_under(&level.id, &[WORK_RETRIED, WORK_PARKED])?;
         for a in &acts {
             if a.is(WORK_RETRIED) && owner.is_some() && a.actor == owner {
                 fresh = fresh.max(a.seq);
@@ -489,8 +491,10 @@ fn by_at(mut acts: Vec<Act>) -> R<Vec<Act>> {
 /// `cv.assigned_carrier(expectation)`: (carrier, its assignment act), the latest by `at`.
 pub(crate) fn assigned_carrier(rec: &mut Rec<'_, '_>, exp: &Act) -> R<(Option<String>, Option<String>)> {
     let mut acts = Vec::new();
-    for a in rec.children(&exp.id)? {
-        if a.is(ASSIGNED) && a.about.truthy() {
+    // only its assignments (`Rec::kinds_under`): who carries a request is read by the requests
+    // it delegated, which must not move with its runs
+    for a in rec.kinds_under(&exp.id, &[ASSIGNED])? {
+        if a.about.truthy() {
             acts.push(a);
         }
     }

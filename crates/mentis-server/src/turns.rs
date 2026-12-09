@@ -1431,7 +1431,8 @@ fn owner_words(
     {
         eff = v;
     }
-    for c in rec.children(&level.id)? {
+    // only the level's requests and follow-ups: never its runs (`Rec::kinds_under`)
+    for c in rec.kinds_under(&level.id, &["expectation-recorded", FOLLOW_UP_ATTACHED])? {
         if c.is(EXPECTATION) && c.actor.as_deref() == Some(owner) {
             if let Some(v) = said_follow_up(&c)? {
                 eff = v;

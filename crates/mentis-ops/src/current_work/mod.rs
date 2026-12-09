@@ -914,6 +914,14 @@ fn item_refs(
     }
     for (_, a) in &tail.acts {
         out.extend(projector.act_refs(scope, a)?);
+        // by its parent and kind too: what a narrow read of the parent's acts of that kind
+        // depends on (`Rec::kinds_under`)
+        if let (Some(parent), Some(kind)) = (
+            a.caused_by.as_deref().filter(|p| !p.is_empty()),
+            a.act.as_deref().filter(|k| !k.is_empty()),
+        ) {
+            out.push(format!("under:{parent}:{kind}"));
+        }
         push(a.caused_by.as_deref(), &mut out);
         push(Some(&a.id), &mut out);
         push(a.turn.as_deref(), &mut out);

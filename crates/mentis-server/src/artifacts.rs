@@ -896,6 +896,30 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(got)
     }
 
+    /// The acts under `parent` of these kinds, in write order: a NARROW READ of another request's
+    /// acts. It depends on each act it gives and on an act of these kinds written under `parent`
+    /// later (`under:<parent>:<kind>`, placed by `current_work::item_refs`) -- never on all of
+    /// `parent`'s acts, which hold its runs: reading those made every request a coordinator
+    /// delegated move with each event of its runs (TEST's largest family: 140 items, 12-13 s a
+    /// run event; review round 3 prep).
+    pub(crate) fn kinds_under(&mut self, parent: &str, kinds: &[&str]) -> R<Vec<Act>> {
+        for kind in kinds {
+            self.depends.insert(format!("under:{parent}:{kind}"));
+        }
+        let under = match self.children.get(parent) {
+            Some(held) => held.clone(),
+            None => self.acts_shared(0, ACTS_CAUSED_BY, parent)?,
+        };
+        let got: Vec<Act> = under
+            .into_iter()
+            .filter(|a| kinds.contains(&a.act.as_str()))
+            .collect();
+        for a in &got {
+            self.depends.insert(a.id.clone());
+        }
+        Ok(got)
+    }
+
     /// This reading depends on `id` though it read nothing by it: a tag a later write is placed by
     /// (`outcomes::verdict_tags`).
     pub(crate) fn depend_on(&mut self, id: &str) {
