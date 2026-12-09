@@ -387,3 +387,50 @@ def test_a_revision_adoption_carries_the_predecessors_level(world):
         "delivery": "conditional", "when": "releasing"}}
     assert not world["corpus"].stands(old)["stands"]
 
+
+# -- F6: a step and a placement of an older version of its Workflow ------------
+
+STEPPED = {"name": "Ship", "about": "shipping", "text": "The whole procedure.",
+           "activities": [{"key": "build", "what": "build the part",
+                           "done_when": "built"}]}
+
+
+def _stepped_delivery(world, label):
+    """What a run delegated for `label` is delivered, by source and level."""
+    from mentis.conversation.condense import condense
+    cv = world["cv"]
+    composition = cv.compose(conversation=world["conv"],
+                             participant=world["agent"],
+                             question="ship the release", activity=label)
+    return [(d.component.source_id, d.level, bool(getattr(d.component,
+                                                          "activity", None)))
+            for d in condense(cv._c, composition, question="ship the release")]
+
+
+@pytest.mark.parametrize("unplace_new", [False, True])
+def test_a_step_from_an_older_named_version_is_not_joined_by_the_whole_workflow(
+        world, unplace_new):
+    """The request names the step on the Workflow's OLDER version, which a
+    placement (carried to the new version, or left on the old one) also
+    reaches. The step is delivered from the current version; the whole
+    Workflow is never delivered beside it: its current version is cut to a
+    reference as the step's, and the old version is superseded, so withheld."""
+    old = post(world, "/api/entries", {
+        "kind": "workflow", "body": STEPPED, "establish": True,
+        "attributed_to": world["owner"], "because": "x"})["entry"]
+    place(world, old, whole_brain=True, delivery="conditional",
+          when="shipping the release")
+    new = post(world, f"/api/entries/{old}/revise", {
+        "attributed_to": world["owner"], "because": "sharper",
+        "body": {**STEPPED, "text": "The whole procedure, sharper."}})["revision"]
+    if unplace_new:
+        got = post(world, f"/api/entries/{new}/unplace", {
+            "attributed_to": world["owner"], "whole_brain": True,
+            "because": "only the old one stays placed"})
+        assert "error" not in got, got
+    delivered = _stepped_delivery(world, f"{old}#build")
+    assert (new, "full", True) in delivered, delivered
+    assert all(source != old for source, _, _ in delivered), delivered
+    whole = [(s, level) for s, level, step in delivered if s == new and not step]
+    assert whole in ([], [(new, "reference")]), delivered
+    assert bool(whole) is not unplace_new

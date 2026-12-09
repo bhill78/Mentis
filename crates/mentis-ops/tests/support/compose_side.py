@@ -252,6 +252,28 @@ def seed(root):
                                    repository={"path": "/home/x/oatmeal"},
                                    activity=f"{for_mentis}#build")
 
+    # delivery-fix F6: the step named on an OLDER version of a Workflow placed where the work is
+    # (as on the whole Brain).
+    # The placement is carried to the new version (and the old one's stays live but superseded):
+    # the step comes from the current version, which the placement reaches, and is cut to a
+    # reference beside it; the old version is withheld, never delivered whole.
+    shipping = conversation("Shipping")
+    say(shipping, owner, "Ship the release.", to=[agent])
+    old_flow = corpus.create_and_establish(
+        kind="workflow", attributed_to=owner,
+        body={"name": "Ship", "about": "shipping", "text": "The whole procedure.",
+              "activities": [{"key": "build", "what": "Build the part.", "done_when": "Built."}]})
+    place(old_flow, shipping, delivery="conditional", when="shipping the release")
+    new_flow = corpus.create_and_establish(
+        kind="workflow", attributed_to=owner,
+        body={"name": "Ship", "about": "shipping", "text": "The whole procedure, sharper.",
+              "activities": [{"key": "build", "what": "Build the part.", "done_when": "Built."}]})
+    supersede(new_flow, old_flow)
+    place(new_flow, shipping, delivery="conditional", when="shipping the release")
+    cases["step-older-version"] = dict(conversation=shipping, participant=agent,
+                                       activity=f"{old_flow}#build",
+                                       question="Ship the release.")
+
     # ---- 8. the knowledge channel -------------------------------------------------------------------
     know = conversation("Knowing")
     say(know, owner, "What about the zebrafish pipeline?", to=[agent])
