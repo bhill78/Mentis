@@ -110,3 +110,14 @@ def test_a_send_never_handed_over_never_delivers(world, monkeypatch):
     _run_sent(world, exp)
     assert not during
     assert seen and all(wf not in d for d in seen), seen
+
+
+def test_a_scripted_answer_is_evidence_of_the_write_as_in_mars(world, monkeypatch):
+    """Review CR6-1: a scripted runtime whose write notification never came but which answers the
+    prompt is like real MARS, where the prompt result establishes the write: the grant takes the
+    composition."""
+    wf, exp = _governed_request(world)
+    seen = _authorised(world, monkeypatch)
+    _scripted(world, failed=False, written=False)
+    _run_sent(world, exp)
+    assert any(wf in d for d in seen), seen

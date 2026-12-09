@@ -353,6 +353,9 @@ class FakeExecution:
     def _became_of(boundary: "SendBoundary", result: RunResult) -> None:
         """What the scripted run says became of the bytes it was sent."""
         if result.stop_reason:
+            # As real MARS: the runtime's answer to the prompt acknowledges it,
+            # and an answer is evidence the prompt's write completed (review CR6-1).
+            boundary.acknowledge(send.BY_RESULT)
             boundary.say(send.SUPPLIED, basis=boundary.acknowledged or send.BY_RESULT)
         elif result.error_kind:
             boundary.say(send.FAILED, why=result.error)
