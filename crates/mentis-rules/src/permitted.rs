@@ -566,7 +566,9 @@ mod tests {
     }
 
     /// Delivery correction A2: every owner-only act is out of every run grant's reach, and every
-    /// proposal path it names -- and the ask -- is permitted to the plainest worker grant.
+    /// proposal path it names -- and the ask -- is permitted to the plainest worker grant. The
+    /// acts are tried through the real native front with a worker grant, and the proposals run
+    /// through their real handlers, in `mentis-server/tests/owner_only_front.rs` (CR2-3).
     #[test]
     fn every_owner_only_act_is_refused_to_a_run_and_every_proposal_is_permitted() {
         let worker = permitted(Some("worker"), None);

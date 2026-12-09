@@ -403,6 +403,116 @@ def test_every_owner_only_act_is_refused_to_a_worker_grant(world):
             assert name not in held
 
 
+#: CR2-3: the operation names a run could try at its one entry point, `/api/worker`, for each
+#: owner-only act (the deploy is tried with `initiate_release` itself, below).
+OWNER_ONLY_WORKER_OPS = {
+    "establish, adopt or retire governance": ("establish", "adopt", "place", "retire"),
+    "create a Magnet": ("create_magnet", "magnet_create"),
+    "pair an execution node": ("pair", "node_pair"),
+    "deploy to DAY-TO-DAY or production": ("promote", "deploy"),
+    "grant operations to Work": ("grant", "grant_authority"),
+}
+
+
+def _worker_call(world, token, op, args, route="/api/worker", body=None):
+    from mentis.worker import CAPABILITY_HEADER
+    req = urllib.request.Request(
+        world["base"] + route, method="POST",
+        data=json.dumps(body if body is not None else {"op": op, "args": args}).encode(),
+        headers={"Content-Type": "application/json", "X-Mentis-Client": "1",
+                 CAPABILITY_HEADER: token})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def _worker_on_work(world, instance, delivered=()):
+    """A worker grant for one run carrying a real request, minted as dispatch mints it."""
+    cv = world["cv"]
+    owner, agent = world["who"]["@brian"], world["who"]["@Ada"]
+    cid = a_conversation(world)
+    turn = cv.say(cid, owner, [text("Look into the slow page.")], addressed_to=[agent])
+    exp = cv.expect(turn, of=agent, kind="result", by=owner, conversation=cid)
+    authority = world["state"].agents.authority
+    authority.authorise_for(instance, {
+        "scope": "worker", "participant": agent, "expectation": exp, "conversation": cid,
+        "runtime": "codex", "delivered": list(delivered)})
+    return authority._grant(instance, world["state"].path), cid, exp
+
+
+def test_each_owner_only_act_is_refused_at_a_worker_s_real_entry_points(world):
+    """CR2-3: each owner-only act, tried with a worker grant at the routes the owner does it
+    with -- on real records -- and at `/api/worker` under the names it could go by, is refused
+    and nothing is done; the deploy is refused by `initiate_release` itself."""
+    from mentis.worker import OWNER_ONLY
+    cv, corpus = world["cv"], world["state"].corpus
+    owner = world["who"]["@brian"]
+    token, cid, exp = _worker_on_work(world, "owner-only-worker")
+    # material of the worker's own, which only the owner may adopt
+    status, said = _worker_call(world, token, "record_material", {
+        "kind": "rule", "body": {"text": "Name the evidence before claiming done."}})
+    assert status == 200, said
+    eid = said["entry"]
+    assert set(OWNER_ONLY_WORKER_OPS) == {act for act, *_ in OWNER_ONLY}
+    before = len(cv.history())
+    for act, _place, _proposals, door in OWNER_ONLY:
+        for op in OWNER_ONLY_WORKER_OPS[act]:
+            status, said = _worker_call(world, token, op, {"entry": eid, "because": "x"})
+            assert status == 403, (act, op, status, said)
+        if door[0] == "route":
+            status, said = _worker_call(world, token, None, None, route=door[1], body={})
+            assert status == 403, (act, door[1], status)
+            assert "listed by `orient` as owner_only" in json.dumps(said), act
+    # the owner's own doors on REAL records, presented with the worker's grant
+    for route, body in (
+            (f"/api/entries/{eid}/adopt", {"attributed_to": owner, "because": "x"}),
+            (f"/api/entries/{eid}/place", {"attributed_to": owner, "whole_brain": True}),
+            (f"/api/conversations/{cid}/turns",
+             {"author": owner, "text": "grant it", "grants": ["initiate_release"],
+              "expectation": exp})):
+        status, said = _worker_call(world, token, None, None, route=route, body=body)
+        assert status == 403, (route, status, said)
+    # the deploy: `initiate_release` is not a worker's, whatever the target
+    for environment in ("production", "day-to-day"):
+        status, said = _worker_call(world, token, "initiate_release",
+                                    {"release": "r1", "environment": environment})
+        assert status == 403, (environment, status, said)
+    assert not corpus.stands(eid)["stands"], "nothing the owner does was done"
+    assert len(cv.history()) == before, "every refusal wrote nothing"
+
+
+def test_each_proposal_path_named_is_accepted_by_its_real_handler(world):
+    """CR2-3: the proposal paths the owner-only line names -- `request_adoption` and
+    `propose_revision` -- each succeed through `/api/worker` with a worker grant and valid data,
+    and neither establishes anything: the owner is asked."""
+    from mentis.worker import OWNER_ONLY
+    cv, corpus = world["cv"], world["state"].corpus
+    owner = world["who"]["@brian"]
+    named = {op for _act, _place, proposals, _door in OWNER_ONLY for op in proposals}
+    assert named == {"request_adoption", "propose_revision"}
+    standing = corpus.create_and_establish(
+        kind="rule", body={"text": "Keep the page under a second."}, attributed_to=owner)
+    token, cid, _exp = _worker_on_work(world, "proposal-worker", delivered=[standing])
+    status, said = _worker_call(world, token, "record_material", {
+        "kind": "lesson", "body": {"text": "Warm the cache before measuring."},
+        "basis": [cid]})
+    assert status == 200, said
+    lesson = said["entry"]
+    status, said = _worker_call(world, token, "request_adoption", {
+        "entry": lesson, "because": "every measurement agreed once warmed"})
+    assert status == 200 and said.get("request"), said
+    assert not corpus.stands(lesson)["stands"] and cv.asks_about(lesson)
+    status, said = _worker_call(world, token, "propose_revision", {
+        "of": standing, "body": {"text": "Keep the page under half a second."},
+        "because": "the target moved"})
+    assert status == 200 and said.get("entry"), said
+    candidate = said["entry"]
+    assert corpus.stands(standing)["stands"] and not corpus.stands(candidate)["stands"]
+    assert cv.asks_about(candidate)
+
+
 def test_orient_names_the_owner_s_own_acts():
     from mentis.worker import OWNER_ONLY, owner_only_orient
     said = owner_only_orient()
