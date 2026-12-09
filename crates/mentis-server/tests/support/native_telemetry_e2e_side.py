@@ -107,6 +107,19 @@ ACCEPTED["delivery[0].execution"] = (
     "native names the run's own execution; Python a boundary reference no act carries")
 # The same of a resumed run's delivery, the second record in that Brain.
 ACCEPTED["delivery[1].execution"] = ACCEPTED["delivery[0].execution"]
+# WHERE THE RUN REACHES MENTIS (delivery correction A1, "# What this run may do"): native says
+# the address its run's `mentis` tools are given (`--via`, the native server's own port); the
+# Python oracle dispatches with no server address and says "through your `mentis` tools". The
+# prompts are compared with that one line read alike (`MENTIS_AT`, below); the digests of the
+# whole prompt kept on a Magnet run's acts differ by it.
+for _key in ("after.magnet-context-execution[0].detail.prepared_payloads.full",
+             "after.magnet-context-execution[1].detail.prepared_payloads.full",
+             "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full",
+             "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full"):
+    ACCEPTED[_key] = "the prompt says the native server's own address (A1); the oracle has none"
+#: The address line native says and the oracle cannot (see above), read as the oracle says it.
+MENTIS_AT = re.compile(r"Mentis: http://127\.0\.0\.1:\d+, which your `mentis` tools reach\.")
+MENTIS_AT_ORACLE = "Mentis: through your `mentis` tools."
 
 OPEN = {}
 # THE SELECTION RECORD. Python's account is recorded under Python's names (`selection.need`,
@@ -531,6 +544,8 @@ def _compare(native_root: str, python_root: str) -> None:
     if told:
         n_path, p_path = told.split(os.pathsep)
         n_text = pathlib.Path(n_path).read_text(encoding="utf-8") if pathlib.Path(n_path).exists() else None
+        if n_text is not None:
+            n_text = MENTIS_AT.sub(MENTIS_AT_ORACLE, n_text)
         p_text = pathlib.Path(p_path).read_text(encoding="utf-8") if pathlib.Path(p_path).exists() else None
         # Named afresh: an id no record holds is numbered by its place in the prompt itself.
         n_lines = _Norm(native["roles"])(n_text).splitlines() if n_text is not None else None

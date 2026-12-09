@@ -383,7 +383,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     assert_eq!(status, 403, "worker grant must be refused: {body}");
     assert_eq!(
         body["error"],
-        "a worker grant authorises /api/worker and nothing else"
+        "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"
     );
 
     let (status, _) = http_send(
@@ -411,7 +411,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     assert_eq!(status, 403, "worker grant on Needs You about: {body}");
     assert_eq!(
         body["error"],
-        "a worker grant authorises /api/worker and nothing else"
+        "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"
     );
 
     // Manual worker sessions are deliberately unavailable on an exposed server.  The refusal
@@ -990,7 +990,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(
         body["error"],
-        "a worker grant authorises the four reads at /api/worker and nothing else"
+        "a worker grant authorises the four reads at /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"
     );
 
     // Add an agent participant, dispatch a run natively, wait for it to finish, read its feed.
@@ -1106,7 +1106,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(status, 403, "{fr_grant}");
     assert_eq!(
         fr_grant["error"],
-        "a worker grant authorises /api/worker and nothing else"
+        "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"
     );
 
     let (status, fr) = http_send(
@@ -1149,7 +1149,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(status, 403, "{recent_grant}");
     assert_eq!(
         recent_grant["error"],
-        "a worker grant authorises /api/worker and nothing else"
+        "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"
     );
 
     let (status, recent) = http_send(
@@ -1194,7 +1194,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(status, 403, "{fw_grant}");
     assert_eq!(
         fw_grant["error"],
-        "a worker grant authorises /api/worker and nothing else"
+        "a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"
     );
 
     let (status, fw) = http_send(

@@ -222,6 +222,56 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
 # existing. The native door re-reads the authority in force before acting.
 GOVERNED = ("initiate_release", "submit_job")
 
+#: WHAT ONLY THE OWNER DOES (delivery correction A2), act by act: (the act,
+#: where the owner does it, the operations a run may use to propose it, how it
+#: is out of a run's reach -- ("route", path) refused by the one-door rule,
+#: ("command", words) run on the server, ("refused", op, target) refused by
+#: that operation). A SIGNPOST, NOT A SECURITY BOUNDARY: told in `orient`, in a
+#: run's "# What this run may do" and after a one-door refusal; it grants,
+#: widens and narrows nothing, and the trusted-local boundary is unchanged. The
+#: Rust twin is `mentis_rules::permitted::OWNER_ONLY`; tests prove every act is
+#: refused to a worker grant and every proposal is permitted.
+OWNER_ONLY = (
+    ("establish, adopt or retire governance", "the owner's Manage Brain",
+     ("request_adoption", "propose_revision"), ("route", "/api/entries")),
+    ("create a Magnet", "the owner's Magnet panel", (),
+     ("route", "/fluid/api/arrangements/home/magnets")),
+    ("pair an execution node",
+     "`mentis-server node pair`, run by the owner on the server", (),
+     ("command", "node pair")),
+    ("deploy to DAY-TO-DAY or production",
+     "the owner's release promotion; `initiate_release`, where granted, "
+     "reaches TEST only", (), ("refused", "initiate_release", "production")),
+    ("grant operations to Work", "the owner's grant on the request", (),
+     ("route", "/api/conversations/c-1/turns")),
+)
+
+#: The operation a run asks the owner with, for any owner-only act.
+OWNER_ASK = "request_decision"
+
+
+def owner_only_orient() -> dict:
+    """`orient`'s `owner_only` and `owner_only_why` (the Rust twin is
+    `orient::owner_only`)."""
+    return {"owner_only": [{"act": act, "where": place,
+                            "propose_with": list(proposals)}
+                           for act, place, proposals, _door in OWNER_ONLY],
+            "owner_only_why": (
+                "a signpost, not a permission and not a security boundary: these "
+                f"acts are the owner's. Ask the owner with `{OWNER_ASK}`, or "
+                "propose with the operation named where there is one.")}
+
+
+def owner_only_line() -> str:
+    """`OWNER_ONLY` as one line, in the words a run is told (the Rust twin is
+    `mentis_rules::permitted::owner_only_line`)."""
+    acts = []
+    for act, place, proposals, _door in OWNER_ONLY:
+        named = " or ".join(f"`{op}`" for op in proposals)
+        acts.append(f"{act} ({place}; you may propose with {named})" if named
+                    else f"{act} ({place})")
+    return f"{'; '.join(acts)}. To have one done, ask the owner with `{OWNER_ASK}`."
+
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
 #: -- the scope the grant carries. A specialist that such an execution delegates
@@ -998,6 +1048,23 @@ def _activity_label(surface, grant, said) -> str | None:
         raise NotPermitted('`activity` is "<workflow reference>#<activity key>"')
     ref, key = (x.strip() for x in said.split("#"))
     delivered = [str(d) for d in (grant or {}).get("delivered") or ()]
+    # NAMED SINCE, NOT YET DELIVERED (delivery correction R3): a Workflow the
+    # work names now -- `change_workflow` after this run's prompt was sent --
+    # is not this run's to delegate until a run is given it. Said as such, so
+    # the run knows what makes it delegable; the rule itself is unchanged.
+    try:
+        named_now = (ref not in delivered and (grant or {}).get("expectation")
+                     and ref in surface.cv.governed_named(grant["expectation"]))
+    except Exception:                                     # noqa: BLE001
+        named_now = False
+    if named_now:
+        raise NotPermitted(
+            f"{ref!r} governs this work now but was not delivered to this run: "
+            f"it was named after this run's prompt was sent, so its activities "
+            f"are not this run's to delegate yet. A continuation or a new run of "
+            f"this work must receive the Workflow first; its steps are delegable "
+            f"from that run. Delivered: "
+            f"{[d for d in delivered if d.startswith('ent-')] or 'none'}")
     if ref not in delivered:
         raise NotPermitted(
             f"{ref!r} is not governing material this run was delivered, so "
@@ -1361,6 +1428,10 @@ class Surface:
                     "again." if self.permits else
                     "nothing answered for this call, so what you may do is whatever "
                     "the door admits; treat a refusal as the answer"),
+                # WHAT ONLY THE OWNER DOES (delivery correction A2): named act
+                # by act, with where the owner does it and how a run may
+                # propose it. A signpost: it grants and refuses nothing.
+                **owner_only_orient(),
             }
 
         res, meta = cache.get(key, compute, deps=deps, with_meta=True)

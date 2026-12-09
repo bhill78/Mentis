@@ -464,6 +464,9 @@ pub fn compose_with_objects(
     if let Some(note) = unconfirmed_note(&selected) {
         prompted.to_mut().offered.push_str(&note);
     }
+    // WHERE IT RUNS AND HOW IT REACHES MENTIS, now that the node is chosen (delivery correction
+    // A1/R2): capability, said in "# What this run may do" apart from its authority.
+    prompted.to_mut().runs_on = prompt::runs_on(Some(&selected.placement.node), environment.via);
     let prompt = match prompt::compose_with(&prompted, &governance) {
         Ok(prompt) => prompt,
         Err(error) => {
@@ -480,6 +483,7 @@ pub fn compose_with_objects(
     // WHAT THIS RUN IS PLANNED TO BE GIVEN, for its start (observability only: nothing of the
     // prompt is built from it).
     let observed = super::observe::Observed {
+        delivered: prompt.delivered.clone(),
         full: Some(prompt.full_manifest.clone()),
         continuation: prompt.continuation_manifest.clone(),
         plan: Some(super::observe::delivery_plan(

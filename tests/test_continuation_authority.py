@@ -1,0 +1,381 @@
+"""Continuation, reassignment and authority information (delivery correction R1-R5, A1, A2).
+
+Through the real posting route, the real dispatch path and the real `/api/worker` door (only
+the run is scripted), what must hold:
+
+  * R1: a resumed session is sent what governs the work NOW -- the same rendering a fresh run
+    is given -- under a heading saying it re-establishes it, beside what the run may do; a
+    change of governance before the run is what the run is sent;
+  * R3: after `change_workflow`, the run that changed it cannot yet delegate a step of the new
+    Workflow, and is told a continuation or new run must receive it first; the next run of the
+    work receives it and may;
+  * R4: an owner's reply continuing a request carries its Workflows and Disciplines and its
+    activity, and the work above the continued request (what each level carried) stays told;
+  * R5: a reassignment to another Persona keeps the step, what was carried and the references,
+    in the prompt the next run is sent;
+  * A1: every prompt says what the run may do -- never an operation its grant lacks, governed
+    ones said as governed and where they were inherited from -- with capability,
+    accessibility and the owner's own acts kept apart;
+  * A2: every owner-only act is refused to a worker grant, and every proposal path named, and
+    the ask, is permitted.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+from mentis.conversation import text
+from mentis.web import continuity as C
+from mentis.web import dispatch as D
+from tests._loop import a_conversation, say, world  # noqa: F401
+from tests.test_execution_continuity import _resumed_with_a_follow_up, _sent_for, team  # noqa: F401
+from tests.test_lineage_carry import _delegate, _dispatch, _operate, told  # noqa: F401
+from tests.test_workflow_change import (_ask, _discipline, _finding, _run_sent,  # noqa: F401
+                                        _workflow, door)
+
+NEW_TEXT = "Reproduce the defect, fix it with a regression test, then integrate."
+
+
+def _section(prompt: str, heading: str) -> str:
+    """The section of a prompt under `heading`, up to the next split."""
+    assert heading in prompt, prompt[:2000]
+    return prompt.split(heading, 1)[1].split(D.SPLIT, 1)[0]
+
+
+def _authority_line(prompt: str) -> str:
+    section = _section(prompt, C.AUTHORITY_HEADING)
+    return next(line for line in section.splitlines() if line.startswith("Authority ("))
+
+
+def _named_operations(prompt: str) -> set[str]:
+    from mentis.worker import AUTHORITY_ALLOWED
+    said = _authority_line(prompt).split("): ", 1)[1].split(". Whatever", 1)[0]
+    return {op for op in AUTHORITY_ALLOWED if op in said}
+
+
+# -- R1 --------------------------------------------------------------------------------------------
+
+def test_a_resumed_session_is_sent_what_governs_the_work_now(world, team):
+    got = _resumed_with_a_follow_up(world, team, resumes=True)
+    spec = got["spec"]
+    sent = _sent_for(world, spec)
+    assert sent == spec.continuation and sent.startswith(C.RESUME_NOTICE)
+    assert "still stand unchanged" not in sent
+    head = C.GOVERNS_NOW + "\n\n" + C.REESTABLISHED + "\n\n"
+    assert head in sent
+    governs = sent.split(head, 1)[1].split(D.SPLIT, 1)[0]
+    # the same rendering the full prompt of this run carries
+    assert governs.strip() and governs in spec.prompt
+    assert sent.find(C.AUTHORITY_HEADING) < sent.find(C.GOVERNS_NOW)
+    assert sent.find(C.GOVERNS_NOW) < sent.rfind("# Before you return")
+
+
+def test_governance_changed_before_the_next_run_is_what_it_is_sent(world, team):
+    rule = "Cite the Turn you are answering, every time."
+
+    def change(cv, work):
+        entry = cv.corpus.create_and_establish(
+            kind="rule", body={"text": rule, "about": "citations"},
+            attributed_to=world["who"]["@brian"])
+        cv.place(entry, whole_brain=True, by=world["who"]["@brian"],
+                 because="it applies everywhere now")
+
+    got = _resumed_with_a_follow_up(world, team, resumes=True, between=change)
+    spec = got["spec"]
+    sent = _sent_for(world, spec)
+    # whichever payload went -- a continuation, or the full prompt of a fresh session because
+    # the governing material changed -- it carries the governance as it stands now
+    assert rule in sent
+    if sent == spec.continuation:
+        assert rule in sent.split(C.GOVERNS_NOW, 1)[1]
+
+
+# -- R3 --------------------------------------------------------------------------------------------
+
+def test_a_changed_workflow_s_steps_are_delegable_only_once_a_run_has_received_it(world, door):
+    cv = world["cv"]
+    old = _workflow(world, "Research", "Investigate and report findings; build nothing.")
+    new = _workflow(world, "Bug repair", NEW_TEXT)
+    cid = a_conversation(world)
+    builder = cv.create_participant("@Builder")
+    asked = _ask(world, cid, "look into the slow page", work="[[switch]]",
+                 governed=[old], coordinate=True)
+    exp = asked["expectations"][0]
+    found = _finding(world, cid)
+    turn = cv._act(exp)["turn"]
+    door["calls"]["[[switch]]"] = [
+        ("change_workflow", {"workflow": new, "because": "it is a defect against the spec",
+                             "evidence": [found, turn]}),
+        # at once, in the same run: refused, and told what makes it delegable
+        ("delegate", {"participant": builder, "work": "fix it", "activity": f"{new}#do"})]
+    _run_sent(world, exp)
+    status, said = door["answers"][-2]
+    assert status == 200 and said.get("ok"), said
+    status, said = door["answers"][-1]
+    assert status == 403, said
+    words = json.dumps(said)
+    assert "governs this work now but was not delivered to this run" in words
+    assert "A continuation or a new run of this work must receive the Workflow first" in words
+    assert new not in door["ran"][-1]["grant"]["delivered"]
+    # the next run of the work receives it, and may delegate its step
+    door["calls"]["[[next]]"] = [
+        ("delegate", {"participant": builder, "work": "fix it", "activity": f"{new}#do"})]
+    answered = len(door["answers"])
+    world["sent"].append({"conversation": cid, "turn": turn, "participant": world["steward"],
+                          "work": "[[next]] carry on", "expectation": exp})
+    _run_sent(world, exp)
+    assert len(door["answers"]) == answered + 1
+    assert NEW_TEXT in door["ran"][-1]["prompt"]
+    assert new in door["ran"][-1]["grant"]["delivered"]
+    status, said = door["answers"][-1]
+    assert status == 200 and said.get("expectation"), said
+    assert cv.activity_named(said["expectation"]) == f"{new}#do"
+
+
+def test_a_workflow_never_named_for_the_work_keeps_the_plain_refusal(world, door):
+    cv = world["cv"]
+    other = _workflow(world, "Elsewhere", "Not this work's.")
+    cid = a_conversation(world)
+    builder = cv.create_participant("@Builder")
+    asked = _ask(world, cid, "a plain request", work="[[plain]]", coordinate=True)
+    door["calls"]["[[plain]]"] = [
+        ("delegate", {"participant": builder, "work": "x", "activity": f"{other}#do"})]
+    _run_sent(world, asked["expectations"][0])
+    status, said = door["answers"][-1]
+    assert status == 403
+    words = json.dumps(said)
+    assert "is not governing material this run was delivered" in words
+    assert "must receive the Workflow first" not in words
+
+
+# -- R4 --------------------------------------------------------------------------------------------
+
+def _returned(world, cid, carrier, request) -> str:
+    """The carrier's result for `request`, as a run's end records it: its Turn."""
+    cv = world["cv"]
+    started = max((a for a in cv.history(caused_by=request) if a["act"] == D.STARTED),
+                  key=lambda a: a["at"])
+    turn = cv.say(cid, carrier, [text("done: here is the plan")])
+    cv.record_act(actor=carrier, act=D.RETURNED, conversation=cid, turn=turn,
+                  caused_by=started["id"])
+    return turn
+
+
+def test_an_owner_reply_carries_workflows_disciplines_and_the_step(world, told):
+    cv = world["cv"]
+    flow = _workflow(world, "Build", "Build it in steps.")
+    disc = _discipline(world, "Targeted tests")
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, "@Ada build the cache", action="ask-participant",
+                dispatch=[{"participant": ada, "work": "build", "governed": [flow, disc]}])
+    exp = asked["expectations"][0]
+    cv.assign(exp, ada, by=world["who"]["@brian"], because="the step it is on",
+              detail={"activity": f"{flow}#do"})
+    result = _returned(world, cid, ada, exp)
+    again = say(world, cid, "carry on with the next part", replies_to=result,
+                action="ask-participant",
+                dispatch=[{"participant": ada, "work": "carry on"}])
+    assert "error" not in again, again
+    new = again["expectations"][0]
+    detail = cv._act(new)["detail"]
+    assert detail["governed"] == [flow, disc] and detail["governed_from"] == "continued"
+    assert detail["activity"] == f"{flow}#do" and detail["activity_from"] == "continued"
+    assert cv.activity_named(new) == f"{flow}#do"
+    # what the owner names on the reply wins, and carries no step of what it did not name
+    other = say(world, cid, "now only the tests", replies_to=result,
+                action="ask-participant",
+                dispatch=[{"participant": ada, "work": "tests", "governed": [disc]}])
+    assert "activity" not in (cv._act(other["expectations"][0])["detail"] or {})
+
+
+def test_an_owner_reply_keeps_what_the_work_above_carried(world, told):
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, "@Ada plan the cache rework. Never touch billing.",
+                action="ask-participant", dispatch=[{"participant": ada, "work": "plan"}])
+    grant = told[-1]["grant"]
+    bob = cv.create_participant("@Bob")
+    out = _delegate(world, grant, bob, "plan the reads",
+                    carry={"scope": "the read path only", "exclusions": ["the write path"]})
+    child = out["expectation"]
+    result = _returned(world, cid, bob, child)
+    again = say(world, cid, "go on with the reads", replies_to=result,
+                action="ask-participant", dispatch=[{"participant": bob, "work": "go on"}])
+    assert "error" not in again, again
+    prompt = told[-1]["prompt"]
+    above = prompt.split("# The work above yours", 1)[1]
+    assert "the read path only" in above and "the write path" in above
+    assert "Never touch billing." in above
+    assert asked["expectations"][0]
+
+
+# -- R5 --------------------------------------------------------------------------------------------
+
+def test_a_reassignment_keeps_the_step_the_carry_and_the_references_in_the_prompt(world, told):
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    say(world, cid, "@Ada plan the cache rework.", action="ask-participant",
+        dispatch=[{"participant": ada, "work": "plan"}])
+    grant = told[-1]["grant"]
+    note = say(world, cid, "the read path is in reads.py", action="record-only")["turn"]
+    bob, cy = cv.create_participant("@Bob"), cv.create_participant("@Cy")
+    out = _delegate(world, grant, bob, "plan the reads", carry={"scope": "the read path"},
+                    references=[note])
+    child = out["expectation"]
+    flow = _workflow(world, "Plan", "Plan in steps.")
+    cv.assign(child, bob, by=world["who"]["@brian"], because="the step",
+              detail={"activity": f"{flow}#do"})
+    before = told[-1]["prompt"]
+    cv.assign(child, cy, by=world["who"]["@brian"], because="another Persona",
+              detail={"persona": None})
+    _dispatch(world, {**out, "dispatch": {**out["dispatch"], "participant": cy}})
+    after = told[-1]["prompt"]
+    assert after is not before
+    above = after.split("# The work above yours", 1)[1]
+    assert "the read path" in above
+    assert note in after
+    assert "Your step in this Workflow" in after and "do the work" in after
+    assert cv.activity_named(child) == f"{flow}#do"
+
+
+# -- A-6 -------------------------------------------------------------------------------------------
+
+def test_a_later_run_re_checks_and_re_renders_the_references_as_they_stand(world, told):
+    """Every start of the work -- a continuation or a new run of it included -- reads the
+    references again: a reference since deleted is said to be, and a required one
+    refuses the start, recorded."""
+    from mentis.conversation.versions import delete
+    cv = world["cv"]
+    cid = a_conversation(world)
+    owner = world["who"]["@brian"]
+    ada = world["who"]["@Ada"]
+    say(world, cid, "@Ada plan it.", action="ask-participant",
+        dispatch=[{"participant": ada, "work": "plan"}])
+    grant = told[-1]["grant"]
+    note = cv.say(cid, owner, [text("A note the work may read.")])
+    contract = cv.say(cid, owner, [text("The contract.")])
+    bob = cv.create_participant("@Bob")
+    out = _delegate(world, grant, bob, "build", references=[note])
+    assert f" {note} by @brian, " in told[-1]["prompt"]
+    assert "NOT AVAILABLE" not in told[-1]["prompt"]
+    delete(cv, note, by=owner)
+    _dispatch(world, out)
+    assert ("(referenced for this work): DELETED since it was referenced; it is no longer "
+            "part of the work.") in told[-1]["prompt"]
+    out = _delegate(world, grant, bob, "build to it",
+                    references=[{"ref": contract, "required": True}])
+    child = out["expectation"]
+    delete(cv, contract, by=owner)
+    def runs_of_it():
+        # Counted by its task: an unrelated late run of the earlier work may still arrive.
+        return sum(1 for t in told if t["prompt"].startswith("# Your task\n\nbuild to it\n"))
+    assert runs_of_it() == 1
+    _dispatch(world, out)
+    assert runs_of_it() == 1, "the later start was refused"
+    failed = [a for a in cv.history(caused_by=child) if a["act"] == "delivery-failed"]
+    assert failed and contract in failed[-1]["because"]
+
+
+# -- A1 --------------------------------------------------------------------------------------------
+
+def test_every_prompt_says_what_the_run_may_do_and_never_more_than_its_grant(world, told):
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    for spec in ({}, {"coordinate": True}, {"authority": ["coordinate", "submit_job"]}):
+        out = say(world, cid, "@Ada plan it", action="ask-participant",
+                  dispatch=[{"participant": ada, "work": "plan", **spec}])
+        assert "error" not in out, out
+        seen = told[-1]
+        held = set(seen["grant"].get("operations") or ())
+        assert _named_operations(seen["prompt"]) == held, (spec, _authority_line(seen["prompt"]))
+        assert "scope organising" not in seen["prompt"]
+        section = _section(seen["prompt"], C.AUTHORITY_HEADING)
+        lines = section.strip("\n").splitlines()
+        assert lines[1].startswith("Capability (where this run executes): Runs on: ")
+        assert lines[2].startswith("Accessibility (what this run can read): ")
+        assert lines[3].startswith("Owner-only (a signpost, not a permission")
+    # a governed operation handed down is said as governed, inherited, and nothing more
+    parent = out["expectations"][0]
+    bob = cv.create_participant("@Bob")
+    _delegate(world, told[-1]["grant"], bob, "run the job")
+    child = told[-1]
+    assert set(child["grant"].get("operations") or ()) == {"submit_job"}
+    line = _authority_line(child["prompt"])
+    assert (f"governed operations only: submit_job (inherited from {parent}; narrowed by the "
+            "owner's words)") in line, line
+    assert _named_operations(child["prompt"]) == {"submit_job"}
+
+
+def test_the_runs_on_line_names_the_node_and_not_this_machine_s_address():
+    assert C.runs_on("legion", "http://127.0.0.1:8760").startswith(
+        "Runs on: node legion, not the machine that serves Mentis; Mentis: through your "
+        "`mentis` tools, which reach it from legion")
+    assert "8760" not in C.runs_on("legion", "http://127.0.0.1:8760")
+    assert C.runs_on("local", "http://127.0.0.1:8760") == C.runs_on(None, "http://127.0.0.1:8760")
+    assert "http://127.0.0.1:8760" in C.runs_on(None, "http://127.0.0.1:8760")
+
+
+# -- A2 --------------------------------------------------------------------------------------------
+
+#: Pinned in both twins (`mentis_rules::permitted::owner_only_line`).
+OWNER_ONLY_LINE = (
+    "establish, adopt or retire governance (the owner's Manage Brain; you may propose with "
+    "`request_adoption` or `propose_revision`); create a Magnet (the owner's Magnet panel); "
+    "pair an execution node (`mentis-server node pair`, run by the owner on the server); deploy "
+    "to DAY-TO-DAY or production (the owner's release promotion; `initiate_release`, where "
+    "granted, reaches TEST only); grant operations to Work (the owner's grant on the request). "
+    "To have one done, ask the owner with `request_decision`.")
+
+
+def test_every_owner_only_act_is_refused_to_a_worker_grant(world):
+    from mentis.worker import (AUTHORITY_ALLOWED, CAPABILITY_HEADER, OWNER_ASK, OWNER_ONLY,
+                               owner_only_line, permitted)
+    assert owner_only_line() == OWNER_ONLY_LINE
+    worker = permitted("worker", None)
+    assert OWNER_ASK in worker
+    every = [permitted(scope, ops) for scope in (None, "worker", "organising", "intake",
+                                                  "manual-session", "transient-read",
+                                                  "magnet:ent-m", "magnet-synthesis:ent-m")
+             for ops in (None, [], list(AUTHORITY_ALLOWED))]
+    grant = world["state"].agents.authority._grant("fixture-worker", world["state"].path)
+    for act, _place, proposals, door in OWNER_ONLY:
+        for op in proposals:
+            assert op in worker, (act, op)
+        if door[0] == "route":
+            # one door: a worker grant presented anywhere but /api/worker is refused
+            req = urllib.request.Request(
+                world["base"] + door[1], data=b"{}", method="POST",
+                headers={"Content-Type": "application/json", "X-Mentis-Client": "1",
+                         CAPABILITY_HEADER: grant})
+            try:
+                urllib.request.urlopen(req)
+                raise AssertionError(f"{act}: {door[1]} admitted a worker grant")
+            except urllib.error.HTTPError as refused:
+                assert refused.code == 403, (act, refused.code)
+                assert "listed by `orient` as owner_only" in refused.read().decode(), act
+        elif door[0] == "command":
+            assert all(door[1].replace(" ", "_") not in held for held in every), act
+        else:
+            op, target = door[1], door[2]
+            assert op == "initiate_release" and target == "production", act
+            # the operation is held only on explicit authority, and refuses the target itself
+            # (`front::release::checked`, native; tested in mentis-server)
+            assert op not in worker
+    for held in every:
+        for name in ("establish", "adopt", "place", "create_magnet", "pair", "promote",
+                     "grant_authority"):
+            assert name not in held
+
+
+def test_orient_names_the_owner_s_own_acts():
+    from mentis.worker import OWNER_ONLY, owner_only_orient
+    said = owner_only_orient()
+    assert [row["act"] for row in said["owner_only"]] == [row[0] for row in OWNER_ONLY]
+    assert said["owner_only"][0]["propose_with"] == ["request_adoption", "propose_revision"]
+    assert "not a security boundary" in said["owner_only_why"]

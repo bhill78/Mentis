@@ -223,6 +223,8 @@ fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpEr
                  treat a refusal as the answer"
             }),
         ),
+        ("owner_only", owner_only()),
+        ("owner_only_why", Py::str(owner_only_why())),
         ("cache", computed()),
     ]);
     if caller.session && told {
@@ -237,6 +239,34 @@ fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpEr
         );
     }
     Ok(out)
+}
+
+/// WHAT ONLY THE OWNER DOES (delivery correction A2, `worker.owner_only_orient`): named act by
+/// act, with where the owner does it and how a run may propose it. A signpost: it grants and
+/// refuses nothing.
+fn owner_only() -> Py {
+    Py::List(
+        mentis_ops::rules::permitted::OWNER_ONLY
+            .iter()
+            .map(|(act, place, proposals, _)| {
+                dict([
+                    ("act", Py::str(*act)),
+                    ("where", Py::str(*place)),
+                    (
+                        "propose_with",
+                        Py::List(proposals.iter().map(|op| Py::str(*op)).collect()),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn owner_only_why() -> String {
+    format!(
+        "a signpost, not a permission and not a security boundary: these acts are the owner's. Ask the owner with `{}`, or propose with the operation named where there is one.",
+        mentis_ops::rules::permitted::OWNER_ASK
+    )
 }
 
 fn computed() -> Py {

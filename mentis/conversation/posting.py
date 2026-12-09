@@ -1450,24 +1450,27 @@ def recorded_persona(cv, expectation) -> str | None:
     return ((cv._act(expectation) or {}).get("detail") or {}).get("persona")
 
 
-def carried_workflows(cv, continued) -> list[str]:
-    """The Workflows the request `continued` names as governing it, for a
-    continuation of it to carry (owner's scope item 6, 2026-10-29).
+def carried_governed(cv, continued) -> list[str]:
+    """The Workflows and Disciplines the request `continued` names as
+    governing it, for a continuation of it to carry (owner's scope item 6,
+    2026-10-29; delivery correction R4, 2026-12-09, carries Disciplines too).
 
-    ONLY A WORKFLOW IS CARRIED: material whose Kind's `form` declares an
-    `activities` input -- the same test `delegate` uses to refuse handing a
-    Workflow on in `governed`. A Discipline or other material named for the
-    earlier request was the owner's answer for THAT work and is not assumed
-    for this one. Read with `governed_named`, so what was named, assigned or
-    itself carried is what carries on; nothing is resolved or standing-checked
-    here, because the composer asks that at delivery."""
+    A WORKFLOW IS material whose Kind's `form` declares an `activities` input
+    -- the same test `delegate` uses to refuse handing a Workflow on in
+    `governed`; a DISCIPLINE is material of the `discipline` Kind. Other
+    material named for the earlier request is not assumed for this one. Read
+    with `governed_named`, so what was named, assigned or itself carried is
+    what carries on; nothing is resolved or standing-checked here, because the
+    composer asks that at delivery. The Rust twin is
+    `agent_post_reply::carried_governed`."""
     from mentis.conversation import ROW_GROUP, fields_with_input
     out = []
     for ref in cv.governed_named(continued):
         got = cv.corpus.read([ref]) if ref else []
         kind = (got[0].get("definition") or {}).get("name") if got else None
         if (kind and ref not in out
-                and fields_with_input(cv.corpus, kind, ROW_GROUP)):
+                and (kind == "discipline"
+                     or fields_with_input(cv.corpus, kind, ROW_GROUP))):
             out.append(ref)
     return out
 
@@ -1529,14 +1532,25 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                                       spec["participant"]))
     # WHAT GOVERNS THIS WORK: what the spec names, or -- when it names
     # nothing and this continues a request -- the Workflow that request was
-    # selected with (`carried_workflows`). Absent is "nothing said"; `[]` is
+    # selected with, and the Disciplines it named (`carried_governed`). Absent is "nothing said"; `[]` is
     # the owner clearing it, and is respected.
     governed = spec.get("governed")
     governed_from = None
     if governed is None and continued:
-        carried = carried_workflows(cv, continued)
+        carried = carried_governed(cv, continued)
         if carried:
             governed, governed_from = carried, "continued"
+    # AND THE STEP IT WAS FOR (delivery correction R4): saying neither what
+    # governs nor which activity carries the continued request's activity,
+    # when its Workflow is carried with it.
+    carried_activity = None
+    if (spec.get("governed") is None and not spec.get("activity")
+            and continued):
+        label = cv.activity_named(continued)
+        if (isinstance(label, str) and label.count("#") == 1
+                and label.split("#")[0].strip() in (
+                    governed if governed_from else ())):
+            carried_activity = label
     # WHAT THE WORK NEEDS, from THIS request's own structured fields: one that
     # continues another keeps its runtime and selects its own model and effort.
     if work_req is None:
@@ -1547,7 +1561,7 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                             authority_sensitive=spec.get("authority_sensitive"),
                             advisory_tier=spec.get("advisory_tier"),
                             advisory_by=body["author"],
-                            activity=spec.get("activity"),
+                            activity=spec.get("activity") or carried_activity,
                             persona=worn.get("persona"),
                             repository=plan.get("repository"),
                             requirements=(work_req or {}).get("requirements"))
@@ -1653,6 +1667,15 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                              **({"governed_from": governed_from,
                                  "governed_continues": continued}
                                 if governed_from else {}),
+                             # THE REQUEST IT CONTINUES, where its cause
+                             # does not already say so (delivery correction
+                             # R4): the lineage follows it.
+                             **({"continues_request": continued}
+                                if continued and continued != plan.get("continues")
+                                else {}),
+                             **({"activity": carried_activity,
+                                 "activity_from": "continued"}
+                                if carried_activity else {}),
                              **({"in_reply_to": replied} if replied else {})}
                             or None))
     if spec.get("restricted"):

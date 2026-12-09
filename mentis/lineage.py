@@ -85,6 +85,13 @@ def edge_of(cv, exp) -> dict | None:
         return None
     if exp.get("caused_by"):
         return {"to": exp["caused_by"], "via": CONTINUED_VIA, "source": exp}
+    # An owner's reply that continued a result rather than open work names the
+    # request in `continues_request` (delivery correction R4).
+    continued = (exp.get("detail") or {}).get("continues_request")
+    if continued:
+        if not isinstance(continued, str):
+            raise ValueError("a continued request that isn't an id")
+        return {"to": continued, "via": CONTINUED_VIA, "source": exp}
     return None
 
 

@@ -1049,6 +1049,32 @@ pub(crate) fn delegate(
                     .filter(|d| d.starts_with("ent-"))
                     .cloned()
                     .collect();
+                // NAMED SINCE, NOT YET DELIVERED (delivery correction R3): a Workflow the work
+                // names now -- `change_workflow` after this run's prompt was sent -- is not this
+                // run's to delegate until a run is given it. Said as such; the rule is unchanged.
+                let named_now = match grant.expectation.as_deref() {
+                    Some(expectation) => match rec.act(Some(expectation))? {
+                        Some(exp) => crate::change_workflow::governed_named(rec, &exp)?
+                            .iter()
+                            .any(|named| named == reference),
+                        None => false,
+                    },
+                    None => false,
+                };
+                if named_now {
+                    return Ok(plain_refusal(format!(
+                        "{} governs this work now but was not delivered to this run: it was named \
+                         after this run's prompt was sent, so its activities are not this run's to \
+                         delegate yet. A continuation or a new run of this work must receive the \
+                         Workflow first; its steps are delegable from that run. Delivered: {}",
+                        repr(reference)?,
+                        if entries.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            listed(&entries)?
+                        }
+                    )));
+                }
                 return Ok(plain_refusal(format!(
                     "{} is not governing material this run was delivered, so its activities are \
                      not this run's to delegate. Delivered: {}",

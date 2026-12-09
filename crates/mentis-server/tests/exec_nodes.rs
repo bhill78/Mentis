@@ -852,6 +852,7 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
         Some(traced.manifest.clone()),
         None,
         id.clone(),
+        vec!["ent-governs".into()],
     ));
     let end_identity = EndIdentity::from_start(&start_record).unwrap();
     let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
@@ -936,6 +937,8 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
     assert_eq!(receipt["bytes"], 3);
     assert_eq!(receipt["manifest_ok"], true);
     assert_eq!(receipt["node"], id.as_str());
+    // A-1: the receipt says which governing ids the sent composition delivered.
+    assert_eq!(receipt["delivered"], json!(["ent-governs"]));
     assert_eq!(sent["sha256"], receipt["sha256"]);
     assert_eq!(
         drain.read().0.admitted,

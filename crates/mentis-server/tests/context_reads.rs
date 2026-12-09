@@ -443,7 +443,7 @@ async fn fresh_brain_no_python_serves_context_preview_flow_with_doors() {
     assert_eq!(status, 403);
     assert_eq!(
         body["error"].as_str(),
-        Some("a worker grant authorises the four reads at /api/worker and nothing else")
+        Some("a worker grant authorises the four reads at /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
     );
 
     // Brain-scope preview (Quiet ReceivePreview / WorkspaceItemLegs)

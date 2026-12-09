@@ -8,7 +8,8 @@ scripted):
   6. a post that continues a request, and names no `governed`, carries the
      Workflow(s) that request was selected with -- recorded as
      `governed_from: "continued"`; an explicit `[]` is respected; material
-     that is not a Workflow is not carried. A resumed run still delivers the
+     that is neither a Workflow nor a Discipline is not carried (Disciplines
+     are carried since delivery correction R4, 2026-12-09). A resumed run still delivers the
      named Workflow in full, and a child delegated by activity from a carrier
      whose Workflow was only NAMED (no placement) carries its step, resumed
      or not.
@@ -163,14 +164,15 @@ def test_a_continuation_inherits_the_named_workflow(world):
     again = _continue(world, cid, asked, work="carry on")
     assert cv._act(again)["caused_by"] == parent
     d = _detail(cv, again)
-    # the Workflow, and only the Workflow, carried -- and said so
-    assert d["governed"] == [wf]
+    # the Workflow and the Discipline carried -- and said so (delivery
+    # correction R4, 2026-12-09: Disciplines are carried too)
+    assert d["governed"] == [wf, disc]
     assert d["governed_from"] == "continued" and d["governed_continues"] == parent
-    assert cv.governed_named(again) == [wf]
-    # and a continuation of the continuation carries it on again
+    assert cv.governed_named(again) == [wf, disc]
+    # and a continuation of the continuation carries them on again
     third = _continue(world, cid, {"turn": cv._act(again)["turn"]},
                       work="and on")
-    assert cv.governed_named(third) == [wf]
+    assert cv.governed_named(third) == [wf, disc]
     assert _detail(cv, third)["governed_from"] == "continued"
 
 
@@ -199,17 +201,28 @@ def test_a_spec_naming_governed_material_is_not_joined_by_the_inherited(world):
     assert d["governed"] == [disc] and "governed_from" not in d
 
 
-def test_non_workflow_governed_material_is_not_inherited(world):
+def test_a_named_discipline_is_inherited_and_other_material_is_not(world):
+    """Delivery correction R4 (2026-12-09) carries Disciplines as well as
+    Workflows; material of any other Kind named for the earlier request is
+    still not assumed for this one."""
     cv = world["cv"]
     disc = _discipline(world)
+    rule = cv.corpus.create_and_establish(
+        kind="rule", body={"text": "only for that work", "about": "that"},
+        attributed_to=world["who"]["@brian"])
     cid = a_conversation(world)
     asked = _ask(world, cid, "change the software", work="carry it",
-                 governed=[disc], coordinate=True)
+                 governed=[disc, rule], coordinate=True)
     again = _continue(world, cid, asked, work="carry on")
     assert cv._act(again)["caused_by"] == asked["expectations"][0]
     d = _detail(cv, again)
+    assert d["governed"] == [disc] and d["governed_from"] == "continued"
+    assert cv.governed_named(again) == [disc]
+    only_rule = _ask(world, cid, "something else", work="carry it",
+                     governed=[rule], coordinate=True)
+    again = _continue(world, cid, only_rule, work="carry on")
+    d = _detail(cv, again)
     assert "governed" not in d and "governed_from" not in d
-    assert cv.governed_named(again) == []
 
 
 def test_a_reply_to_the_carriers_result_inherits_too(world, door):

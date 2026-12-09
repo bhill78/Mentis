@@ -508,7 +508,7 @@ def handle_get(handler, parsed) -> None:
             else handler._send)
     if handler.headers.get(CAPABILITY_HEADER):
         return send(403, {"error": "a worker grant authorises "
-                                            "/api/worker and nothing else",
+                                            "/api/worker and nothing else; what only the owner does is listed by `orient` as owner_only",
                                    "kind": "PermissionError",
                                    "asked_for": parsed.path})
     st = handler.state
