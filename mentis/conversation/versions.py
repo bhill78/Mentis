@@ -637,15 +637,6 @@ def confers_standing(corpus, eid) -> bool:
     return True if not kind else bool(_gated(corpus, kind))
 
 
-def _placements(corpus, eid) -> list[str]:
-    """Where this version is placed NOW -- what its next version carries.
-    A placement somebody ended is not carried forward -- the same answer as
-    `placements_now`, asked here through the seam alone."""
-    return list(dict.fromkeys(
-        l["link"]["to"] for l in corpus.links(relation="scoped-to", frm=eid)
-        if not corpus.stands(l["id"])["superseded_by"]))
-
-
 def edit(cv, eid, *, by, fields=None, text=None, because=None,
          written_by=None, basis=None) -> dict:
     """Write the next version of this item. See the module docstring.
@@ -772,9 +763,15 @@ def edit(cv, eid, *, by, fields=None, text=None, because=None,
                        "adjudicate; it records deliberate creation and "
                        "approves nothing")
         if kind != CONTRIBUTION and kind != TOPIC:
-            for where in _placements(corpus, head["id"]):
+            # WHAT EACH PLACE DECLARES IS CARRIED, not only where
+            # (delivery-fix F1).
+            from . import succession_placements
+            carried, refusal = succession_placements(corpus, [head["id"]], new)
+            if refusal is not None:
+                raise Refused({**refusal, "act": "edit"})
+            for where, declared in carried:
                 corpus.write(body={"reason": "inherited from the version "
-                                             "this edits"},
+                                             "this edits", **declared},
                              attributed_to=by, written_by=written_by,
                              link={"from": new, "to": where,
                                    "relation": "scoped-to"})
@@ -785,8 +782,11 @@ def edit(cv, eid, *, by, fields=None, text=None, because=None,
         # A Persona's intake designation moves with it (see
         # `Conversations.carry_intake_forward`). The proposed path above
         # carries nothing: there the old version still stands.
-        cv.carry_intake_forward(head["id"], new, by=by,
-                                written_by=written_by)
+        try:
+            cv.carry_intake_forward(head["id"], new, by=by,
+                                    written_by=written_by)
+        except Refused as refused:
+            raise Refused({**refused.refusal, "act": "edit"})
         turn = eid if kind == CONTRIBUTION else None
         oid = cv.record_act(
             actor=by, act="turn-edited" if turn else "material-edited",

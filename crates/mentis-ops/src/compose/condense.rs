@@ -2,9 +2,12 @@
 //! reads.
 //!
 //! The authoritative text is never rewritten, abbreviated or summarised. A conditional delivery
-//! states the condition and where the material is read in full; a reference delivery states that
-//! the material stands and where it is read; anything that cannot be represented safely in
-//! shorthand is delivered in full, exactly as [`Component::rendered`] renders it.
+//! states the condition, complete, that its applicability to this work is not established, and
+//! where the material is read in full; a reference delivery states that the material stands and
+//! where it is read. Nothing is upgraded to full because words of the work overlap a condition:
+//! overlap is kept as evidence (`met_by`), never as proof that the condition applies. A placement
+//! whose declaration cannot be read (no condition, a level nothing recognises, a level or condition
+//! that is not text) goes by reference with that reason stated on its line.
 
 use std::collections::HashSet;
 
@@ -13,11 +16,15 @@ use mentis_record::ReadScope;
 use crate::pyjson::{Py, dict};
 use crate::{OpError, python};
 
-use super::reader::{Reader, not_owned, python_str};
+use super::reader::{Reader, python_str};
 use super::{Component, Composition, WHOLE_BRAIN_SCOPE};
 
-/// `CONDITION_LIMIT`.
-const CONDITION_LIMIT: usize = 240;
+/// `CONDITION_LIMIT`: the longest condition the owner's place door stores for a new placement.
+/// A legacy condition over it is still delivered complete, never cut.
+pub const CONDITION_LIMIT: usize = 240;
+
+/// `NOT_ESTABLISHED`: why a conditional entry stays conditional.
+pub const NOT_ESTABLISHED: &str = "applicability not established";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -60,6 +67,8 @@ pub struct Delivery {
     pub link: Option<String>,
     /// The projects it is written for, when that is why it goes by reference.
     pub projects: Vec<String>,
+    /// Why it goes by reference, said on its own line, when its placement cannot be read.
+    pub stated: Option<String>,
 }
 
 impl Delivery {
@@ -71,7 +80,19 @@ impl Delivery {
             met_by: Vec::new(),
             link: None,
             projects: Vec::new(),
+            stated: None,
         }
+    }
+
+    /// By reference, with the reason the run is told on the line.
+    fn stated(reason: String) -> Delivery {
+        let mut out = Delivery::of(
+            Level::Reference,
+            None,
+            format!("{reason}, so it is delivered by reference with that stated"),
+        );
+        out.stated = Some(reason);
+        out
     }
 }
 
@@ -253,7 +274,7 @@ fn delivery(
     };
     // Decided in a closure so every early answer below still names the link that decided it.
     let decided = (|| -> Result<Delivery, OpError> {
-        match level.as_str() {
+    match level.as_str() {
         Some("full") => Ok(Delivery::of(Level::Full, None, "placed with delivery full")),
         Some("reference") => Ok(Delivery::of(
             Level::Reference,
@@ -264,62 +285,37 @@ fn delivery(
         Some("conditional") => {
             let condition = match when.as_ref().filter(|when| when.truthy()) {
                 Some(Py::Str(when)) => when.clone(),
-                Some(_) => return Err(not_owned("a placement condition that is not text")),
+                Some(_) => {
+                    return Ok(Delivery::stated(
+                        "its placement records a condition that is not text".to_owned(),
+                    ));
+                }
                 None => c.about.clone(),
             };
             if python::strip(&condition).is_empty() {
-                return Ok(Delivery::of(
-                    Level::Full,
-                    None,
-                    "placed conditional, but no condition is recorded to state, so it is \
-                     delivered in full",
+                return Ok(Delivery::stated(
+                    "its placement is conditional but records no condition to state".to_owned(),
                 ));
             }
-            if condition.chars().count() > CONDITION_LIMIT {
-                return Ok(Delivery::of(
-                    Level::Full,
-                    Some(condition),
-                    format!(
-                        "its condition is longer than {CONDITION_LIMIT} characters and cannot be \
-                         represented safely in shorthand, so it is delivered in full"
-                    ),
-                ));
-            }
-            // 6. A CONDITION KNOWN TO APPLY TO THIS WORK is no condition at all, for this run.
+            // 6. OVERLAP IS EVIDENCE, NEVER PROOF: the condition is stated complete, applicability
+            // stays unestablished, and the words the work shares with it are kept for the record.
             let words = match question.filter(|question| !question.is_empty()) {
                 Some(question) => meets(question, &condition),
                 None => Vec::new(),
             };
-            if !words.is_empty() {
-                let mut met = Delivery::of(
-                    Level::Full,
-                    Some(condition),
-                    "the question meets its condition, so the condition is known to apply and \
-                     it is delivered in full",
-                );
-                met.met_by = words;
-                return Ok(met);
-            }
-            Ok(Delivery::of(
-                Level::Conditional,
-                Some(condition),
-                "placed conditional, and nothing says its condition applies to this work",
-            ))
+            let mut out = Delivery::of(Level::Conditional, Some(condition), NOT_ESTABLISHED);
+            out.met_by = words;
+            Ok(out)
         }
-        // A DECLARED LEVEL NOTHING RECOGNISES reads as none: full, never a guess.
-        Some(other) => {
-            let shown = super::reader::repr(other);
-            Ok(Delivery::of(
-                Level::Full,
-                None,
-                format!(
-                    "its placement declares a delivery nothing recognises ({shown}), so it is \
-                     delivered in full"
-                ),
-            ))
-        }
-        None => Err(not_owned("a delivery level that is not text")),
-        }
+        // A DECLARED LEVEL NOTHING RECOGNISES is never read as full: by reference, reason stated.
+        Some(other) => Ok(Delivery::stated(format!(
+            "its placement declares a delivery nothing recognises ({})",
+            super::reader::repr(other)
+        ))),
+        None => Ok(Delivery::stated(
+            "its placement declares a delivery level that is not text".to_owned(),
+        )),
+    }
     })();
     decided.map(|mut decided| {
         decided.link = Some(link);
@@ -396,6 +392,20 @@ fn out_of_projects(
     Ok(Some(out))
 }
 
+/// `_lead`: the name a by-reference line opens with, and its one-line `about` where that fits.
+fn lead_of(c: &Component, id: &str) -> String {
+    let about = python::words(&c.about).collect::<Vec<_>>().join(" ");
+    let mut lead = if c.title.is_empty() {
+        id.to_owned()
+    } else {
+        c.title.clone()
+    };
+    if !about.is_empty() && about.chars().count() <= CONDITION_LIMIT && !lead.contains(&about) {
+        lead.push_str(&format!(" — {about}"));
+    }
+    lead
+}
+
 /// The group a reference-level component is listed in: the one closing line
 /// "Also standing, by reference: ..." that names several ids.
 pub const REFERENCE_GROUP: &str = "also-standing-by-reference";
@@ -418,30 +428,28 @@ pub fn render_pieces(
     for (c, d) in composition.components.iter().zip(deliveries) {
         let id = c.source_id.as_deref().unwrap_or("None");
         pieces.push(match d.level {
-            Level::Reference if !d.projects.is_empty() => {
-                let about = python::words(&c.about).collect::<Vec<_>>().join(" ");
-                let mut lead = if c.title.is_empty() {
-                    id.to_owned()
-                } else {
-                    c.title.clone()
-                };
-                if !about.is_empty()
-                    && about.chars().count() <= CONDITION_LIMIT
-                    && !lead.contains(&about)
-                {
-                    lead.push_str(&format!(" — {about}"));
-                }
-                Piece {
-                    text: format!(
-                        "[governs · {} · by reference] {lead}. Written for {}, which this work is \
-                         not shown to be; if it is, read it in full with resolve(\"{id}\") before \
-                         acting under it. (reference: {id})",
-                        c.source_kind,
-                        d.projects.join(", ")
-                    ),
-                    group: None,
-                }
-            }
+            Level::Reference if d.stated.is_some() => Piece {
+                text: format!(
+                    "[governs · {} · by reference] {}. Delivered by reference because {}: \
+                     whether it applies to this work is not established; if it may, read it in \
+                     full with resolve(\"{id}\") before acting under it. (reference: {id})",
+                    c.source_kind,
+                    lead_of(c, id),
+                    d.stated.as_deref().unwrap_or_default()
+                ),
+                group: None,
+            },
+            Level::Reference if !d.projects.is_empty() => Piece {
+                text: format!(
+                    "[governs · {} · by reference] {}. Written for {}, which this work is \
+                     not shown to be; if it is, read it in full with resolve(\"{id}\") before \
+                     acting under it. (reference: {id})",
+                    c.source_kind,
+                    lead_of(c, id),
+                    d.projects.join(", ")
+                ),
+                group: None,
+            },
             Level::Reference => Piece {
                 text: if c.title.is_empty() {
                     id.to_owned()
@@ -458,8 +466,9 @@ pub fn render_pieces(
                 };
                 Piece {
                     text: format!(
-                        "[governs · {} · conditional] {lead} when: {}. Read it in full with \
-                         resolve(\"{id}\") before acting under it. (reference: {id})",
+                        "[governs · {} · conditional] {lead} when: {}. Whether it applies to this \
+                         work is not established; if it may, read it in full with resolve(\"{id}\") \
+                         before acting under it. (reference: {id})",
                         c.source_kind,
                         d.condition.as_deref().unwrap_or("None")
                     ),

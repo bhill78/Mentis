@@ -174,10 +174,14 @@ def test_a_placed_workflow_is_not_delivered_whole_to_a_child(world, flow):
     assert "Your step in this Workflow (implement)" in prompt
     assert body["text"].strip()[:80] not in prompt
     assert _row(world, flow["entry"], "plan-review")["what"][:60] not in prompt
-    # the carrier, with no step, still gets the whole Workflow from its placement
+    # the carrier, with no step, gets the Workflow at its placement's level:
+    # conditional, however its words overlap the condition (delivery-fix F4;
+    # it used to be the whole Workflow)
     plain_turn, plain = _child(world, cid, cy, work)
     _run(world, cid, plain_turn, cy, work, plain)
-    assert body["text"].strip()[:80] in flow["prompts"][-1]
+    assert body["text"].strip()[:80] not in flow["prompts"][-1]
+    assert f'resolve("{flow["entry"]}")' in flow["prompts"][-1]
+    assert "is not established" in flow["prompts"][-1]
 
 
 def test_a_resumed_run_is_given_the_same_step(world, flow):

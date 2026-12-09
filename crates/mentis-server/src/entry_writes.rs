@@ -1606,7 +1606,7 @@ fn live_placements(rec: &mut Rec<'_, '_>, entry: &str, where_: &str) -> R<Vec<St
         .collect())
 }
 
-fn placement_declaration_refusal(
+pub(crate) fn placement_declaration_refusal(
     rec: &mut Rec<'_, '_>,
     entry: &str,
     where_: Option<&str>,
@@ -1678,7 +1678,7 @@ fn placement_declaration_refusal(
     }
 }
 
-fn whole_brain_refusal(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<Py>> {
+pub(crate) fn whole_brain_refusal(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<Py>> {
     let Some(row) = crate::versions::entry_row(rec, entry)? else {
         return Ok(Some(dict([
             (
@@ -1732,6 +1732,9 @@ fn whole_brain_refusal(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<Py>> {
     Ok(None)
 }
 
+/// The longest condition a new placement may store: condense's (`CONDITION_LIMIT`), as Python's door.
+const CONDITION_LIMIT: usize = mentis_ops::compose::CONDITION_LIMIT;
+
 fn validate_delivery<'a>(
     delivery: Option<&'a Py>,
     when: Option<&'a Py>,
@@ -1756,7 +1759,7 @@ fn validate_delivery<'a>(
         None if level == "conditional" => return Err("a conditional placement needs the condition it applies under, in `when`".into()),
         None => None,
         Some(Py::Str(text)) if text.trim_matches(is_py_space).is_empty() && level == "conditional" => return Err("a conditional placement needs the condition it applies under, in `when`".into()),
-        Some(Py::Str(text)) if text.chars().count() > 500 => return Err("a placement's `when` is at most 500 characters; a longer condition cannot be represented safely in shorthand, so such material is delivered in full".into()),
+        Some(Py::Str(text)) if text.chars().count() > CONDITION_LIMIT => return Err(format!("a placement's `when` is at most {CONDITION_LIMIT} characters: a conditional delivery states its condition complete on one line, so a longer one is refused; say it shorter, or place the material by reference")),
         Some(Py::Str(text)) => Some(text.as_str()),
         Some(_) => return Err("a placement's `when` is words: the condition the material applies under".into()),
     };
@@ -2393,14 +2396,27 @@ fn revise_job(
         Some(UNATTRIBUTED),
     )?;
     write_version_grounds(rec, &mut world, &revision, by, grounds)?;
-    for place in &placed_at {
-        crate::versions::append_link(
+    // WHAT EACH PLACE DECLARES IS CARRIED, not only where (delivery-fix F1).
+    let carried =
+        match crate::entry_governance_writes::succession_placements(rec, &preds, &revision)? {
+            Ok(carried) => carried,
+            Err(mut refusal) => {
+                refusal.set("act", Py::str("revise"));
+                refusal.set(
+                    "predecessors",
+                    Py::List(preds.iter().map(Py::str).collect()),
+                );
+                return Ok(Err(Decision::Answered(refusal)));
+            }
+        };
+    for placed in &carried {
+        crate::versions::append_link_with(
             rec,
             &mut world,
             &revision,
-            place,
+            &placed.place,
             "scoped-to",
-            "inherited from the material this revises",
+            placed.body("inherited from the material this revises"),
             by,
             Some(UNATTRIBUTED),
         )?;
@@ -2430,14 +2446,21 @@ fn revise_job(
             Some(UNATTRIBUTED),
         )?;
         links.push((pred.clone(), link));
-        crate::versions::carry_intake_forward(
+        if let Some(mut refusal) = crate::versions::carry_intake_forward(
             rec,
             &mut world,
             pred,
             &revision,
             by,
             Some(UNATTRIBUTED),
-        )?;
+        )? {
+            refusal.set("act", Py::str("revise"));
+            refusal.set(
+                "predecessors",
+                Py::List(preds.iter().map(Py::str).collect()),
+            );
+            return Ok(Err(Decision::Answered(refusal)));
+        }
     }
     let link_map = Py::Dict(links.iter().map(|(p, l)| (p.clone(), Py::str(l))).collect());
     let mut detail = dict([
@@ -3062,14 +3085,27 @@ fn edit_job(
         None
     };
     if !matches!(kind, "contribution" | "topic") {
-        for place in crate::entry_governance_writes::placements(rec, &head_id)? {
-            crate::versions::append_link(
+        // WHAT EACH PLACE DECLARES IS CARRIED, not only where (delivery-fix F1).
+        let heads = [head_id.clone()];
+        let carried = match crate::entry_governance_writes::succession_placements(
+            rec,
+            &heads,
+            &replacement,
+        )? {
+            Ok(carried) => carried,
+            Err(mut refusal) => {
+                refusal.set("act", Py::str("edit"));
+                return Ok(Err(Decision::Answered(refusal)));
+            }
+        };
+        for placed in &carried {
+            crate::versions::append_link_with(
                 rec,
                 &mut world,
                 &replacement,
-                &place,
+                &placed.place,
                 "scoped-to",
-                "inherited from the version this edits",
+                placed.body("inherited from the version this edits"),
                 by,
                 Some(UNATTRIBUTED),
             )?;
@@ -3087,14 +3123,17 @@ fn edit_job(
     )?;
     // A Persona's intake designation moves with it; the proposed path above carries nothing,
     // since the old version still stands.
-    crate::versions::carry_intake_forward(
+    if let Some(mut refusal) = crate::versions::carry_intake_forward(
         rec,
         &mut world,
         &head_id,
         &replacement,
         by,
         Some(UNATTRIBUTED),
-    )?;
+    )? {
+        refusal.set("act", Py::str("edit"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
     let act = crate::versions::append_act(
         rec,
         &mut world,
@@ -3204,5 +3243,24 @@ pub(crate) fn reconcile_answered(writer: &Writer, answer: &Py) {
                 .for_each(|why| eprintln!("not reconciled: {why}")),
             Err(why) => eprintln!("{why}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_condition_is_at_most_the_composer_s_limit() {
+        let conditional = Py::str("conditional");
+        let at = Py::str("w".repeat(CONDITION_LIMIT));
+        assert_eq!(
+            validate_delivery(Some(&conditional), Some(&at)),
+            Ok((Some("conditional"), Some(at.as_str().unwrap())))
+        );
+        let over = Py::str("é".repeat(CONDITION_LIMIT + 1));
+        let refused = validate_delivery(Some(&conditional), Some(&over)).unwrap_err();
+        assert!(refused.contains("at most 240 characters"), "{refused}");
+        assert_eq!(CONDITION_LIMIT, 240);
     }
 }

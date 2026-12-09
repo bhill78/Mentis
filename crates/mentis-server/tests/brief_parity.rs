@@ -178,9 +178,11 @@ fn every_brief_answers_as_python_answers_it() {
     let out = compare(&root, asks);
     report("seeded briefs", &out);
     assert!(out.failures.is_empty(), "{} differ", out.failures.len());
-    // What may forward: arguments Python coerces.
+    // What may forward: arguments Python coerces, and the composer oracle's Conversation whose
+    // placements declare a delivery that is not text (`condensed-odd`, delivery-fix F4): the brief
+    // does not read that shape natively and forwards it whole, never answering it short.
     let coerced = |line: &String| {
-        ["\"conversation\":5", "\"follow_up\":"]
+        ["\"conversation\":5", "\"follow_up\":", "brief foundation has a non-text delivery"]
             .iter()
             .any(|odd| line.contains(odd))
     };

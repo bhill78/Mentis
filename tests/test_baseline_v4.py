@@ -24,7 +24,7 @@ import pytest
 
 import mentis.api as api
 from mentis.bootstrap import baseline
-from mentis.conversation.condense import CONDITIONAL, FULL, condense
+from mentis.conversation.condense import CONDITIONAL, condense
 from mentis.conversation.knowledge import meets
 
 # Version 4 as it shipped (frozen): version 5 made its texts installation-
@@ -174,6 +174,9 @@ def test_ordinary_posts_do_not(post):
 
 
 def test_condense_delivers_the_placed_workflow_by_the_condition(brain):
+    """Changed deliberately (delivery-fix F4): a development request whose
+    words meet the condition used to get the Workflow FULL. Overlap is now
+    evidence only: the Workflow stays CONDITIONAL, with the words recorded."""
     c, cv = brain
     items = baseline.install(c, "@owner", spec=SPEC)["items"]
     owner = baseline.people(c, cv)["owner"]
@@ -187,9 +190,9 @@ def test_condense_delivers_the_placed_workflow_by_the_condition(brain):
         got = [d for d in condense(c, comp, question=work)
                if d.component.source_id == flow]
         assert len(got) == 1
-        return got[0].level
+        return got[0].level, bool(got[0].met_by)
 
-    assert level(DEVELOPMENT[0]) == FULL
-    assert level(DEVELOPMENT[-1]) == FULL
-    assert level(ORDINARY[0]) == CONDITIONAL
-    assert level(ORDINARY[2]) == CONDITIONAL
+    assert level(DEVELOPMENT[0]) == (CONDITIONAL, True)
+    assert level(DEVELOPMENT[-1]) == (CONDITIONAL, True)
+    assert level(ORDINARY[0]) == (CONDITIONAL, False)
+    assert level(ORDINARY[2]) == (CONDITIONAL, False)

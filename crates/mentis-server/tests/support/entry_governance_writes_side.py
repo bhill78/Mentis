@@ -70,11 +70,48 @@ def seed(root):
         cv, target=challenged, because="agent objects", by=agent,
         context={"conversation": conversation},
     )["disputed"]
+    # delivery-fix F1/F2: placements with a level, carried, compared and adopted.
+    def placed(entry, where=conversation, **declared):
+        cv.place(entry, where, by=owner, because="placed with a level", **declared)
+
+    def proposed(old, text):
+        new = material("rule", {"text": text}, by=agent)
+        corpus.propose_supersession(new, [old], attributed_to=agent, reason="better")
+        return new
+
+    placed_old = material("rule", {"text": "placed conditionally"}, by=owner)
+    corpus.establish(placed_old, attributed_to=owner, reason="it stands")
+    placed(placed_old, delivery="conditional", when="releasing the product")
+    placed_new = proposed(placed_old, "placed conditionally, better")
+    clash_old = material("rule", {"text": "placed by reference"}, by=owner)
+    corpus.establish(clash_old, attributed_to=owner, reason="it stands")
+    placed(clash_old, delivery="reference")
+    clash_new = proposed(clash_old, "placed in full by its proposer")
+    placed(clash_new)
+    level_old = material("rule", {"text": "level old"}, by=owner)
+    corpus.establish(level_old, attributed_to=owner, reason="it stands")
+    placed(level_old, delivery="reference")
+    level_new = material("rule", {"text": "level new"}, by=owner)
+    corpus.establish(level_new, attributed_to=owner, reason="it stands")
+    placed(level_new)
+    scoped = material("rule", {"text": "adopt me with a level"})
+    bad_scope = material("rule", {"text": "adopt me with a scope nobody reads"})
+    held_cand = material("rule", {"text": "already placed by reference"})
+    placed(held_cand, delivery="reference")
+    persona_old = cv.define_persona("Carrier", "carry", attributed_to=owner)
+    carried = material("rule", {"text": "carried by the Persona"}, by=owner)
+    corpus.establish(carried, attributed_to=owner, reason="it stands")
+    placed(carried, persona_old, delivery="conditional", when="changing code")
+    persona_new = corpus.write(kind="persona", body={"name": "Carrier", "behaviour": "carry well"},
+                               attributed_to=agent)
+    corpus.propose_supersession(persona_new, [persona_old], attributed_to=agent, reason="better")
     ids = locals()
     print(json.dumps({name: ids[name] for name in (
         "owner", "agent", "conversation", "other_conversation", "adopt", "adopt_request", "decline", "brain_rule",
         "decline_request", "establish", "old", "successor", "replacement_old",
         "replacement", "deleted_also", "challenged", "dispute",
+        "placed_old", "placed_new", "clash_old", "clash_new", "level_old", "level_new",
+        "scoped", "bad_scope", "held_cand", "persona_old", "persona_new", "carried",
     )}))
     st.corpus.close()
 

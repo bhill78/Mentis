@@ -271,9 +271,12 @@ def test_a_later_run_re_checks_and_re_renders_the_references_as_they_stand(world
                     references=[{"ref": contract, "required": True}])
     child = out["expectation"]
     delete(cv, contract, by=owner)
-    before = len(told)
+    def runs_of_it():
+        # Counted by its task: an unrelated late run of the earlier work may still arrive.
+        return sum(1 for t in told if t["prompt"].startswith("# Your task\n\nbuild to it\n"))
+    assert runs_of_it() == 1
     _dispatch(world, out)
-    assert len(told) == before, "the later start was refused"
+    assert runs_of_it() == 1, "the later start was refused"
     failed = [a for a in cv.history(caused_by=child) if a["act"] == "delivery-failed"]
     assert failed and contract in failed[-1]["because"]
 

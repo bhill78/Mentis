@@ -404,6 +404,97 @@ fn missing_words(shown: &str) -> String {
 
 /// The worker door's answer to a `ValueError` of the ladder: a validation refusal, said in the
 /// ladder's own words.
+/// `ladder_writes.SCOPE_KEYS`: what an adoption scope may say (delivery-fix F2).
+const SCOPE_KEYS: &[&str] = &["whole_brain", "where", "conversation", "delivery", "when"];
+
+/// `ladder_writes.scope_refusal`: why this adoption scope cannot be honoured, or `None`. Asked
+/// when adoption is requested and again when it is adopted, so a scope that would place nothing,
+/// or place at a level nobody can read, is refused where it is said instead of being stored and
+/// then silently ignored. The level is validated as the owner's place door validates it.
+pub(crate) fn scope_refusal(rec: &mut Rec<'_, '_>, kind: &str, scope: &Py) -> R<Option<String>> {
+    let fields = match scope {
+        Py::None => return Ok(None),
+        Py::Dict(fields) => fields,
+        _ => return Ok(Some("scope must be an object".into())),
+    };
+    for (key, _) in fields {
+        if !SCOPE_KEYS.contains(&key.as_str()) {
+            return Ok(Some(format!(
+                "scope says \"{key}\", which an adoption does not read: a scope names whole_brain (true) or where (a held reference), and may say delivery and when"
+            )));
+        }
+    }
+    if scope.get("whole_brain").is_some_and(|v| *v != Py::Bool(true)) {
+        return Ok(Some("scope whole_brain, when given, is true".into()));
+    }
+    for key in ["where", "conversation"] {
+        if let Some(value) = scope.get(key)
+            && value
+                .as_str()
+                .is_none_or(|text| text.trim_matches(is_py_space).is_empty())
+        {
+            return Ok(Some(format!("scope {key}, when given, is a held reference")));
+        }
+    }
+    if scope.get("where").is_some() && scope.get("conversation").is_some() {
+        return Ok(Some("scope names where or conversation, not both".into()));
+    }
+    let whole = scope.get("whole_brain").is_some();
+    let place = scope.get("where").or_else(|| scope.get("conversation")).is_some();
+    if whole && place {
+        return Ok(Some("scope names where or whole_brain, not both".into()));
+    }
+    if !whole && !place {
+        return Ok(Some(
+            "scope places nothing: it names whole_brain (true) or where (a held reference)".into(),
+        ));
+    }
+    let knowing = definition(rec, kind)?
+        .and_then(|(_, declared)| declared.get("knowing").and_then(Py::as_str).map(str::to_owned));
+    if knowing.as_deref() != Some("how") {
+        return Ok(Some(
+            "scope places nothing: this Kind's material does not direct how work is done, so adopting it places it nowhere; adopt it without a scope"
+                .into(),
+        ));
+    }
+    let given = |name: &str| scope.get(name).filter(|v| !matches!(v, Py::None));
+    let (delivery, when) = (given("delivery"), given("when"));
+    let Some(delivery) = delivery else {
+        return Ok(when.map(|_| {
+            "a placement's `when` belongs to its `delivery`; name the delivery it conditions"
+                .to_owned()
+        }));
+    };
+    let Some(level @ ("full" | "conditional" | "reference")) = delivery.as_str() else {
+        return Ok(Some(
+            "a placement's `delivery` is one of \"full\", \"conditional\" or \"reference\""
+                .into(),
+        ));
+    };
+    let when = match when {
+        None => None,
+        Some(Py::Str(text)) => Some(text.as_str()),
+        Some(_) => {
+            return Ok(Some(
+                "a placement's `when` is words: the condition the material applies under".into(),
+            ));
+        }
+    };
+    if level == "conditional" && when.is_none_or(|text| text.trim_matches(is_py_space).is_empty())
+    {
+        return Ok(Some(
+            "a conditional placement needs the condition it applies under, in `when`".into(),
+        ));
+    }
+    let limit = mentis_ops::compose::CONDITION_LIMIT;
+    if when.is_some_and(|text| text.chars().count() > limit) {
+        return Ok(Some(format!(
+            "a placement's `when` is at most {limit} characters: a conditional delivery states its condition complete on one line, so a longer one is refused; say it shorter, or place the material by reference"
+        )));
+    }
+    Ok(None)
+}
+
 fn ladder_value_error(op: &str, said: String) -> Answer {
     let recovery = if said.contains("requires_basis") {
         vec![
@@ -1472,10 +1563,10 @@ fn adoption_or_revision_diagnosed(
     if of.is_some() && !matches!(args.get("body"), Some(Py::Dict(map)) if !map.is_empty()) {
         return Ok(Some(ladder_value_error(OP, "a revision needs its whole new body".into())));
     }
-    if let Some(scope) = args.get("scope") {
-        if !matches!(scope, Py::None | Py::Dict(_)) {
-            return Ok(Some(ladder_value_error(OP, "scope must be an object".into())));
-        }
+    if let Some(scope) = args.get("scope")
+        && let Some(problem) = scope_refusal(rec, kind, scope)?
+    {
+        return Ok(Some(ladder_value_error(OP, problem)));
     }
     if let Some(shown) = args.get("presentation").filter(|v| !matches!(v, Py::None))
         && adoption_presentation(shown).is_none()
@@ -1686,9 +1777,10 @@ fn adoption(
         return fwd("material that already stands");
     }
     if let Some(scope) = args.get("scope")
-        && !matches!(scope, Py::None | Py::Dict(_)) {
-            return fwd("an adoption scope Python diagnoses");
-        }
+        && scope_refusal(rec, kind, scope)?.is_some()
+    {
+        return fwd("an adoption scope Python diagnoses");
+    }
     let Some((_, proposal_definition)) = definition(rec, "proposes-to-supersede")? else {
         return fwd("a Brain whose proposal vocabulary Python diagnoses");
     };

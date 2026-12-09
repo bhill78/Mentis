@@ -470,6 +470,30 @@ pub(crate) fn append_link(
     attributed_to: &str,
     written_by: Option<&str>,
 ) -> R<String> {
+    append_link_with(
+        rec,
+        world,
+        from,
+        to,
+        relation,
+        dict([("reason", Py::str(reason))]),
+        attributed_to,
+        written_by,
+    )
+}
+
+/// [`append_link`] with the body given whole: a carried placement's declaration beside its reason.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_link_with(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    from: &str,
+    to: &str,
+    relation: &str,
+    body: Py,
+    attributed_to: &str,
+    written_by: Option<&str>,
+) -> R<String> {
     let Some(version) = rec.relation_version(relation)? else {
         return fwd("a relation the record doesn't define");
     };
@@ -479,7 +503,7 @@ pub(crate) fn append_link(
         family: "entry".into(),
         def_name: Some(relation.into()),
         def_version: Some(version),
-        body: dict([("reason", Py::str(reason))]),
+        body,
         attributed_to: attributed_to.into(),
         written_by: written_by.map(str::to_owned),
         recorded_at: world.now,
@@ -511,6 +535,11 @@ fn standing_links_to(rec: &mut Rec<'_, '_>, to: &str, relation: &str) -> R<Vec<(
 /// placed on it (`carry_placements_forward`) and its `carries-intake` and `designated-as` links
 /// with it. Anything else writes nothing. Asked wherever a supersession takes effect, inside
 /// that act's transaction.
+///
+/// What each carried placement declares (`delivery`/`when`) is carried with it: the newest live
+/// link of that material on the old Persona (delivery-fix F1, W9). `Some(refusal)` when the new
+/// Persona already holds that material at another level or condition, or the material's Kind may
+/// not be placed on a Persona; the caller returns it, which writes nothing.
 pub(crate) fn carry_intake_forward(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -518,13 +547,13 @@ pub(crate) fn carry_intake_forward(
     replacement: &str,
     by: &str,
     written_by: Option<&str>,
-) -> R<()> {
+) -> R<Option<Py>> {
     if predecessor == replacement {
-        return Ok(());
+        return Ok(None);
     }
     for end in [predecessor, replacement] {
         if !entry_row(rec, end)?.is_some_and(|row| row.is_node() && row.is_kind(PERSONA)) {
-            return Ok(());
+            return Ok(None);
         }
     }
     const CARRIED: &str = "carried forward to the Persona's new version";
@@ -534,14 +563,35 @@ pub(crate) fn carry_intake_forward(
             placed.push((id, from));
         }
     }
+    let mut declared = Vec::new();
+    for (_, from) in &placed {
+        if declared.iter().any(|(held, _)| held == from) {
+            continue;
+        }
+        let at = crate::entry_governance_writes::declared_placements(rec, from)?;
+        let was = at.iter().find(|p| p.place == predecessor).cloned();
+        let now = at.iter().find(|p| p.place == replacement).cloned();
+        let Some(mut was) = was else { continue };
+        was.place = replacement.to_owned();
+        if let Some(refusal) =
+            crate::entry_governance_writes::carried_refusal(rec, from, &was, now.as_ref(), predecessor)?
+        {
+            return Ok(Some(refusal));
+        }
+        declared.push((from.clone(), was));
+    }
     for (old, from) in placed {
-        let link = append_link(
+        let body = match declared.iter().find(|(held, _)| held == &from) {
+            Some((_, was)) => was.body("carried by the Persona's new version"),
+            None => dict([("reason", Py::str("carried by the Persona's new version"))]),
+        };
+        let link = append_link_with(
             rec,
             world,
             &from,
             replacement,
             SCOPED_TO,
-            "carried by the Persona's new version",
+            body,
             by,
             written_by,
         )?;
@@ -566,7 +616,7 @@ pub(crate) fn carry_intake_forward(
         append_link(rec, world, &link, &old, SUPERSEDES, CARRIED, by, written_by)?;
         rec.forget();
     }
-    Ok(())
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]

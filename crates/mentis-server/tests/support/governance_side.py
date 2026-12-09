@@ -163,8 +163,9 @@ def _ladder(corpus, cv, owner):
                  link={"from": owner, "to": lesson, "relation": "supports"})
     ladder_writes.edge(corpus, child, lesson, "supports", by=owner, body={"reason": "agrees"})
     # A request declined, then one open, with an ask of the owner naming the material.
-    ladder_writes.request(cv, by=agent, because="please adopt", entry=lesson, context=at,
-                          scope={"where": "here"})
+    # (No scope: a lesson does not direct how work is done, so a scope on its adoption places
+    # nothing and is refused where it is asked, delivery-fix F2.)
+    ladder_writes.request(cv, by=agent, because="please adopt", entry=lesson, context=at)
     request = corpus.links(relation="proposes", to=lesson)[-1]["id"]
     ladder_writes.owner_act(cv, lesson, "decline", {"request": request, "because": "not yet"},
                             by=owner)
