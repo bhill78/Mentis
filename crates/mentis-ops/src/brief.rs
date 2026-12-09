@@ -656,6 +656,7 @@ pub fn delivered(
         conflicts: Vec::new(),
         withheld: Vec::new(),
         knowledge_unread: None,
+        orientation_lines_cut: 0,
     };
     let mut held = Vec::new();
     for (component, delivery) in composition.components.iter().zip(deliveries) {
@@ -776,6 +777,7 @@ pub fn detailed(
         conflicts: Vec::new(),
         withheld: Vec::new(),
         knowledge_unread: None,
+        orientation_lines_cut: 0,
     };
     out.push((
         "governing",

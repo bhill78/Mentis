@@ -221,6 +221,10 @@ pub struct Composition {
     /// Everything else of the composition is whole; a caller says this to whoever reads it rather
     /// than passing the composition off as all the Brain had to offer.
     pub knowledge_unread: Option<String>,
+    /// How many post lines of the orientation component say less than their post (each is its
+    /// first line, at most 120 characters), counted where each line is made. Observability only:
+    /// nothing rendered reads it.
+    pub orientation_lines_cut: usize,
 }
 
 impl Composition {
@@ -910,6 +914,7 @@ fn composed_inner(
     }
 
     // Topic reaches composition only through orientation.
+    let mut orientation_lines_cut = 0;
     let left_out = match mode {
         ComposeMode::Frame(Frame::Oriented) => {
             let oriented =
@@ -921,6 +926,7 @@ fn composed_inner(
                 oriented.rendered,
                 "compact orientation, computed now".to_owned(),
             ));
+            orientation_lines_cut = oriented.lines_cut;
             oriented.withheld
         }
         ComposeMode::PreviewConversation {
@@ -943,6 +949,7 @@ fn composed_inner(
                 oriented.rendered,
                 "compact orientation, computed now".to_owned(),
             ));
+            orientation_lines_cut = oriented.lines_cut;
             oriented.withheld
         }
         ComposeMode::Frame(Frame::Counted) => posts_left_out(r, conversation)?,
@@ -1053,6 +1060,7 @@ fn composed_inner(
         conflicts,
         withheld,
         knowledge_unread,
+        orientation_lines_cut,
     })
 }
 

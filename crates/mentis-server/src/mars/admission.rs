@@ -151,6 +151,21 @@ fn inherited_place(
     Ok(None)
 }
 
+/// What admission counted and checked while it made the run's notes, kept for the delivery plan
+/// only: nothing of the prompt is built from it, and no text of the notes is kept.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Noted {
+    /// How many post openings the posts block shortened (`POST_OPENING`), counted where each is
+    /// cut; `None` where the block was not read.
+    pub posts_openings: Option<usize>,
+    /// Whether the reply target's opening was shortened (`OPENING`): 0 or 1; `None` where it was
+    /// not read.
+    pub reply_target_opening: Option<usize>,
+    /// The references "the work above yours" names, from the lineage items it was rendered from
+    /// (`lineage::plan_refs`): id, kind, route, required, accessibility checked.
+    pub above_refs: Vec<Py>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Authored {
     pub expectation: String,
@@ -183,6 +198,8 @@ pub struct Authored {
     /// The references `offered` names, as the door's own admission listed them (observability:
     /// the delivery plan names them; nothing of the prompt is built from this).
     pub offered_refs: Vec<String>,
+    /// What making the notes above counted and checked, for the delivery plan only.
+    pub noted: Noted,
     pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
@@ -437,24 +454,34 @@ fn read_in(
     } else {
         None
     };
-    let replying = match crate::resumption::reply_target_block(&mut rec, expectation) {
-        Ok(told) => told,
+    let mut noted = Noted::default();
+    let replying = match crate::resumption::reply_target_counted(&mut rec, expectation) {
+        Ok((told, cut)) => {
+            noted.reply_target_opening = Some(cut);
+            told
+        }
         Err(crate::artifacts::Stop::Forward(why)) => {
             eprintln!("the post {expectation} replies to is not told: it was not read ({why})");
             String::new()
         }
         Err(crate::artifacts::Stop::Write(error)) => return Err(error),
     };
-    let posts = match crate::resumption::referenced_posts_block(&mut rec, expectation) {
-        Ok(told) => told,
+    let posts = match crate::resumption::referenced_posts_counted(&mut rec, expectation) {
+        Ok((told, cut)) => {
+            noted.posts_openings = Some(cut);
+            told
+        }
         Err(crate::artifacts::Stop::Forward(why)) => {
             eprintln!("the posts {expectation} answers to are not told: not read ({why})");
             String::new()
         }
         Err(crate::artifacts::Stop::Write(error)) => return Err(error),
     };
-    let above = match crate::lineage::above_block(&mut rec, expectation) {
-        Ok(told) => told,
+    let above = match crate::lineage::above_told(&mut rec, expectation) {
+        Ok((told, items)) => {
+            noted.above_refs = crate::lineage::plan_refs(&items);
+            told
+        }
         Err(crate::artifacts::Stop::Forward(why)) => {
             eprintln!("the work above {expectation} is not told: not read ({why})");
             String::new()
@@ -698,6 +725,7 @@ fn read_in(
         required_missing,
         offered,
         offered_refs,
+        noted,
         restarted,
         previous_reply,
         by_owner,

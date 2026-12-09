@@ -159,6 +159,18 @@ def seed(root):
         elif name == "artifact_corrupt":
             path.write_bytes(b"not the bytes it was held as\n")
         cases[name] = child
+    # CR-6: openings shortened where they are made -- a referenced post over the posts block's
+    # 160 characters and a reply target over 240 -- and openings told whole.
+    long_post = cv.say(c, owner, [text("A long referenced post. " + "word " * 60)],
+                       written_by=owner)
+    short_post = cv.say(c, owner, [text("A short post.")], written_by=owner)
+    posts_cut, _ = delegate(trunk, lead, builder, "Read both posts.", detail={
+        "references": [long_post, short_post]})
+    cases["posts_cut"] = posts_cut
+    for name, target in (("reply_cut", long_post), ("reply_whole", short_post)):
+        turn = cv.say(c, owner, [text(f"Answer it ({name}).")], addressed_to=[lead],
+                      replies_to=target, written_by=owner)
+        cases[name] = cv.expect(turn, of=lead, kind="result", by=owner)
     # Asked by the owner directly: nothing above it.
     cases["owner_direct"] = trunk
 

@@ -310,6 +310,15 @@ impl Kind {
         })
     }
 
+    /// The name of the tool `route` reads it with.
+    pub(crate) fn route_name(self) -> &'static str {
+        match self {
+            Kind::Turn | Kind::Entry => "resolve",
+            Kind::Work => "history",
+            Kind::Artifact => "read_artifact",
+        }
+    }
+
     /// The route the recipient reads it with: `resolve` for a Turn or an entry
     /// (`worker_reads::resolve`), `history` with `work` for Work (`worker_reads::history`; not
     /// reach-gated, as no record read is), `read_artifact` for an artifact (the run's grant).
@@ -592,11 +601,18 @@ fn item_opening(rec: &mut Rec<'_, '_>, item: &Item) -> R<Option<String>> {
 /// "# The work above yours" for the run of `request`, as a note of its situation
 /// (`situation:above`), or "" when nothing assigned it.
 pub(crate) fn above_block(rec: &mut Rec<'_, '_>, request: &str) -> R<String> {
+    Ok(above_told(rec, request)?.0)
+}
+
+/// [`above_block`], and the references it names on their own lines, as the structured items
+/// they were rendered from (kind, route, required, the accessibility checked): what the delivery
+/// plan records of them (CR-7), never read back from the rendered text.
+pub(crate) fn above_told(rec: &mut Rec<'_, '_>, request: &str) -> R<(String, Vec<Item>)> {
     let Some(lineage) = lineage(rec, request)? else {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     };
     if !lineage.assigned() {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     }
     let owner = crate::turns::owner(rec)?;
     let is_owner = |act: &Act| owner.is_some() && act.actor == owner;
@@ -704,7 +720,30 @@ pub(crate) fn above_block(rec: &mut Rec<'_, '_>, request: &str) -> R<String> {
             }
         }
     }
-    Ok(format!("\n\n---\n{}", lines.join("\n")))
+    Ok((format!("\n\n---\n{}", lines.join("\n")), items))
+}
+
+/// The delivery plan's rows for the references "the work above yours" names: id, kind, the
+/// route that reads it (`resolve`, `history` or `read_artifact`, as the line says), whether it
+/// is required, and the accessibility checked when the section was made (`true`/`false`, or
+/// "unknown" where it could not be checked). Ids, fixed labels and flags only (A-8).
+pub(crate) fn plan_refs(items: &[Item]) -> Vec<Py> {
+    items
+        .iter()
+        .map(|item| {
+            mentis_record::pyjson::dict([
+                ("id", Py::str(&item.id)),
+                ("via", Py::str("above")),
+                ("kind", Py::str(item.kind.name())),
+                ("read", Py::str(item.kind.route_name())),
+                ("required", Py::Bool(item.required)),
+                (
+                    "accessible",
+                    item.accessible.map_or_else(|| Py::str("unknown"), Py::Bool),
+                ),
+            ])
+        })
+        .collect()
 }
 
 /// What the run carrying `expectation` is told of the work above it, and why it may not start
@@ -732,7 +771,45 @@ pub fn told_above(
 
 #[cfg(test)]
 mod tests {
-    use super::quoted;
+    use super::{Item, Kind, plan_refs, quoted};
+    use mentis_record::pyjson::Py;
+
+    /// CR-7: the plan's work-above references come from the items the section was rendered
+    /// from, each with its own route, kind, required flag and the accessibility checked.
+    #[test]
+    fn the_plan_names_each_reference_above_with_its_own_route() {
+        let item = |id: &str, kind, required, accessible| Item {
+            id: id.into(),
+            kind,
+            required,
+            request: "opr-parent".into(),
+            accessible,
+            why_not: None,
+        };
+        let got = plan_refs(&[
+            item("ent-aaaaaaaaaaaa", Kind::Entry, true, Some(true)),
+            item("opr-bbbbbbbbbbbb", Kind::Work, false, Some(false)),
+            item("adm-cccccccccccc", Kind::Artifact, true, Some(true)),
+            item("ent-dddddddddddd", Kind::Turn, true, None),
+        ]);
+        let field = |i: usize, k: &str| got[i].get(k).cloned();
+        let expected = [
+            ("ent-aaaaaaaaaaaa", "entry", "resolve", true, Py::Bool(true)),
+            ("opr-bbbbbbbbbbbb", "work", "history", false, Py::Bool(false)),
+            ("adm-cccccccccccc", "artifact", "read_artifact", true, Py::Bool(true)),
+            ("ent-dddddddddddd", "post", "resolve", true, Py::str("unknown")),
+        ];
+        assert_eq!(got.len(), expected.len());
+        for (i, (id, kind, read, required, accessible)) in expected.into_iter().enumerate() {
+            assert_eq!(field(i, "id"), Some(Py::str(id)));
+            assert_eq!(field(i, "via"), Some(Py::str("above")));
+            assert_eq!(field(i, "kind"), Some(Py::str(kind)));
+            assert_eq!(field(i, "read"), Some(Py::str(read)), "{id}");
+            assert_eq!(field(i, "required"), Some(Py::Bool(required)));
+            assert_eq!(field(i, "accessible"), Some(accessible));
+        }
+        assert!(plan_refs(&[]).is_empty());
+    }
 
     #[test]
     fn quoting_ends_a_line_at_every_line_ending() {

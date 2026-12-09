@@ -78,6 +78,9 @@ pub(crate) struct Oriented {
     pub rendered: String,
     /// How many earlier posts the brief does not show.
     pub withheld: usize,
+    /// How many post lines shown say less than their post (its first line, at most `LINE`
+    /// characters): counted where the line is made, the rendered text unchanged.
+    pub lines_cut: usize,
 }
 
 /// One post as `orientation`'s `render` gives it, said in one line.
@@ -89,6 +92,11 @@ struct Shown {
 }
 
 impl Shown {
+    /// Whether `line` says less than the post said (`first_line` keeps one line of `LINE`).
+    fn cut(&self) -> bool {
+        python::first_line(&self.said, LINE) != python::strip(&self.said)
+    }
+
     /// `_render_orientation`'s `say`.
     fn line(&self) -> String {
         let said = python::first_line(&self.said, LINE);
@@ -680,6 +688,7 @@ pub(crate) fn orientation_with(
     };
 
     let mut lines = vec![format!("Conversation: {name} ({conversation})")];
+    let mut lines_cut = 0;
     if !about.is_empty() {
         lines.push(python::first_line(&about, 300));
     }
@@ -690,7 +699,10 @@ pub(crate) fn orientation_with(
     if let Some((post, target)) = &carried {
         lines.push(format!("The post you are carrying ({post}) replies to:"));
         lines.push(match shown(r, target)? {
-            Some(row) => row.line(),
+            Some(row) => {
+                lines_cut += usize::from(row.cut());
+                row.line()
+            }
             None => format!("  {target} ?: (not available)"),
         });
     }
@@ -699,10 +711,12 @@ pub(crate) fn orientation_with(
     }
     for id in &reply_context_ids {
         let row = shown(r, id)?.ok_or_else(|| not_owned("a post that moved while it was read"))?;
+        lines_cut += usize::from(row.cut());
         lines.push(format!("{}   [answered from another topic]", row.line()));
     }
     for id in &recent {
         let row = shown(r, id)?.ok_or_else(|| not_owned("a post that moved while it was read"))?;
+        lines_cut += usize::from(row.cut());
         lines.push(row.line());
     }
     if withheld > 0 {
@@ -786,6 +800,7 @@ pub(crate) fn orientation_with(
     Ok(Oriented {
         rendered: lines.join("\n"),
         withheld,
+        lines_cut,
     })
 }
 
