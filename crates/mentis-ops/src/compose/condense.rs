@@ -55,6 +55,9 @@ pub struct Delivery {
     pub why: String,
     /// The work's words that met the condition.
     pub met_by: Vec<String>,
+    /// The placement link whose declared level decided this, when one did (observability: the
+    /// delivery plan names the link instead of copying its condition).
+    pub link: Option<String>,
     /// The projects it is written for, when that is why it goes by reference.
     pub projects: Vec<String>,
 }
@@ -66,6 +69,7 @@ impl Delivery {
             condition,
             why: why.into(),
             met_by: Vec::new(),
+            link: None,
             projects: Vec::new(),
         }
     }
@@ -156,7 +160,7 @@ fn placement_delivery(
     r: &mut Reader<'_>,
     entry: &str,
     place: &str,
-) -> Result<Option<(Py, Option<Py>)>, OpError> {
+) -> Result<Option<(Py, Option<Py>, String)>, OpError> {
     if entry.is_empty() || place.is_empty() {
         return Ok(None);
     }
@@ -187,7 +191,11 @@ fn placement_delivery(
     };
     Ok(match newest.body.get("delivery") {
         None | Some(Py::None) => None,
-        Some(delivery) => Some((delivery.clone(), newest.body.get("when").cloned())),
+        Some(delivery) => Some((
+            delivery.clone(),
+            newest.body.get("when").cloned(),
+            newest.id.clone(),
+        )),
     })
 }
 
@@ -236,14 +244,16 @@ fn delivery(
         ));
     }
     // 5. WHAT THE PLACEMENT DECLARES.
-    let Some((level, when)) = placement_delivery(r, id, &c.scope)? else {
+    let Some((level, when, link)) = placement_delivery(r, id, &c.scope)? else {
         return Ok(Delivery::of(
             Level::Full,
             None,
             "its placement declares no delivery, so it is delivered in full, as before",
         ));
     };
-    match level.as_str() {
+    // Decided in a closure so every early answer below still names the link that decided it.
+    let decided = (|| -> Result<Delivery, OpError> {
+        match level.as_str() {
         Some("full") => Ok(Delivery::of(Level::Full, None, "placed with delivery full")),
         Some("reference") => Ok(Delivery::of(
             Level::Reference,
@@ -309,7 +319,12 @@ fn delivery(
             ))
         }
         None => Err(not_owned("a delivery level that is not text")),
-    }
+        }
+    })();
+    decided.map(|mut decided| {
+        decided.link = Some(link);
+        decided
+    })
 }
 
 /// `_out_of_projects`: by reference when the entry's `projects` do not cover this work.
@@ -381,13 +396,28 @@ fn out_of_projects(
     Ok(Some(out))
 }
 
-/// `render`: what the run reads.
-pub fn render(composition: &Composition, deliveries: &[Delivery]) -> Result<String, OpError> {
-    let mut blocks = Vec::new();
-    let mut referenced = Vec::new();
+/// The group a reference-level component is listed in: the one closing line
+/// "Also standing, by reference: ..." that names several ids.
+pub const REFERENCE_GROUP: &str = "also-standing-by-reference";
+
+/// What one component renders as in [`render`]: its own block, or its entry in the closing
+/// reference line (`group` is then [`REFERENCE_GROUP`]). The text is exactly what `render` joins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub text: String,
+    pub group: Option<&'static str>,
+}
+
+/// `rendered_pieces`: per component, in the composition's order, what [`render`] puts in the
+/// run's prompt for it. Observability only: `render` is built from these, so they cannot drift.
+pub fn render_pieces(
+    composition: &Composition,
+    deliveries: &[Delivery],
+) -> Result<Vec<Piece>, OpError> {
+    let mut pieces = Vec::new();
     for (c, d) in composition.components.iter().zip(deliveries) {
         let id = c.source_id.as_deref().unwrap_or("None");
-        match d.level {
+        pieces.push(match d.level {
             Level::Reference if !d.projects.is_empty() => {
                 let about = python::words(&c.about).collect::<Vec<_>>().join(" ");
                 let mut lead = if c.title.is_empty() {
@@ -401,33 +431,58 @@ pub fn render(composition: &Composition, deliveries: &[Delivery]) -> Result<Stri
                 {
                     lead.push_str(&format!(" — {about}"));
                 }
-                blocks.push(format!(
-                    "[governs · {} · by reference] {lead}. Written for {}, which this work is \
-                     not shown to be; if it is, read it in full with resolve(\"{id}\") before \
-                     acting under it. (reference: {id})",
-                    c.source_kind,
-                    d.projects.join(", ")
-                ));
+                Piece {
+                    text: format!(
+                        "[governs · {} · by reference] {lead}. Written for {}, which this work is \
+                         not shown to be; if it is, read it in full with resolve(\"{id}\") before \
+                         acting under it. (reference: {id})",
+                        c.source_kind,
+                        d.projects.join(", ")
+                    ),
+                    group: None,
+                }
             }
-            Level::Reference => referenced.push(if c.title.is_empty() {
-                id.to_owned()
-            } else {
-                format!("{id} ({})", c.title)
-            }),
+            Level::Reference => Piece {
+                text: if c.title.is_empty() {
+                    id.to_owned()
+                } else {
+                    format!("{id} ({})", c.title)
+                },
+                group: Some(REFERENCE_GROUP),
+            },
             Level::Conditional => {
                 let lead = if c.title.is_empty() {
                     "Applies".to_owned()
                 } else {
                     format!("{} — applies", c.title)
                 };
-                blocks.push(format!(
-                    "[governs · {} · conditional] {lead} when: {}. Read it in full with \
-                     resolve(\"{id}\") before acting under it. (reference: {id})",
-                    c.source_kind,
-                    d.condition.as_deref().unwrap_or("None")
-                ));
+                Piece {
+                    text: format!(
+                        "[governs · {} · conditional] {lead} when: {}. Read it in full with \
+                         resolve(\"{id}\") before acting under it. (reference: {id})",
+                        c.source_kind,
+                        d.condition.as_deref().unwrap_or("None")
+                    ),
+                    group: None,
+                }
             }
-            Level::Full => blocks.push(c.rendered()?),
+            Level::Full => Piece {
+                text: c.rendered()?,
+                group: None,
+            },
+        });
+    }
+    Ok(pieces)
+}
+
+/// `render`: what the run reads.
+pub fn render(composition: &Composition, deliveries: &[Delivery]) -> Result<String, OpError> {
+    let mut blocks = Vec::new();
+    let mut referenced = Vec::new();
+    for piece in render_pieces(composition, deliveries)? {
+        match piece.group {
+            Some(_) => referenced.push(piece.text),
+            None => blocks.push(piece.text),
         }
     }
     if !referenced.is_empty() {

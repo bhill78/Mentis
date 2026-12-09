@@ -114,6 +114,9 @@ def test_a_child_with_an_activity_is_given_its_step(world, flow):
     # ...and how much of it crossed, and why (the condensation level)
     assert [s.pop("level") for s in step] == ["full"]
     assert all(s.pop("level_why") for s in step)
+    # ...and what it rendered as, by size and digest only (delivery observability, O2)
+    assert all(s.pop("rendered_chars") > 0 for s in step)
+    assert all(len(s.pop("rendered_sha256")) == 64 for s in step)
     assert step == [{"source_kind": "workflow", "source_id": flow["entry"],
                      "scope": "invocation:named", "supplied_as": "governance",
                      "tier": "governing", "activity": label,

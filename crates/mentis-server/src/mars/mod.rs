@@ -50,6 +50,8 @@ pub mod holds;
 pub mod links;
 pub mod machine;
 pub mod managed;
+pub mod manifest;
+pub mod observe;
 pub mod mode;
 pub mod model;
 pub mod node;
@@ -351,6 +353,10 @@ pub struct NativeOutcome {
     pub clock: OutcomeClock,
     /// What this run was told of its tooling (`tooling::effective`), once its session opened.
     pub tooling: Option<Value>,
+    /// THE PROMPT AS HANDED TO MARS (delivery observability): its digest, bytes and characters,
+    /// whether the transport took it, and whether its `prompt-sent` receipt was written. `None`
+    /// where no prompt was handed over.
+    pub sent: Option<Value>,
 }
 
 pub enum NativeOpen {
@@ -456,6 +462,8 @@ pub struct NativeSession {
     outcome: NativeOutcome,
     cleanup_timeout: std::time::Duration,
     cancel: Cancellation,
+    /// Called once the prompt is handed to the transport: appends the run's sent receipt.
+    on_sent: Option<observe::SentHook>,
 }
 
 impl NativeSession {
@@ -466,6 +474,11 @@ impl NativeSession {
     /// Keep what this run is told of its tooling with its outcome.
     pub fn set_tooling(&mut self, tooling: Value) {
         self.outcome.tooling = Some(tooling);
+    }
+
+    /// What to call once the prompt has been handed to the transport (`observe::receipt_hook`).
+    pub fn set_on_sent(&mut self, hook: observe::SentHook) {
+        self.on_sent = Some(hook);
     }
 
     /// Refuse delivery after the caller's durable gate. No prompt is sent.
@@ -550,7 +563,35 @@ impl NativeSession {
         };
         self.outcome.delivery.state = DeliveryState::Sent;
         self.outcome.delivery.sent_at = Some(now());
-        self.link.take(self.client.id, prompt);
+        let taken = self.link.take(self.client.id, prompt);
+        // THE SEND BOUNDARY (A-1): the request is handed to the transport. Only then, and only
+        // when the transport took it, is the receipt appended; the digest is kept either way.
+        self.outcome.sent = Some(if taken {
+            let mut sent = match self.on_sent.take() {
+                Some(hook) => {
+                    let prompt = spec.prompt.as_str();
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(prompt)))
+                        .unwrap_or_else(|_| {
+                            let mut sent = observe::sent_digest(prompt);
+                            sent["receipt"] = json!("failed");
+                            sent["receipt_error"] = json!("the receipt hook panicked");
+                            sent
+                        })
+                }
+                None => {
+                    let mut sent = observe::sent_digest(&spec.prompt);
+                    sent["receipt"] = json!("none");
+                    sent
+                }
+            };
+            sent["transport"] = json!("taken");
+            sent
+        } else {
+            let mut sent = observe::sent_digest(&spec.prompt);
+            sent["receipt"] = json!("not-written");
+            sent["transport"] = json!("refused");
+            sent
+        });
         observe_delivery(&mut spec.on_delivery, &self.outcome.delivery);
         NativeTurn {
             session: self,
@@ -1484,6 +1525,7 @@ impl Mars {
             channel_truncated: 0,
             retention_truncated: 0,
             tooling: None,
+            sent: None,
             clock: OutcomeClock {
                 perform_called: Some(perform_called),
                 started: Some(started),
@@ -1640,6 +1682,7 @@ impl Mars {
         };
         outcome.delivery.state = DeliveryState::Prepared;
         NativeOpen::Ready(NativeSession {
+            on_sent: None,
             link,
             client,
             receiver,
@@ -1717,7 +1760,9 @@ impl Mars {
             return;
         };
         match self.target(client, &mut message) {
-            Target::Local => local.take(client, message),
+            Target::Local => {
+                local.take(client, message);
+            }
             Target::Remote(link) => {
                 if !touched.iter().any(|held| Arc::ptr_eq(held, &link)) {
                     if !link.add_client(client, sender.clone()) {
@@ -2429,8 +2474,9 @@ impl Link {
         self.node != LOCAL
     }
 
-    fn send_mars(&self, line: String) {
-        let _ = self.to_mars.send(line);
+    /// Whether the line was handed to the link's writer (its transport).
+    fn send_mars(&self, line: String) -> bool {
+        self.to_mars.send(line).is_ok()
     }
 
     fn send_client(state: &State, client: u64, line: String) {
@@ -2505,14 +2551,16 @@ impl Link {
         result
     }
 
-    /// One message from relay client `client`, which goes to this node.
-    fn take(&self, client: u64, mut message: serde_json::Map<String, Value>) {
+    /// One message from relay client `client`, which goes to this node. `false` only where a
+    /// request bound for MARS could not be handed to the link's writer (its transport is gone).
+    fn take(&self, client: u64, mut message: serde_json::Map<String, Value>) -> bool {
         let method = message
             .get("method")
             .and_then(Value::as_str)
             .map(str::to_owned);
         let id = message.get("id").cloned();
         let mut state = self.lock();
+        let mut handed = true;
         match (method, id) {
             (Some(method), Some(id)) if method == "initialize" => match &mut state.init {
                 Init::Done(result) => {
@@ -2530,12 +2578,14 @@ impl Link {
                 Self::send_client(&state, client, line);
             }
             (Some(method), Some(id)) => {
-                self.forward_request(&mut state, Some(client), id, method, message, None);
+                handed = self.forward_request(&mut state, Some(client), id, method, message, None);
             }
             (Some(method), None) if method == "_mentis/live" => {
                 say("relay: retired _mentis/live notification ignored");
             }
-            (Some(_), None) => self.send_mars(Value::Object(message).to_string()),
+            (Some(_), None) => {
+                self.send_mars(Value::Object(message).to_string());
+            }
             (None, Some(id)) => {
                 if let Some(ask) = state.asks.remove(&id.to_string()) {
                     if ask.method == "session/request_permission"
@@ -2577,6 +2627,7 @@ impl Link {
             }
             (None, None) => {}
         }
+        handed
     }
 
     fn forward_request(
@@ -2587,7 +2638,7 @@ impl Link {
         method: String,
         mut message: serde_json::Map<String, Value>,
         reply: Option<oneshot::Sender<Value>>,
-    ) {
+    ) -> bool {
         let mut instance = None;
         if method == "session/new"
             && let Some(meta) = message
@@ -2622,7 +2673,7 @@ impl Link {
             },
         );
         message.insert("id".into(), json!(ours));
-        self.send_mars(Value::Object(message).to_string());
+        self.send_mars(Value::Object(message).to_string())
     }
 
     /// One message from MARS.
@@ -4107,6 +4158,7 @@ mod tests {
             channel_truncated: 0,
             retention_truncated: 0,
             tooling: None,
+            sent: None,
             clock: Default::default(),
         }
     }

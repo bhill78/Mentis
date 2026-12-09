@@ -8114,7 +8114,7 @@ class Conversations:
         why" is answered by the record rather than by recomputing it. Absent
         (no condensation) leaves the rows exactly as before.
         """
-        from mentis.conversation.condense import recorded
+        from mentis.conversation.condense import recorded, rendered_record
         sources = composition.sources()
         # Delivery uses a boundary execution id, while operational starts use
         # a MARS instance id. Preserve the known request on the source evidence
@@ -8123,7 +8123,12 @@ class Conversations:
             sources = [{**row, "for_expectation": execution.for_expectation}
                        for row in sources]
         if deliveries:
-            levels = {(d.component.source_id, d.component.scope): recorded(d)
+            # AND WHAT EACH RENDERED AS, by size and digest (`rendered_record`):
+            # so the record says how much of each crossed, never the text.
+            rendered = rendered_record(deliveries)
+            levels = {(d.component.source_id, d.component.scope):
+                      {**recorded(d), **rendered[(d.component.source_id,
+                                                  d.component.scope)]}
                       for d in deliveries}
             sources = [{**row, **levels.get((row["source_id"], row["scope"]),
                                             {})}

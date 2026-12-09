@@ -173,6 +173,9 @@ pub struct Authored {
     pub posts: String,
     /// The artifacts it may read, as a note of the prompt (`_offer`), or empty.
     pub offered: String,
+    /// The references `offered` names, as the door's own admission listed them (observability:
+    /// the delivery plan names them; nothing of the prompt is built from this).
+    pub offered_refs: Vec<String>,
     pub restarted: Option<Restarted>,
     pub previous_reply: Option<PreviousReply>,
     pub by_owner: bool,
@@ -654,6 +657,7 @@ fn read_in(
         objects,
         posts,
         offered,
+        offered_refs: offered_refs.clone().unwrap_or_default(),
         restarted,
         previous_reply,
         by_owner,

@@ -917,6 +917,31 @@ pub fn with_tooling(prompt: &str, told: &str) -> String {
     }
 }
 
+/// [`with_tooling`], with the prompt's spans following the insertion (`tooling`, and the split
+/// that sets it off). The text is exactly `with_tooling`'s.
+pub fn with_tooling_traced(
+    prompt: &str,
+    told: &str,
+    manifest: Option<&mut super::manifest::Manifest>,
+) -> String {
+    let out = with_tooling(prompt, told);
+    if let Some(manifest) = manifest {
+        match prompt.rfind("\n# Before you return") {
+            Some(at) => manifest.inserted(
+                &out,
+                at + 1,
+                &[("tooling", told.len()), ("split", "\n\n---\n\n".len())],
+            ),
+            None => manifest.inserted(
+                &out,
+                prompt.len(),
+                &[("split", "\n\n---\n".len()), ("tooling", told.len())],
+            ),
+        }
+    }
+    out
+}
+
 fn hard_secret(name: &str) -> bool {
     let name = name.to_lowercase();
     super::permissions::HARD_SECRET_GLOBS.iter().any(|pattern| {

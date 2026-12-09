@@ -551,6 +551,17 @@ fn act_on(
         .count();
     let (basis, what, resumed_from, ask_now) = match &stall {
         Stall::Abandoned(start) => {
+            // WHETHER ITS PROMPT WAS SENT (A-1): only a `prompt-sent` receipt says so; without
+            // one, a run that started may or may not have been handed its prompt.
+            let sent = if rec
+                .children(&start.id)?
+                .iter()
+                .any(|a| a.is(crate::mars::observe::PROMPT_SENT))
+            {
+                "sent"
+            } else {
+                "uncertain"
+            };
             // Its end, recorded once: the process that held it has ended.
             act_at(
                 rec,
@@ -567,6 +578,8 @@ fn act_on(
                 pyjson::dict([
                     ("terminal", Py::str("interrupted")),
                     ("supervisor", Py::Bool(true)),
+                    ("sent", Py::str(sent)),
+                    ("retrieval", crate::retrieval::lost()),
                     (
                         "causes",
                         crate::dependency::causes("environment", SYSTEM, &[&start.id]),

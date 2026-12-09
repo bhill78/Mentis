@@ -50,8 +50,8 @@ const CONVERSATION_MATERIAL: [&str; 20] = [
 /// `PEOPLE`.
 const PEOPLE: [&str; 4] = ["participant", "persona", "participates-in", "designated-as"];
 
-/// `RUN_ONLY_ACTS`.
-const RUN_ONLY_ACTS: [&str; 2] = ["operation-answered", "consent-set"];
+/// `RUN_ONLY_ACTS`: a run's permission answers, consent changes and `prompt-sent` receipts.
+const RUN_ONLY_ACTS: [&str; 3] = ["operation-answered", "consent-set", "prompt-sent"];
 
 /// `_TO_CONVERSATION`.
 const TO_CONVERSATION: [&str; 4] = [

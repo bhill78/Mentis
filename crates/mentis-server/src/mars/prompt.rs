@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::admission::{Authored, PreviousReply, Restarted};
 use super::managed::canonical;
+use super::manifest::{Manifest, Traced};
 use super::prompt_text::{CLOSING_INSTRUCTION, RENDERER_BRIEF, RESUME_NOTICE};
 
 const SPLIT: &str = "\n\n---\n\n";
@@ -21,6 +22,13 @@ pub struct Composition {
     pub prepared_payloads: Py,
     /// WHAT "# Your task" HOLDS, as a receipt recorded on the run's start ([`task_record`]).
     pub task: Py,
+    /// Where each byte of `full` came from ([`super::manifest`]), built beside it.
+    pub full_manifest: Manifest,
+    /// The same of `continuation`.
+    pub continuation_manifest: Option<Manifest>,
+    /// What assembly itself shortened, counted where it happens: the restored request and reply
+    /// (0 or 1 each, where restored) and the checklist items the closing block leaves out.
+    pub cuts: Py,
 }
 
 pub fn compose(authored: &Authored) -> Result<Composition, String> {
@@ -58,11 +66,15 @@ pub fn compose_with(
     let work = restarted.as_deref().unwrap_or(work);
     let done_when = governing.and_then(|composed| composed.done_when.as_deref());
     let task = task_block(work, done_when, &authored.replying);
+    let traced_task = traced_task_block(work, done_when, &authored.replying);
     let mut governance = Vec::new();
+    // THE SAME PIECES, LABELLED (observability only: the strings above are what is sent).
+    let mut traced_governance: Vec<Traced> = Vec::new();
     let mut delivered = Vec::new();
     if let Some(composed) = governing {
         if !composed.rendered.is_empty() {
             governance.push(composed.rendered.clone());
+            traced_governance.push(one("governance", &composed.rendered));
         }
         delivered = composed.delivered.clone();
     }
@@ -83,6 +95,10 @@ pub fn compose_with(
             rendered_body(&component.body),
             component.id
         ));
+        traced_governance.push(one(
+            "governance_fallback",
+            governance.last().map(String::as_str).unwrap_or_default(),
+        ));
         if component.governs {
             delivered.push(component.id.clone());
         }
@@ -90,9 +106,17 @@ pub fn compose_with(
     // THE RUN'S SITUATION, not its governance: told again, as it stands now, to a resumed
     // session. Each note opens with its own rule, as Python's dispatcher appends them.
     let mut situation = String::new();
+    let mut traced_situation = Traced::new();
     if let Some(managed) = authored.managed.as_ref() {
         situation.push_str("\n\n---\n");
         situation.push_str(&magnet_context(managed, &authored.managed_opens));
+        traced_situation.push(
+            "situation:managed",
+            &format!(
+                "\n\n---\n{}",
+                magnet_context(managed, &authored.managed_opens)
+            ),
+        );
     }
     // THE OBJECTS ITS REQUEST REFERENCES, then THE POSTS DELEGATED WORK ANSWERS TO, where
     // Python tells them: before its permissions.
@@ -103,26 +127,44 @@ pub fn compose_with(
     if let Some(note) = authored.follow_up_note.as_deref() {
         situation.push_str(note);
     }
+    traced_situation.push("situation:objects", &authored.objects);
+    traced_situation.push("situation:posts", &authored.posts);
+    traced_situation.push("situation:offered", &authored.offered);
+    if let Some(note) = authored.follow_up_note.as_deref() {
+        traced_situation.push("situation:follow_up", note);
+    }
     // A CHANGED WORKFLOW IS SAID WITH WHAT IT DID NOT CHANGE, beside the governance.
     if let Some(changed) = authored.workflow_line.as_ref() {
         governance.push(changed.clone());
+        traced_governance.push(one("situation:workflow_line", changed));
     }
     let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
+    let mut traced_notes = Traced::joined(&traced_governance, "\n\n", "joint");
+    traced_notes.append(&traced_situation);
+    let (lo, hi) = unruled_window(&traced_notes.text);
+    let traced_notes = traced_notes.window(lo, hi);
     let closing = closing_block(work, done_when);
     let mut sections = vec![task.clone()];
-    if authored.resumed_from.is_some() || authored.restarted.is_some() {
+    let mut traced_sections = vec![traced_task.clone()];
+    let restored = authored.resumed_from.is_some() || authored.restarted.is_some();
+    if restored {
         sections.push(restoration(
             original,
             &authored.turn,
             authored.previous_reply.as_ref(),
         ));
+        traced_sections.push(one("restoration", sections.last().map(String::as_str).unwrap_or_default()));
     }
     if !notes.is_empty() {
         sections.push(notes);
+        traced_sections.push(traced_notes);
     }
     sections.push(format!("{REPLY_HEADING}\n\n{RENDERER_BRIEF}"));
+    traced_sections.push(one("reply_brief", sections.last().map(String::as_str).unwrap_or_default()));
     sections.push(closing.clone());
+    traced_sections.push(one("closing", &closing));
     let full = sections.join(SPLIT);
+    let full_manifest = Traced::joined(&traced_sections, SPLIT, "split").manifest;
     let digest = hex(Sha256::digest(full.as_bytes()).as_slice());
     let continuation = authored.resumed_from.as_ref().map(|_| {
         let notice = match request_pointer(&authored.turn, original) {
@@ -144,6 +186,27 @@ pub fn compose_with(
         current.push(closing.clone());
         current.join(SPLIT)
     });
+    let continuation_manifest = authored.resumed_from.as_ref().map(|_| {
+        let mut notice = one("resume_notice", RESUME_NOTICE);
+        if let Some(pointer) = request_pointer(&authored.turn, original) {
+            notice.push("joint", "\n\n");
+            notice.push("request_pointer", &pointer);
+        }
+        let mut authority = one("authority", &authority_text(&authored.authority));
+        if let Some(changed) = authored.workflow_line.as_deref() {
+            authority.push("joint", "\n\n");
+            authority.push("situation:workflow_line", changed);
+        }
+        let mut current = vec![notice, traced_task.clone(), authority];
+        let (lo, hi) = unruled_window(&traced_situation.text);
+        let told = traced_situation.window(lo, hi);
+        let (lo, hi) = trim_window(&told.text);
+        if lo < hi {
+            current.push(told.window(lo, hi));
+        }
+        current.push(one("closing", &closing));
+        Traced::joined(&current, SPLIT, "split").manifest
+    });
     let continuation_digest = continuation
         .as_ref()
         .map(|text| Py::str(hex(Sha256::digest(text.as_bytes()).as_slice())))
@@ -154,7 +217,31 @@ pub fn compose_with(
     } else {
         "request"
     };
+    let checklist = checklist_items(work).len();
+    let mut cuts = pyjson::dict([(
+        "closing_checklist",
+        Py::int(checklist.saturating_sub(CLOSING_ITEMS_MAX)),
+    )]);
+    if restored {
+        let asked = original.trim_matches(python_space);
+        cuts.set(
+            "restoration_request",
+            Py::int(usize::from(asked.chars().count() > RESTORED_REQUEST_MAX)),
+        );
+        let reply = authored
+            .previous_reply
+            .as_ref()
+            .filter(|reply| !reply.text.is_empty())
+            .map(|reply| reply.text.chars().count() > RESTORED_REPLY_MAX);
+        cuts.set(
+            "restoration_reply",
+            reply.map_or(Py::None, |cut| Py::int(usize::from(cut))),
+        );
+    }
     Ok(Composition {
+        full_manifest,
+        continuation_manifest,
+        cuts,
         task: task_record(work, &authored.turn, source),
         full,
         continuation,
@@ -175,6 +262,49 @@ fn restarted_work(restarted: &Restarted, work: &str) -> String {
         told.push_str(&restarted.shown.join("\n"));
     }
     told
+}
+
+/// One labelled piece.
+fn one(label: &'static str, piece: &str) -> Traced {
+    let mut traced = Traced::new();
+    traced.push(label, piece);
+    traced
+}
+
+/// [`task_block`], labelled: the heading and work (`task`), the post replied to
+/// (`reply_target`) and the step's `Done when` (`done_when`).
+fn traced_task_block(work: &str, done_when: Option<&str>, replying: &str) -> Traced {
+    let mut block = one("task", &format!("# Your task\n\n{}", work.trim_matches('\n')));
+    if !replying.is_empty() {
+        block.push(
+            "reply_target",
+            &format!("\n\n{}", replying.trim_matches('\n')),
+        );
+    }
+    if let Some(done_when) = done_when {
+        block.push("done_when", &format!("\n\nDone when: {done_when}"));
+    }
+    block
+}
+
+/// Where [`unruled`] keeps `notes`: the byte window `[lo, hi)` it returns.
+fn unruled_window(notes: &str) -> (usize, usize) {
+    let lo = notes.len() - notes.trim_start_matches('\n').len();
+    let hi = notes.trim_end_matches('\n').len();
+    if lo >= hi {
+        return (0, 0);
+    }
+    match notes[lo..hi].strip_prefix("---\n") {
+        Some(rest) => (hi - rest.trim_start_matches('\n').len(), hi),
+        None => (lo, hi),
+    }
+}
+
+/// Where `str::trim` keeps `text`.
+fn trim_window(text: &str) -> (usize, usize) {
+    let lo = text.len() - text.trim_start().len();
+    let hi = text.trim_end().len();
+    if lo >= hi { (0, 0) } else { (lo, hi) }
 }
 
 /// Appended notes without the rule that opens the first of them (`payload.strip("\n")`).
@@ -256,8 +386,11 @@ fn python_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// `dispatch._closing_block`: what to check before returning, and how to claim an outcome.
-fn closing_block(work: &str, done_when: Option<&str>) -> String {
+/// How many of the work's own checklist items the closing block restates.
+const CLOSING_ITEMS_MAX: usize = 10;
+
+/// The work's own checklist items, as the closing block reads them.
+fn checklist_items(work: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let mut fenced = false;
     for line in python_lines(work) {
@@ -274,6 +407,12 @@ fn closing_block(work: &str, done_when: Option<&str>) -> String {
             items.push(stripped);
         }
     }
+    items
+}
+
+/// `dispatch._closing_block`: what to check before returning, and how to claim an outcome.
+fn closing_block(work: &str, done_when: Option<&str>) -> String {
+    let items = checklist_items(work);
     let mut lines = vec!["# Before you return".to_owned(), String::new()];
     if !items.is_empty() || done_when.is_some() {
         lines.push(
@@ -283,11 +422,16 @@ fn closing_block(work: &str, done_when: Option<&str>) -> String {
         if let Some(done_when) = done_when {
             lines.push(format!("Done when: {done_when}"));
         }
-        lines.extend(items.iter().take(10).map(|item| (*item).to_owned()));
-        if items.len() > 10 {
+        lines.extend(
+            items
+                .iter()
+                .take(CLOSING_ITEMS_MAX)
+                .map(|item| (*item).to_owned()),
+        );
+        if items.len() > CLOSING_ITEMS_MAX {
             lines.push(format!(
                 "(and {} more under \"# Your task\")",
-                items.len() - 10
+                items.len() - CLOSING_ITEMS_MAX
             ));
         }
     } else {
@@ -606,11 +750,21 @@ pub fn add_consent(prompt: &mut String, notes: &str) {
     if notes.is_empty() {
         return;
     }
+    let (at, bare) = consent_insertion(prompt);
+    if bare {
+        prompt.insert_str(at, &format!("{SPLIT}{}", unruled(notes)));
+    } else {
+        prompt.insert_str(at, notes);
+    }
+}
+
+/// Where [`add_consent`] puts the notes, and whether they open their own section there (`true`:
+/// a rule-less section after a split). With nowhere to put them before, they are appended.
+fn consent_insertion(prompt: &str) -> (usize, bool) {
     let reply = format!("{SPLIT}{REPLY_HEADING}");
     let closing = format!("{SPLIT}# Before you return");
     let Some(at) = prompt.rfind(&reply).or_else(|| prompt.rfind(&closing)) else {
-        prompt.push_str(notes);
-        return;
+        return (prompt.len(), false);
     };
     // With no note yet, the first one opens its own section without its rule.
     let section = prompt[..at]
@@ -623,11 +777,63 @@ pub fn add_consent(prompt: &mut String, notes: &str) {
     ]
     .iter()
     .any(|opening| section.starts_with(opening));
-    if bare {
-        prompt.insert_str(at, &format!("{SPLIT}{}", unruled(notes)));
-    } else {
-        prompt.insert_str(at, notes);
+    (at, bare)
+}
+
+/// [`add_consent`] of `pieces` (the notes in order, each labelled: `consent`, `leases`, `owed`),
+/// with `manifest` following the change. The prompt changes exactly as `add_consent` changes it.
+pub fn add_consent_traced(
+    prompt: &mut String,
+    manifest: &mut Manifest,
+    pieces: &[(&'static str, &str)],
+) {
+    let notes: String = pieces.iter().map(|(_, piece)| *piece).collect();
+    if notes.is_empty() {
+        return;
     }
+    let (at, bare) = consent_insertion(prompt);
+    let mut traced = Traced::new();
+    for (label, piece) in pieces {
+        traced.push(label, piece);
+    }
+    add_consent(prompt, &notes);
+    let mut inserted: Vec<(&'static str, usize)> = Vec::new();
+    let kept = if bare {
+        inserted.push(("split", SPLIT.len()));
+        let (lo, hi) = unruled_window(&traced.text);
+        traced.window(lo, hi)
+    } else {
+        traced
+    };
+    inserted.extend(
+        kept.manifest
+            .spans
+            .iter()
+            .map(|span| (span.label, span.end - span.start)),
+    );
+    manifest.inserted(prompt, at, &inserted);
+}
+
+/// [`fit_prompt`], with `manifest` following the wrapping when it wraps: the note before
+/// (`fit_head`) and the pointer after (`fit_tail`), each set off by a split.
+pub fn fit_prompt_traced(
+    prompt: &mut String,
+    manifest: &mut Manifest,
+    window: Option<(u64, &str)>,
+    model: Option<&str>,
+    turn: &str,
+) -> Option<Py> {
+    let before = prompt.len();
+    let judged = fit_prompt(prompt, window, model, turn);
+    if prompt.len() != before {
+        // `{head}{SPLIT}{prompt}{SPLIT}{tail}`: the head holds no split.
+        let head = prompt.find(SPLIT).unwrap_or_default();
+        let tail = prompt.len() - head - 2 * SPLIT.len() - before;
+        manifest.inserted(prompt, 0, &[("fit_head", head), ("split", SPLIT.len())]);
+        let at = head + SPLIT.len() + before;
+        manifest.inserted(prompt, at, &[("split", SPLIT.len()), ("fit_tail", tail)]);
+    }
+    judged
 }
 
 pub fn payload_digests(full: &str, continuation: Option<&str>) -> Py {
@@ -688,6 +894,7 @@ mod tests {
             objects: String::new(),
             posts: String::new(),
             offered: String::new(),
+            offered_refs: Vec::new(),
             restarted: None,
             previous_reply: None,
             by_owner: true,
@@ -970,5 +1177,184 @@ mod tests {
             big.find("# Your task").unwrap() < big.find("xxxx").unwrap(),
             "the task stays first after the note"
         );
+    }
+
+    // -- DELIVERY OBSERVABILITY: the spans follow every change and never change a byte ----------
+
+    /// A request with everything a prompt can carry, in words that test the spans: non-ASCII,
+    /// emoji, CRLF, and the section separator itself inside the task.
+    fn everything(resumed: bool) -> Authored {
+        let mut asked = authored();
+        asked.work = "\r\nDo it — ü😀.\r\n\n---\n\nStill the task.\r\n- [ ] one\n- [ ] two\n".into();
+        asked.replying = "\n\nREPLY TARGET\n- ent-000000000001: begins: said\n".into();
+        asked.objects = "\n\n---\nObjects 😀".into();
+        asked.posts = "\n\n---\nPOSTS\n- ent-000000000002 (referenced): NOT AVAILABLE".into();
+        asked.offered = "\n\n---\nYou may read: art-1".into();
+        asked.follow_up_note = Some(follow_up_note(Some(2), 1));
+        asked.workflow_line = Some("The Workflow changed; its steps did not.".into());
+        asked.managed = Some(pyjson::dict([("message", Py::str("é"))]));
+        asked.governing = vec![super::super::admission::Governed {
+            id: "ent-gov".into(),
+            kind: "rule".into(),
+            governs: true,
+            persona: false,
+            body: pyjson::dict([("text", Py::str("Keep it — 😀"))]),
+        }];
+        if resumed {
+            asked.resumed_from = Some("opr-resumed".into());
+            asked.resume_detail = Some(pyjson::dict([("resume_text", Py::str("Again."))]));
+            asked.previous_reply = Some(PreviousReply {
+                run: "opr-prior".into(),
+                participant: "ent-agent".into(),
+                by: None,
+                text: "x".repeat(RESTORED_REPLY_MAX + 1),
+                turn: Some("ent-prior-reply".into()),
+            });
+        }
+        asked
+    }
+
+    fn labels(manifest: &Manifest) -> Vec<&'static str> {
+        manifest.labels()
+    }
+
+    #[test]
+    fn the_manifest_tiles_the_full_and_continuation_payloads_exactly() {
+        for resumed in [false, true] {
+            let composed = compose(&everything(resumed)).unwrap();
+            assert!(
+                composed.full_manifest.tiles(&composed.full),
+                "full, resumed={resumed}: {:?}",
+                composed.full_manifest
+            );
+            let shown = labels(&composed.full_manifest);
+            for label in [
+                "task",
+                "reply_target",
+                "split",
+                "governance_fallback",
+                "situation:workflow_line",
+                "situation:managed",
+                "situation:objects",
+                "situation:posts",
+                "situation:offered",
+                "situation:follow_up",
+                "reply_brief",
+                "closing",
+            ] {
+                assert!(shown.contains(&label), "{label} in {shown:?}");
+            }
+            assert_eq!(shown.contains(&"restoration"), resumed);
+            match (resumed, composed.continuation.as_ref()) {
+                (true, Some(continuation)) => {
+                    let manifest = composed.continuation_manifest.as_ref().unwrap();
+                    assert!(manifest.tiles(continuation), "{manifest:?}");
+                    let shown = labels(manifest);
+                    for label in ["resume_notice", "request_pointer", "task", "authority", "closing"] {
+                        assert!(shown.contains(&label), "{label} in {shown:?}");
+                    }
+                    assert!(!shown.contains(&"governance_fallback"));
+                }
+                (false, None) => assert!(composed.continuation_manifest.is_none()),
+                other => panic!("{other:?}"),
+            }
+            if resumed {
+                assert_eq!(composed.cuts.get("restoration_reply"), Some(&Py::int(1)));
+                assert_eq!(composed.cuts.get("restoration_request"), Some(&Py::int(0)));
+            }
+        }
+        // The closing block restates ten checklist items: the rest are counted as cut there.
+        let mut many = authored();
+        many.work = "- [ ] a\n".repeat(13);
+        let composed = compose(&many).unwrap();
+        assert_eq!(composed.cuts.get("closing_checklist"), Some(&Py::int(3)));
+        assert!(composed.full_manifest.tiles(&composed.full));
+    }
+
+    #[test]
+    fn traced_notes_change_the_prompt_exactly_as_add_consent_does_and_keep_it_tiled() {
+        let notes: [(&'static str, &str); 3] = [
+            ("consent", "\n\n---\nRun consent (the owner's): never wait — ü."),
+            ("leases", "\n\n---\nLeases 😀\n"),
+            ("owed", ""),
+        ];
+        let joined: String = notes.iter().map(|(_, note)| *note).collect();
+        for resumed in [false, true] {
+            let composed = compose(&everything(resumed)).unwrap();
+            let mut payloads = vec![(composed.full.clone(), composed.full_manifest.clone())];
+            if let (Some(text), Some(manifest)) =
+                (composed.continuation.clone(), composed.continuation_manifest.clone())
+            {
+                payloads.push((text, manifest));
+            }
+            for (text, manifest) in payloads {
+                let mut plain = text.clone();
+                add_consent(&mut plain, &joined);
+                let (mut traced, mut spans) = (text.clone(), manifest.clone());
+                add_consent_traced(&mut traced, &mut spans, &notes);
+                assert_eq!(plain, traced, "the same bytes as add_consent");
+                assert!(spans.tiles(&traced), "{spans:?}");
+                assert!(labels(&spans).contains(&"consent"));
+                assert!(labels(&spans).contains(&"leases"));
+            }
+        }
+        // The bare case: the first note opens its own section without its rule.
+        let composed = compose(&authored()).unwrap();
+        let mut plain = composed.full.clone();
+        add_consent(&mut plain, &joined);
+        let (mut traced, mut spans) = (composed.full.clone(), composed.full_manifest.clone());
+        add_consent_traced(&mut traced, &mut spans, &notes);
+        assert_eq!(plain, traced);
+        assert!(spans.tiles(&traced), "{spans:?}");
+        // No notes: nothing changes.
+        let (mut same, mut kept) = (composed.full.clone(), composed.full_manifest.clone());
+        add_consent_traced(&mut same, &mut kept, &[("consent", ""), ("leases", ""), ("owed", "")]);
+        assert_eq!(same, composed.full);
+        assert_eq!(kept, composed.full_manifest);
+    }
+
+    #[test]
+    fn a_wrapped_prompt_and_its_tooling_block_stay_tiled() {
+        let composed = compose(&everything(false)).unwrap();
+        let (mut plain, mut traced, mut spans) = (
+            composed.full.clone(),
+            composed.full.clone(),
+            composed.full_manifest.clone(),
+        );
+        let window = Some((64, "served"));
+        let judged = fit_prompt(&mut plain, window, Some("m"), "ent-turn");
+        let judged_traced = fit_prompt_traced(&mut traced, &mut spans, window, Some("m"), "ent-turn");
+        assert_eq!(judged, judged_traced);
+        assert_eq!(plain, traced);
+        assert!(plain.starts_with("# Read this first"));
+        assert!(spans.tiles(&traced), "{spans:?}");
+        assert_eq!(spans.spans.first().map(|s| s.label), Some("fit_head"));
+        assert_eq!(spans.spans.last().map(|s| s.label), Some("fit_tail"));
+        // A prompt that fits is not touched.
+        let (mut fits, mut fit_spans) = (composed.full.clone(), composed.full_manifest.clone());
+        fit_prompt_traced(&mut fits, &mut fit_spans, Some((1 << 30, "model")), None, "ent-turn");
+        assert_eq!(fits, composed.full);
+        assert_eq!(fit_spans, composed.full_manifest);
+        // The tooling block, inserted before the closing block, and appended where there is none.
+        let told = "# Your tools\n\nü 😀";
+        let tooled = super::super::tooling::with_tooling_traced(&traced, told, Some(&mut spans));
+        assert_eq!(tooled, super::super::tooling::with_tooling(&traced, told));
+        assert!(spans.tiles(&tooled), "{spans:?}");
+        assert!(labels(&spans).contains(&"tooling"));
+        let mut bare = Traced::new();
+        bare.push("task", "# Your task\n\nno closing here");
+        let mut bare_spans = bare.manifest.clone();
+        let appended =
+            super::super::tooling::with_tooling_traced(&bare.text, told, Some(&mut bare_spans));
+        assert_eq!(appended, super::super::tooling::with_tooling(&bare.text, told));
+        assert!(bare_spans.tiles(&appended));
+    }
+
+    #[test]
+    fn a_manifest_that_missed_a_change_does_not_tile() {
+        let composed = compose(&everything(false)).unwrap();
+        let mut changed = composed.full.clone();
+        add_consent(&mut changed, "\n\n---\nUntraced note");
+        assert!(!composed.full_manifest.tiles(&changed));
     }
 }

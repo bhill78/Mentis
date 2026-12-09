@@ -113,6 +113,32 @@ def condense(corp, composition, *, known=(), question=None,
         for c in composition.components)
 
 
+#: The group a reference-level component is listed in: the one closing line
+#: "Also standing, by reference: ..." that names several ids.
+REFERENCE_GROUP = "also-standing-by-reference"
+
+
+def rendered_pieces(deliveries) -> list[tuple[str, str | None]]:
+    """Per delivery, in order, what `render` puts in the run's prompt for it:
+    `(text, group)` -- its own block (`group` None) or its entry in the
+    closing reference line (`group` REFERENCE_GROUP). `render` is built from
+    these, so the record of what each component rendered as cannot drift from
+    what the run read (delivery observability)."""
+    deliveries = tuple(deliveries)
+    composed = Composition(tuple(d.component for d in deliveries), (), ())
+    pieces = []
+    for d in deliveries:
+        if d.level == REFERENCE and d.projects:
+            pieces.append((_projects_line(d), None))
+        elif d.level == REFERENCE:
+            pieces.append((_index_entry(d), REFERENCE_GROUP))
+        elif d.level == CONDITIONAL:
+            pieces.append((_conditional_line(d), None))
+        else:
+            pieces.append((composed._rendered(d.component), None))
+    return pieces
+
+
 def render(deliveries) -> str:
     """What the run reads.
 
@@ -123,22 +149,28 @@ def render(deliveries) -> str:
     payload in a single index line. The authoritative text of anything not
     FULL never appears.
     """
-    deliveries = tuple(deliveries)
-    composed = Composition(tuple(d.component for d in deliveries), (), ())
     blocks, referenced = [], []
-    for d in deliveries:
-        if d.level == REFERENCE and d.projects:
-            blocks.append(_projects_line(d))
-        elif d.level == REFERENCE:
-            referenced.append(d)
-        elif d.level == CONDITIONAL:
-            blocks.append(_conditional_line(d))
-        else:
-            blocks.append(composed._rendered(d.component))
+    for text, group in rendered_pieces(deliveries):
+        (referenced if group else blocks).append(text)
     if referenced:
-        blocks.append("Also standing, by reference: "
-                      + ", ".join(_index_entry(d) for d in referenced))
+        blocks.append("Also standing, by reference: " + ", ".join(referenced))
     return "\n\n".join(blocks)
+
+
+def rendered_record(deliveries) -> dict:
+    """`(source_id, scope)` -> what the delivery record keeps of what that
+    component rendered as: `rendered_chars` (characters) and `rendered_sha256`
+    (of its UTF-8), and `group` where it is one entry of the grouped reference
+    line. Digests and sizes only, never the text (retention)."""
+    import hashlib
+    out = {}
+    for d, (text, group) in zip(tuple(deliveries), rendered_pieces(deliveries)):
+        row = {"rendered_chars": len(text),
+               "rendered_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+        if group:
+            row["group"] = group
+        out[(d.component.source_id, d.component.scope)] = row
+    return out
 
 
 def _delivery(corp, c, governs, known, question, repository=UNSTATED) -> Delivery:
