@@ -412,15 +412,54 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     let recorded = failure::unstarted_dispatch(
         &writer, &root, "opr-handoff-gap", "catalogue",
         "runtime catalogue did not answer within the dispatch bound",
-        "opr-handoff-gap-failed".into(), 1_796_000_104.75,
+        "opr-handoff-gap-failed".into(), 1_796_000_104.75, 1_796_000_104.7,
     ).unwrap();
     assert!(recorded.is_some(), "the accepted hand-off gets a durable end");
     assert_eq!(count(&writer, "delivery-failed"), 2);
     assert!(failure::unstarted_dispatch(
         &writer, &root, "opr-handoff-gap", "catalogue",
         "runtime catalogue did not answer within the dispatch bound",
-        "opr-handoff-gap-duplicate".into(), 1_796_000_104.76,
-    ).unwrap().is_none(), "a retry cannot add a second end");
+        "opr-handoff-gap-duplicate".into(), 1_796_000_104.76, 1_796_000_104.7,
+    ).unwrap().is_none(), "one attempt cannot add a second end");
+    // CR-5: a RETRY -- a later hand-off attempt of the same request -- that fails (here its
+    // routing could not be read) is its own recorded, retryable outcome: the earlier attempt's
+    // failure does not answer for it. And that attempt, too, is recorded once.
+    let retried = failure::unstarted_dispatch(
+        &writer, &root, "opr-handoff-gap", "dispatch-pre-start",
+        "the Workflow routing body could not be read",
+        "opr-handoff-gap-retry".into(), 1_796_000_104.9, 1_796_000_104.8,
+    ).unwrap();
+    assert!(retried.is_some(), "the retry's failure is recorded");
+    assert_eq!(count(&writer, "delivery-failed"), 3);
+    assert!(failure::unstarted_dispatch(
+        &writer, &root, "opr-handoff-gap", "dispatch-pre-start",
+        "the Workflow routing body could not be read",
+        "opr-handoff-gap-retry-again".into(), 1_796_000_104.95, 1_796_000_104.8,
+    ).unwrap().is_none(), "the retry is recorded once");
+    // A retry after an earlier attempt STARTED is recorded too; one whose own production path
+    // already recorded its start or refusal is not.
+    expectation(&writer, "opr-started-then-gap", "ent-request-turn");
+    writer
+        .append_act(start(
+            &writer,
+            &root,
+            "opr-started-then-gap-start",
+            "exe-started-then-gap",
+            "opr-started-then-gap",
+        ))
+        .unwrap();
+    let started_at = 1_796_000_100.0;
+    assert!(failure::unstarted_dispatch(
+        &writer, &root, "opr-started-then-gap", "dispatch-pre-start",
+        "the Workflow routing body could not be read",
+        "opr-started-then-gap-failed".into(), 1_796_000_106.0, started_at + 5.5,
+    ).unwrap().is_some(), "an earlier attempt's start does not answer for a later attempt");
+    assert!(failure::unstarted_dispatch(
+        &writer, &root, "opr-started-then-gap", "dispatch-pre-start",
+        "the same attempt",
+        "opr-started-then-gap-dup".into(), 1_796_000_106.1, started_at + 5.5,
+    ).unwrap().is_none());
+    assert_eq!(count(&writer, "delivery-failed"), 4);
 
     expectation(&writer, "opr-routed", "ent-request-turn");
     writer

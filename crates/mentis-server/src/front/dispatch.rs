@@ -1294,7 +1294,8 @@ async fn perform(
         if let Some(act) = resumed_from {
             record_unstarted(&writer, &launch.root, &expectation, act, error).await;
         } else {
-            record_unstarted_dispatch(&writer, &launch.root, &expectation, error).await;
+            record_unstarted_dispatch(&writer, &launch.root, &expectation, error, triggered_at)
+                .await;
         }
     }
     match &ended {
@@ -1327,19 +1328,21 @@ async fn perform(
 
 /// An accepted fresh hand-off never disappears between its request and `execution-started`.
 /// The writer transaction does nothing when the production path already recorded a start or its
-/// own before-start failure.
+/// own before-start failure for THIS attempt (taken at `attempt_began`); an earlier attempt's
+/// does not answer for it.
 async fn record_unstarted_dispatch(
     writer: &mentis_record::write::Writer,
     root: &std::path::Path,
     expectation: &str,
     error: &str,
+    attempt_began: f64,
 ) {
     let (writer, root) = (writer.clone(), root.to_path_buf());
     let (expectation, error) = (expectation.to_owned(), error.to_owned());
     let recorded = tokio::task::spawn_blocking(move || {
         crate::mars::failure::unstarted_dispatch(
             &writer, &root, &expectation, "dispatch-pre-start", &error,
-            fresh("opr"), epoch(),
+            fresh("opr"), epoch(), attempt_began,
         )
     }).await;
     match recorded {
