@@ -1155,10 +1155,16 @@ pub(crate) fn trunk_status(
         if delegated_here {
             // who carries the parent, as its state says it (`assigned_carrier`), read alone: its
             // state whole reads all the parent's acts, its runs among them
-            let carrier = crate::session_work::assigned_carrier(r.rec, &parent_exp)
-                .ok()
-                .and_then(|(carrier, _)| carrier)
-                .filter(|c| !c.is_empty());
+            // and, as Python's `expectation_state(parent)` raising, none where its state can't
+            // be read (`resumption::state_readable`, R3-F3)
+            let carrier = if crate::resumption::state_readable(r.rec, &parent_exp).unwrap_or(false) {
+                crate::session_work::assigned_carrier(r.rec, &parent_exp)
+                    .ok()
+                    .and_then(|(carrier, _)| carrier)
+                    .filter(|c| !c.is_empty())
+            } else {
+                None
+            };
             let shown = match carrier {
                 Some(c) => alias_text(r.rec, Some(&c))?,
                 None => None,

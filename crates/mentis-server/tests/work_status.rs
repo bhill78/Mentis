@@ -767,3 +767,84 @@ for i, case in enumerate(json.loads(open(sys.argv[2], encoding='utf-8').read()))
     clear_readonly(&root);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// REVIEW ROUND 3 (R3-F3): "Returned to" words the alias of who carries the request a child came
+/// from, and -- as Python's `expectation_state(parent)` raising -- "the work it came from" where
+/// the parent's state can't be read (here a lapse that isn't an object). Rust's item is Python's
+/// either way, the parent's state read narrowly (no run of the parent read).
+#[test]
+fn returned_to_falls_back_as_python_where_the_parents_state_cant_be_read() {
+    use mentis_record::pyjson::{self, Py};
+    use mentis_record::write::{ActRecord, Writer, WriterConfig};
+    for lapse in [Some(serde_json::json!("soon")), None] {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("returned-to-{stamp}"))
+            .join("brain");
+        std::fs::create_dir_all(&dir).unwrap();
+        Brain::create(&dir).unwrap();
+        let (owner, conversation) = mentis_install::initialize_new_brain(&dir).unwrap();
+        let (writer, task) = Writer::open(&dir, WriterConfig::default()).unwrap();
+        let mut at = 1_796_000_000.0;
+        let mut act = |id: &str, actor: &str, kind: &str, caused_by: Option<&str>,
+                       execution: Option<&str>, about: Vec<&str>, detail: serde_json::Value| {
+            at += 1.0;
+            writer
+                .append_act(ActRecord {
+                    id: id.into(),
+                    at,
+                    actor: actor.into(),
+                    act: kind.into(),
+                    conversation: Some(conversation.clone()),
+                    execution: execution.map(str::to_owned),
+                    runtime: execution.map(|_| "claude".to_owned()),
+                    caused_by: caused_by.map(str::to_owned),
+                    about: Some(Py::List(about.into_iter().map(Py::str).collect())),
+                    detail: Some(pyjson::loads(&detail.to_string()).unwrap()),
+                    ..ActRecord::default()
+                })
+                .unwrap();
+        };
+        // the owner carries the parent and delegates the child; the child runs and returns
+        act("opr-parent", &owner, "expectation-recorded", None, None, vec![&owner],
+            serde_json::json!({"expects": "result", "request": "Build it"}));
+        act("opr-prun", &owner, "execution-started", Some("opr-parent"), Some("x-p"), vec![], serde_json::json!({}));
+        act("opr-child", &owner, "expectation-recorded", Some("opr-parent"), None,
+            vec!["ent-dewey"],
+            serde_json::json!({"expects": "result", "request": "Part of it", "returns_to": owner,
+                "resume_on_return": true}));
+        act("opr-deleg", &owner, "work-delegated", Some("opr-parent"), Some("x-p"),
+            vec!["opr-child"], serde_json::json!({"return_expected": true}));
+        act("opr-pend", &owner, "result-returned", Some("opr-prun"), Some("x-p"), vec![], serde_json::json!({}));
+        act("opr-crun", "ent-dewey", "execution-started", Some("opr-child"), Some("x-c"), vec![],
+            serde_json::json!({}));
+        act("opr-cend", "ent-dewey", "result-returned", Some("opr-crun"), Some("x-c"), vec![],
+            serde_json::json!({}));
+        if let Some(lapse) = &lapse {
+            act("opr-lapse", &owner, "expectation-met", Some("opr-parent"), None,
+                vec!["opr-parent"], serde_json::json!({"lapsed": lapse}));
+        }
+        drop(act);
+        drop(writer);
+        task.join();
+
+        let said: Json =
+            serde_json::from_str(&side(&["items", &dir.to_string_lossy()])).unwrap();
+        let viewer = said["viewer"].as_str().map(str::to_owned);
+        let python = said["items"]["opr-child"].as_str().expect("the child is an item");
+        let brain = Brain::open(&dir).unwrap();
+        let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        let rust = project_json(scope.as_mut(), &dir, "opr-child", viewer.as_deref(), now, None)
+            .unwrap_or_else(|e| panic!("Rust words the child: {e}"));
+        assert_eq!(rust, python, "lapse {lapse:?}");
+        let want = if lapse.is_some() { "Returned to the work it came from" } else { "Returned to " };
+        assert!(rust.contains(want), "lapse {lapse:?}: {rust}");
+    }
+}

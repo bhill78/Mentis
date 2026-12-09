@@ -1323,6 +1323,36 @@ fn a_coordinators_run_moves_only_what_reads_its_runs() {
     c.end("ent-caretaker", &run);
     step(&c, "the head's run ended", &[], None);
 
+    // A CHILD'S RUN (R3-F1): its start and its end project again exactly the child and the head,
+    // whose tree counts it -- not its siblings, nor the grandchild
+    let fourth = below[3].clone();
+    let r = c.start("ent-huey", &fourth);
+    assert_eq!(reprojected(&c), sorted(&[&head, &fourth]), "a child's run started");
+    step(&c, "a child running", &[&head, &fourth], Some((&r, 2)));
+    c.end("ent-huey", &r);
+    assert_eq!(reprojected(&c), sorted(&[&head, &fourth]), "a child's run ended");
+    step(&c, "a child's run ended", &[], None);
+    // and a grandchild's: the grandchild, its parent and the head
+    let grand = below[4].clone();
+    let g = c.start("ent-huey", &grand);
+    assert_eq!(
+        reprojected(&c),
+        sorted(&[&head, &below[2], &grand]),
+        "a grandchild's run started"
+    );
+    c.end("ent-huey", &g);
+    step(&c, "a grandchild's run ended", &[], None);
+
+    // AN AGENT'S DELEGATION UNDER THE HEAD (R3-F2): the head and the new request are projected
+    // again (the head's tree holds it), never the requests already below, which read only the
+    // owner's requests under the head
+    let again_run = c.start("ent-caretaker", &head);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    let fifth = c.delegate("ent-caretaker", "ent-dewey", &head, &again_run, "Part 5");
+    assert_eq!(reprojected(&c), sorted(&[&head, &fifth]), "an agent's delegation under the head");
+    c.end("ent-caretaker", &again_run);
+    step(&c, "an agent's delegation under the head", &[], None);
+
     // NEVER UNDER-COUNTED: what the requests below DO read of the head still reaches them. The
     // owner's follow-up on the head is read down every line (`turns::follow_up_for`)...
     let owner = c.owner.clone();
@@ -1335,14 +1365,13 @@ fn a_coordinators_run_moves_only_what_reads_its_runs() {
         about: Some(Py::List(vec![Py::str("ent-caretaker")])),
         detail: Some(
             pyjson::loads(&json!({"expects": "result", "request": "And keep going",
-                                  "follow_up": "allow"}).to_string())
+                                  "follow_up": "unrestricted"}).to_string())
             .unwrap(),
         ),
         ..ActRecord::default()
     });
     let mut family: Vec<&String> = below.iter().collect();
-    family.push(&head);
-    family.push(&follow);
+    family.extend([&head, &fifth, &follow]);
     assert_eq!(reprojected(&c), sorted(&family), "a follow-up from the owner: the whole family");
     step(&c, "a follow-up from the owner", &[], None);
     // ...and who carries the head is read by the requests it delegated ("returned to")
@@ -1356,7 +1385,7 @@ fn a_coordinators_run_moves_only_what_reads_its_runs() {
         ..ActRecord::default()
     });
     let mut direct: Vec<&String> = below[..4].iter().collect();
-    direct.push(&head);
+    direct.extend([&head, &fifth]);
     assert_eq!(
         reprojected(&c),
         sorted(&direct),

@@ -921,6 +921,10 @@ fn item_refs(
             a.act.as_deref().filter(|k| !k.is_empty()),
         ) {
             out.push(format!("under:{parent}:{kind}"));
+            // and by who wrote it (`turns::owner_words` reads only the owner's requests)
+            if let Some(actor) = a.actor.as_deref().filter(|w| !w.is_empty()) {
+                out.push(format!("under:{parent}:{kind}:{actor}"));
+            }
         }
         push(a.caused_by.as_deref(), &mut out);
         push(Some(&a.id), &mut out);

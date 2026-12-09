@@ -1431,8 +1431,16 @@ fn owner_words(
     {
         eff = v;
     }
-    // only the level's requests and follow-ups: never its runs (`Rec::kinds_under`)
-    for c in rec.kinds_under(&level.id, &["expectation-recorded", FOLLOW_UP_ATTACHED])? {
+    // only the owner's requests and the follow-ups under the level: never its runs, nor the
+    // requests its carrier delegates (`Rec::acts_under`; R2-F4, R3-F2)
+    let tags = [
+        format!("under:{}:expectation-recorded:{owner}", level.id),
+        format!("under:{}:{FOLLOW_UP_ATTACHED}", level.id),
+    ];
+    let keep = |c: &Act| {
+        (c.is(EXPECTATION) && c.actor.as_deref() == Some(owner)) || c.is(FOLLOW_UP_ATTACHED)
+    };
+    for c in rec.acts_under(&level.id, &tags, &keep)? {
         if c.is(EXPECTATION) && c.actor.as_deref() == Some(owner) {
             if let Some(v) = said_follow_up(&c)? {
                 eff = v;

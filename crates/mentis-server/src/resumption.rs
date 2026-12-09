@@ -481,6 +481,79 @@ struct Reading<'r, 't, 's> {
     lines: HashMap<String, Vec<String>>,
 }
 
+/// Whether `expectation_state(exp)` can be read, as far as what the record's writers could make
+/// it fail on: its carrier, its own detail, its answers to a form, its replies, its met acts
+/// (a withdrawal, a lapse, a reconsideration's selections) and an input wait's marked-ready
+/// answers -- each read narrowly (`Rec::kinds_under`), never the request's runs. Where it can't,
+/// Python's "Returned to" says "the work it came from" (`work.py`, any exception), and so does
+/// this (review round 3, R3-F3). [`Reading::state`]'s own reads, failing the same way.
+pub(crate) fn state_readable(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    let got = (|| -> R<()> {
+        let carrier = crate::session_work::assigned_carrier(rec, exp)?
+            .0
+            .filter(|c| !c.is_empty());
+        let form = says(exp, "form")?;
+        if form {
+            for a in rec.kinds_under(&exp.id, &[DECISION_ANSWERED])? {
+                if carrier.is_none() || a.actor != carrier {
+                    continue;
+                }
+                a.detail_get("reply")?;
+                for key in ["option", "label", "words"] {
+                    a.detail_get(key)?;
+                }
+            }
+        } else if carrier.is_some()
+            && let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty())
+        {
+            for (link, _) in rec.links_to(&turn, REPLIES_TO)? {
+                rec.entry(&link)?;
+            }
+        }
+        let (mut withdrawn, mut lapsed) = (false, false);
+        let met = rec.kinds_under(&exp.id, &[MET])?;
+        for a in &met {
+            if !withdrawn && carrier.is_some() && a.actor == carrier && says(a, "withdrawn")? {
+                withdrawn = true;
+                a.detail_get("reply")?;
+            }
+            if !lapsed && says(a, "lapsed")? {
+                if !a.detail_get("lapsed")?.is_some_and(Py::is_dict) {
+                    return fwd("a lapse that isn't an object");
+                }
+                lapsed = true;
+            }
+        }
+        if says(exp, "reconsideration")? {
+            for a in met.iter().filter(|a| a.actor == carrier) {
+                a.detail_get("selections")?;
+            }
+        }
+        if exp.detail_get("expects")?.and_then(Py::as_str) == Some("input") {
+            let set = exp.detail_get("response_set")?.cloned().unwrap_or(Py::None);
+            if set.truthy() && carrier.is_some() {
+                let Some(sid) = set.as_str() else {
+                    return fwd("a wait naming its set by something odd");
+                };
+                id_list(exp.detail_get("ready_before")?)?;
+                for (_, body, _, _) in crate::inputs::members(rec, sid, "marked-ready")? {
+                    match body.get("answers") {
+                        None | Some(Py::List(_)) => {}
+                        Some(v) if !v.truthy() => {}
+                        Some(_) => return fwd("a marked-ready whose answers aren't a list"),
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    match got {
+        Ok(()) => Ok(true),
+        Err(Stop::Forward(_)) => Ok(false),
+        Err(other) => Err(other),
+    }
+}
+
 impl<'r, 't, 's> Reading<'r, 't, 's> {
     fn new(rec: &'r mut Rec<'t, 's>) -> Self {
         Reading {

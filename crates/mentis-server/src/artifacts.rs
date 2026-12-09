@@ -897,27 +897,37 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// The acts under `parent` of these kinds, in write order: a NARROW READ of another request's
-    /// acts. It depends on each act it gives and on an act of these kinds written under `parent`
-    /// later (`under:<parent>:<kind>`, placed by `current_work::item_refs`) -- never on all of
+    /// acts. It depends only on an act of these kinds written under `parent` later
+    /// (`under:<parent>:<kind>`, placed by `current_work::item_refs`) -- never on all of
     /// `parent`'s acts, which hold its runs: reading those made every request a coordinator
     /// delegated move with each event of its runs (TEST's largest family: 140 items, 12-13 s a
-    /// run event; review round 3 prep).
+    /// run event; review round 3 prep). Nor on the acts it gives: acts are never rewritten (a
+    /// permanent deletion rebuilds), and what is under them is read, where it is, by a read of its
+    /// own -- depending on them made each request below a coordinator move with every act its
+    /// siblings wrote (review round 3, R3-F1).
     pub(crate) fn kinds_under(&mut self, parent: &str, kinds: &[&str]) -> R<Vec<Act>> {
-        for kind in kinds {
-            self.depends.insert(format!("under:{parent}:{kind}"));
+        let tags: Vec<String> = kinds.iter().map(|k| format!("under:{parent}:{k}")).collect();
+        self.acts_under(parent, &tags, &|a: &Act| kinds.contains(&a.act.as_str()))
+    }
+
+    /// The acts under `parent` that `keep` keeps, in write order, depending only on `tags`: the
+    /// placings (`under:<parent>:<kind>[:<actor>]`, `current_work::item_refs`) of every act `keep`
+    /// could keep that is written later. [`Rec::kinds_under`] by kind; `turns::owner_words` by
+    /// kind and its owner (R3-F2).
+    pub(crate) fn acts_under(
+        &mut self,
+        parent: &str,
+        tags: &[String],
+        keep: &dyn Fn(&Act) -> bool,
+    ) -> R<Vec<Act>> {
+        for tag in tags {
+            self.depends.insert(tag.clone());
         }
         let under = match self.children.get(parent) {
             Some(held) => held.clone(),
             None => self.acts_shared(0, ACTS_CAUSED_BY, parent)?,
         };
-        let got: Vec<Act> = under
-            .into_iter()
-            .filter(|a| kinds.contains(&a.act.as_str()))
-            .collect();
-        for a in &got {
-            self.depends.insert(a.id.clone());
-        }
-        Ok(got)
+        Ok(under.into_iter().filter(|a| keep(a)).collect())
     }
 
     /// This reading depends on `id` though it read nothing by it: a tag a later write is placed by

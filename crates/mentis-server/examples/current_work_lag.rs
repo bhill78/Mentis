@@ -3,9 +3,9 @@
 //!
 //!     cargo run --release -p mentis-server --example current_work_lag -- --copy-ok [--scratch-root <dir>] <brain copy> [speed] < replay.json
 //!
-//! It refuses without `--copy-ok`, and writes only a Brain COPY inside the OS temporary directory
-//! or inside the scratch root named (itself under no environment root): every other path is
-//! refused, whatever serves it. It also refuses one under an environment root (`Mentis-env`,
+//! It refuses without `--copy-ok`, and writes only a Brain COPY inside the OS temporary directory,
+//! or inside a scratch root named that is itself inside it (review round 3, R3-F4): every other
+//! path is refused, whatever serves it. It also refuses one under an environment root (`Mentis-env`,
 //! `%LOCALAPPDATA%\Mentis`) or one a server has said it serves (`.mentis.serve.json`).
 //!
 //! It opens no file by path of its own: the Brain only through the record's doors (`Brain::open`,
@@ -110,6 +110,16 @@ fn main() {
     if args.peek().map(String::as_str) == Some("--scratch-root") {
         args.next();
         scratch = PathBuf::from(args.next().expect("a scratch root"));
+        let temp = std::fs::canonicalize(std::env::temp_dir());
+        let named = std::fs::canonicalize(&scratch);
+        if !matches!((&temp, &named), (Ok(temp), Ok(named)) if named.starts_with(temp)) {
+            eprintln!(
+                "refused: the scratch root {} is not inside the OS temporary directory {}",
+                scratch.display(),
+                std::env::temp_dir().display()
+            );
+            std::process::exit(2);
+        }
         if let Some(why) = live(&scratch) {
             eprintln!("refused: the scratch root: {why}");
             std::process::exit(2);
