@@ -357,6 +357,18 @@ impl Door {
         }
     }
 
+    /// What this door says to a grant at `method` `path`: its wording, and -- where the refused
+    /// request would itself do an owner-only act at the owner's own route (delivery correction
+    /// A2, FU-3; `permitted::owner_act_at`) -- that act named after it in the list's own words.
+    /// Every other refusal is the wording alone, with its pointer to `orient`.
+    pub fn grant_refusal(self, method: &str, path: &str) -> Option<String> {
+        let wording = self.grant_wording()?;
+        Some(match mentis_ops::rules::permitted::owner_act_at(method, path) {
+            Some(act) => format!("{wording}. {act}"),
+            None => wording.to_owned(),
+        })
+    }
+
     pub const fn checks_client(self) -> bool {
         !matches!(self, Door::Static | Door::Worker | Door::Artifact | Door::Export | Door::PresentationPicture)
     }
@@ -478,6 +490,22 @@ mod tests {
                 Some("a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
             );
         }
+    }
+
+    /// FU-3: a grant posted to the owner's own route is told the owner-only act it would do, after
+    /// the door's wording; a grant anywhere else is told the wording and its pointer alone.
+    #[test]
+    fn a_grant_at_an_owner_s_route_is_told_the_act_and_elsewhere_the_pointer_alone() {
+        let pointer = Door::Api.grant_wording().unwrap();
+        assert_eq!(Door::Api.grant_refusal("GET", "/api/pulse").as_deref(), Some(pointer));
+        assert_eq!(Door::Api.grant_refusal("POST", "/api/conversations").as_deref(), Some(pointer));
+        let adopt = Door::Api.grant_refusal("POST", "/api/entries/ent-0123456789ab/adopt").unwrap();
+        assert!(adopt.starts_with(&format!("{pointer}. establish, adopt or retire governance: the owner does this (")), "{adopt}");
+        assert!(adopt.contains("you may propose with `request_adoption` or `propose_revision`"));
+        let magnet = Door::FluidPost.grant_refusal("POST", "/fluid/api/arrangements/home/magnets").unwrap();
+        assert!(magnet.ends_with("create a Magnet: the owner does this (the owner's Magnet panel). To have it done, ask the owner with `request_decision`."), "{magnet}");
+        assert_eq!(Door::FluidGet.grant_refusal("GET", "/fluid/api/arrangements/home/magnets").as_deref(), Door::FluidGet.grant_wording());
+        assert_eq!(Door::Worker.grant_refusal("POST", "/api/worker"), None);
     }
 
     #[test]

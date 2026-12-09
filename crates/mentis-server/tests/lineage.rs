@@ -2,7 +2,8 @@
 //! correction L, C1, C2, C4; A-2, A-3, A-4), read natively and compared with Python's twin
 //! (`mentis/lineage.py`) over the same record: a child, a grandchild carrying two levels, work
 //! picked up under another request and delegated on, a reassignment, a missing ancestor, a cycle,
-//! a deleted ancestor post, and required references held and missing.
+//! a deleted ancestor post, required references held and missing, and (FU-1) an owner reply
+//! continuing the owner's own request, a chain of two, and a deleted or missing continued request.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -183,6 +184,51 @@ fn the_work_above_is_told_as_python_tells_it() {
     assert!(noted("owner_direct").above_refs.is_empty());
     // Work the owner asked for directly is told nothing above it.
     assert_eq!(above("owner_direct"), "");
+
+    // FU-1: an owner reply continuing the owner's own request -- only a Continued edge above it
+    // -- is told that request's words as the owner's request, in full, and not its own words.
+    let reply = above("owner_reply");
+    assert!(
+        reply.contains(&format!(
+            "The owner's request ({}):\n> Build the cache.\n> Do not touch the database.",
+            id("trunk")
+        )),
+        "{reply}"
+    );
+    assert!(!reply.contains("Also keep the public API stable."), "its own request: {reply}");
+    assert!(!reply.contains("Earlier owner text") && !reply.contains("Task context from"));
+    assert!(noted("owner_reply").above_refs.is_empty());
+    // A chain of two owner replies: both earlier Turns, newest first, the earlier marked.
+    let chain = above("owner_reply_chain");
+    let newest = chain.find(&format!("The owner's request ({}):\n> Also keep the public API stable.", id("corrected"))).unwrap_or_else(|| panic!("{chain}"));
+    let earlier = chain.find(&format!("Earlier owner text ({}); newer owner text above supersedes it where they differ:\n> Build the cache.", id("trunk"))).unwrap_or_else(|| panic!("{chain}"));
+    assert!(newest < earlier);
+    assert!(!chain.contains("And log every miss."), "its own request: {chain}");
+    // The continued request's references are named and recorded like any other level's.
+    let refs_above = above("owner_reply_refs");
+    assert!(refs_above.contains(&format!(
+        "{} (entry; optional; accessible: yes) for {}; read with `resolve` ref={}",
+        id("rule"),
+        id("stable"),
+        id("rule")
+    )));
+    assert_eq!(
+        refs("owner_reply_refs"),
+        vec![(q(id("rule")), q("entry".into()), q("resolve".into()), "true".into())]
+    );
+    // A deleted or missing continued request is said, never silently left out.
+    let deleted = above("continued_deleted");
+    assert!(
+        deleted.contains(&format!(
+            "The owner's request ({}):\n> (deleted: what it said is not part of the work)",
+            id("secret")
+        )),
+        "{deleted}"
+    );
+    assert!(!deleted.contains("Secret constraint."));
+    assert!(above("continued_missing").contains(
+        "opr-0000c0ffee00: not available, the record does not hold it; nothing above it is shown."
+    ));
 
     // A-4: a required item the run cannot read refuses its start; readable ones do not.
     let refusal = told["required_missing"].1.clone().expect("refused");

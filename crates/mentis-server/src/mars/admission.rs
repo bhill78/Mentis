@@ -187,7 +187,8 @@ pub struct Authored {
     /// The posts delegated work answers to, as a note of the prompt (`posts_lines`), or empty.
     pub posts: String,
     /// "# The work above yours" (`lineage::above_block`, delivery correction C1/C2/C4), a note
-    /// of the prompt's situation labelled `situation:above`, or empty: nothing assigned it.
+    /// of the prompt's situation labelled `situation:above`, or empty: nothing is above it (it
+    /// was neither handed out nor continues a request).
     pub above: String,
     /// Why the run must not start: an item it was handed as `required` is not accessible to it
     /// (`lineage::required_refusal`, delivery correction A-4), checked at every start and

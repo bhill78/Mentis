@@ -8,8 +8,9 @@ every `expectation-assigned` carrying `picked_up_under`. The LATEST such edge
 is its active parent. An `expectation-assigned` without `picked_up_under` (a
 Persona, governed or activity change) changes nothing here. A request with no
 assignment edge that is not a finding and has a `caused_by` CONTINUES that
-request (`continued_request`: the owner continuing earlier work). A finding
-nobody picked up starts its own part. The walk stops at the trunk, at a cycle
+request (`continued_request`: the owner continuing earlier work), and its run
+is told that request's words as the owner's request (FU-1). A finding nobody
+picked up starts its own part. The walk stops at the trunk, at a cycle
 ("lineage cycle at <id>") or at a missing ancestor ("not available"), never
 silently.
 
@@ -135,9 +136,13 @@ def continued_request(lin) -> str | None:
     return edge["to"] if edge and edge["via"] == CONTINUED_VIA else None
 
 
-def _assigned(lin) -> bool:
-    return any(n["edge"] and n["edge"]["via"] in ASSIGNING_VIA
-               for n in lin["nodes"])
+def _reaches_above(lin) -> bool:
+    """Whether anything is above the request: an edge of any kind on the way
+    up -- an assignment (delegation or pick-up), or a continuation (an owner
+    reply continuing a request, whose words the continued work keeps; R4,
+    follow-up correction FU-1). A fresh request, a finding nobody picked up,
+    and a reply continuing something that is not a request have none."""
+    return any(n["edge"] for n in lin["nodes"])
 
 
 def assignment_turn(cv, node) -> str | None:
@@ -351,10 +356,14 @@ def _item_opening(cv, item) -> str | None:
 
 def above_block(cv, corpus, request) -> str:
     """"# The work above yours" for the run of `request`, as a note of its
-    situation (`situation:above`), or '' when nothing assigned it."""
+    situation (`situation:above`), or '' when nothing is above it: neither an
+    assignment nor a request it continues. An owner reply continuing the
+    owner's own request is told that request's words, labelled as the owner's
+    request (FU-1); the reply itself is the run's own request and is not shown
+    here."""
     from mentis.conversation.owner import _owner
     lin = lineage(cv, request)
-    if lin is None or not _assigned(lin):
+    if lin is None or not _reaches_above(lin):
         return ""
     owner = _owner(cv)
 

@@ -188,6 +188,73 @@ pub fn owner_only_line() -> String {
     )
 }
 
+/// The acts a `POST /api/entries/<id>/<verb>` does that establish, adopt, place or retire
+/// governance -- the owner's Manage Brain route (`web/__init__.py` "The standing acts"). An
+/// edit, a deletion, a support or a derivation of an entry is not among them.
+const GOVERNANCE_VERBS: [&str; 13] = [
+    "establish",
+    "establish-replacement",
+    "adopt",
+    "request-adoption",
+    "decline",
+    "withdraw-challenge",
+    "supersede",
+    "propose-supersession",
+    "dispute",
+    "set-aside",
+    "revise",
+    "place",
+    "unplace",
+];
+
+/// One [`OWNER_ONLY`] act in one line, as a refusal names it (delivery correction A2, follow-up
+/// FU-3): the act in the list's own words, where the owner does it, how a run may propose it,
+/// and the ask. Python's twin is `worker.owner_act_line`.
+pub fn owner_act_line(act: &str) -> Option<String> {
+    let (act, place, proposals, _) = OWNER_ONLY.iter().find(|(name, ..)| *name == act)?;
+    let named: Vec<String> = proposals.iter().map(|op| format!("`{op}`")).collect();
+    let propose = if named.is_empty() {
+        String::new()
+    } else {
+        format!("; you may propose with {}", named.join(" or "))
+    };
+    Some(format!(
+        "{act}: the owner does this ({place}){propose}. To have it done, ask the owner with \
+         `{OWNER_ASK}`."
+    ))
+}
+
+/// The owner-only act a request at `method` `path` would itself do, when the path is one of the
+/// owner's own routes in [`OWNER_ONLY`] (`OwnerDoor::Route`): the line [`owner_act_line`] says
+/// for it, appended to the one-door refusal of a grant there; `None` for every other request,
+/// whose refusal keeps the pointer alone. Python's twin is `worker.owner_act_at`.
+pub fn owner_act_at(method: &str, path: &str) -> Option<String> {
+    if method != "POST" {
+        return None;
+    }
+    let path = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let act = match parts.as_slice() {
+        ["api", "entries"] => "establish, adopt or retire governance",
+        ["api", "entries", id, verb] if !id.is_empty() && GOVERNANCE_VERBS.contains(verb) => {
+            "establish, adopt or retire governance"
+        }
+        ["fluid", "api", "arrangements", key, "magnets"] if !key.is_empty() => "create a Magnet",
+        ["api", "conversations", id, "turns"] if !id.is_empty() => "grant operations to Work",
+        _ => return None,
+    };
+    owner_act_line(act)
+}
+
+/// The line for the owner-only act a worker operation refuses itself (`OwnerDoor::Refused`):
+/// `initiate_release` to anything but TEST. Python's twin is `worker.owner_act_refused_by`.
+pub fn owner_act_refused_by(op: &str) -> Option<String> {
+    OWNER_ONLY
+        .iter()
+        .find(|(_, _, _, door)| matches!(door, OwnerDoor::Refused(name, _) if *name == op))
+        .and_then(|(act, ..)| owner_act_line(act))
+}
+
 /// `worker.DEEP_DIVE`, `RESUME_INTAKE`, `ATTACH_FOLLOW_UP`, `COORDINATE`.
 const DEEP_DIVE: &str = "deep_dive";
 const RESUME_INTAKE: &str = "resume_intake";
@@ -609,6 +676,81 @@ mod tests {
                 assert!(!held.contains(&op), "{op} in {held:?}");
             }
         }
+    }
+
+    /// FU-3: a one-door refusal of a request that would itself do an owner-only act names that
+    /// act in the list's own words; any other request gets no act (its refusal keeps the pointer).
+    /// The governance line is pinned in both twins (`test_continuation_authority.py`).
+    #[test]
+    fn a_refused_owner_act_is_named_in_the_list_s_own_words() {
+        assert_eq!(
+            owner_act_line("establish, adopt or retire governance").as_deref(),
+            Some(
+                "establish, adopt or retire governance: the owner does this (the owner's Manage \
+                 Brain); you may propose with `request_adoption` or `propose_revision`. To have \
+                 it done, ask the owner with `request_decision`."
+            )
+        );
+        assert_eq!(
+            owner_act_line("create a Magnet").as_deref(),
+            Some(
+                "create a Magnet: the owner does this (the owner's Magnet panel). To have it \
+                 done, ask the owner with `request_decision`."
+            )
+        );
+        assert!(owner_act_line("an act nobody listed").is_none());
+        for (act, _, _, door) in OWNER_ONLY {
+            let line = owner_act_line(act).unwrap();
+            assert!(line.starts_with(&format!("{act}: the owner does this (")), "{line}");
+            assert!(!line.contains('\n'));
+            match door {
+                // The owner's own route, posted to, names the act; read, or posted to by anyone
+                // else's door, it does not.
+                OwnerDoor::Route(path) => {
+                    assert_eq!(owner_act_at("POST", path).as_deref(), Some(line.as_str()), "{act}");
+                    assert_eq!(owner_act_at("POST", &format!("{path}?x=1")).as_deref(), Some(line.as_str()));
+                    assert_eq!(owner_act_at("GET", path), None, "{act}");
+                }
+                OwnerDoor::Command(_) => {}
+                OwnerDoor::Refused(op, _) => {
+                    assert_eq!(owner_act_refused_by(op).as_deref(), Some(line.as_str()), "{act}");
+                }
+            }
+        }
+        // The owner's routes on real records.
+        let governance = owner_act_line("establish, adopt or retire governance").unwrap();
+        for path in [
+            "/api/entries/ent-0123456789ab/adopt",
+            "/api/entries/ent-0123456789ab/place",
+            "/api/entries/ent-0123456789ab/establish",
+            "/api/entries/ent-0123456789ab/supersede",
+            "/api/entries/ent-0123456789ab/revise",
+        ] {
+            assert_eq!(owner_act_at("POST", path).as_deref(), Some(governance.as_str()), "{path}");
+        }
+        assert_eq!(
+            owner_act_at("POST", "/fluid/api/arrangements/arr-7/magnets").as_deref(),
+            owner_act_line("create a Magnet").as_deref()
+        );
+        assert_eq!(
+            owner_act_at("POST", "/api/conversations/c-9f3a/turns").as_deref(),
+            owner_act_line("grant operations to Work").as_deref()
+        );
+        // Not an owner-only act: the pointer alone.
+        for (method, path) in [
+            ("GET", "/api/pulse"),
+            ("GET", "/api/entries/ent-0123456789ab"),
+            ("POST", "/api/conversations"),
+            ("POST", "/api/entries/ent-0123456789ab/edit"),
+            ("POST", "/api/entries/ent-0123456789ab/delete"),
+            ("POST", "/fluid/api/arrangements/home"),
+            ("POST", "/fluid/api/arrangements/home/magnets/mag-1/remove"),
+            ("POST", "/api/worker"),
+            ("GET", "/api/conversations/c-9f3a/turns"),
+        ] {
+            assert_eq!(owner_act_at(method, path), None, "{method} {path}");
+        }
+        assert!(owner_act_refused_by("submit_job").is_none());
     }
 
     #[test]

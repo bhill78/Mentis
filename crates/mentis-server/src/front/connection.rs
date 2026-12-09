@@ -1890,9 +1890,10 @@ fn door_refuses(
     {
         return Some(answers::missing_client(body_unread));
     }
-    if let Some(wording) = door.grant_wording()
-        && head.has_value(checks::GRANT_HEADER)
+    if head.has_value(checks::GRANT_HEADER)
+        && let Some(wording) = door.grant_refusal(method, path)
     {
+        let wording = wording.as_str();
         return Some(if door == handlers::Door::Artifact {
             answers::send_artifact(
                 403,
