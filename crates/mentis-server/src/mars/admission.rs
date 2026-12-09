@@ -284,13 +284,14 @@ pub fn read_with_objects(
 /// THE REQUEST REFERENCES, one each, as the author selected them: a held one is among what is
 /// offered, a Markdown one is told by its source, and one that does not resolve is said to.
 /// Where what was offered is not known, a held one could not be said truly, so the note is left
-/// out rather than told wrong. (offered note, objects note).
+/// out rather than told wrong. (offered note, objects note, the ids offered — for the run's
+/// delivery plan; empty where they were not listed).
 pub(crate) fn told_notes(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
     prepared: Option<&crate::objectref::Prepared>,
     delivered: Vec<String>,
-) -> Result<(String, String), WriteError> {
+) -> Result<(String, String, Vec<String>), WriteError> {
     let (offered, offered_refs) = match crate::artifacts::offered(rec, expectation, delivered) {
         Ok((note, refs)) => (note, Some(refs)),
         Err(crate::artifacts::Stop::Forward(why)) => {
@@ -326,7 +327,7 @@ pub(crate) fn told_notes(
         }
         _ => String::new(),
     };
-    Ok((offered, objects))
+    Ok((offered, objects, offered_refs.unwrap_or_default()))
 }
 
 /// Whether the admission is read to compose a run (with the notes only the prompt reads), or to
@@ -678,8 +679,8 @@ fn read_in(
     // Only the prompt reads them: a start's verification compares the projection alone. A
     // composed run is offered by what its composition delivered (`governance::compose`), which
     // replaces these; they stand for a prompt composed without one.
-    let (offered, objects) = match notes {
-        Notes::Verify => (String::new(), String::new()),
+    let (offered, objects, offered_refs) = match notes {
+        Notes::Verify => (String::new(), String::new(), Vec::new()),
         Notes::Compose(prepared) => told_notes(&mut rec, expectation, prepared, told)?,
     };
     Ok(Authored {
@@ -696,7 +697,7 @@ fn read_in(
         above,
         required_missing,
         offered,
-        offered_refs: offered_refs.clone().unwrap_or_default(),
+        offered_refs,
         restarted,
         previous_reply,
         by_owner,

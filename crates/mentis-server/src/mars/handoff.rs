@@ -458,6 +458,7 @@ pub fn compose_with_objects(
     let mut prompted = told(work);
     prompted.to_mut().offered = governance.offered.clone();
     prompted.to_mut().objects = governance.objects.clone();
+    prompted.to_mut().offered_refs = governance.offered_refs.clone();
     // WHAT NOBODY HAS ESTABLISHED THIS RUNTIME CAN DO is told to the run asked to do it, after
     // what it may read and before its permissions, as Python tells it (#1268).
     if let Some(note) = unconfirmed_note(&selected) {

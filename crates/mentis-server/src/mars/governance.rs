@@ -39,6 +39,8 @@ pub struct Composed {
     /// note the prompt says, and the object references told beside it.
     pub offered: String,
     pub objects: String,
+    /// The artifact ids `offered` lists (observability: the delivery plan's references).
+    pub offered_refs: Vec<String>,
 }
 
 impl Composed {
@@ -54,6 +56,7 @@ impl Composed {
             knowledge_unread: None,
             offered: String::new(),
             objects: String::new(),
+            offered_refs: Vec::new(),
             plan: Py::Dict(Vec::new()),
         }
     }
@@ -117,7 +120,7 @@ pub fn compose(
             if let Some(objects) = objects.as_ref() {
                 rec.objects = Some(objects.readings.clone());
             }
-            let (offered, told) = super::admission::told_notes(
+            let (offered, told, offered_refs) = super::admission::told_notes(
                 &mut rec,
                 &authored.expectation,
                 objects.as_ref(),
@@ -125,6 +128,7 @@ pub fn compose(
             )?;
             composed.offered = offered;
             composed.objects = told;
+            composed.offered_refs = offered_refs;
             Ok(Ok(composed))
         })
         .map_err(|error: WriteError| error.to_string())?
@@ -218,6 +222,7 @@ fn composed_in(
         plan,
         offered: String::new(),
         objects: String::new(),
+        offered_refs: Vec::new(),
     })
 }
 
