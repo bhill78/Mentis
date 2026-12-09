@@ -311,6 +311,38 @@ def test_protected_paths_may_list_several_paths_each_checked(tmp_path, monkeypat
     doc["environments"]["test"]["env"] = {"OTHER_PATH": a + ";" + b}
     with pytest.raises(me.Refused, match="not safe in a generated command line"):
         _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"MENTIS_PROTECTED_PATHS": "C:/a&b"}
+    with pytest.raises(me.Refused, match="not safe in a generated command line"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+
+
+def test_protected_paths_are_restrictions_not_places_an_environment_holds(tmp_path, monkeypatch):
+    """Review CR5-2, the deliberate exception: a protected path is a place no consent reaches.
+    Protecting DAY-TO-DAY's folders, another environment's Brain, or a path inside one does not
+    make a test environment production and is not shared state -- single value or list. The
+    places an environment DOES hold are still checked exactly as before."""
+    local = tmp_path / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    root = tmp_path / "env"
+    dayday = str(local / "Mentis" / "Mark-IV" / "brain")
+    doc = _doc(root)
+    prod_brain = doc["environments"]["prod"]["brain"]
+    doc["environments"]["test"]["env"] = {"MENTIS_PROTECTED_PATHS": ";".join(
+        [doc["environments"]["test"]["brain"], prod_brain, dayday, str(pathlib.Path(prod_brain) / "sub")])}
+    cfg = _cfg(tmp_path, monkeypatch, doc=doc)
+    assert cfg.env("test")["role"] == "test"
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"MENTIS_PROTECTED_PATHS": prod_brain}
+    _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    doc["environments"]["test"]["workspace"] = prod_brain
+    with pytest.raises(me.Refused, match="share"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"MENTIS_SOURCE_CACHE": dayday}
+    with pytest.raises(me.Refused, match="production"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
 
 
 # -- releases ------------------------------------------------------------------------

@@ -355,8 +355,34 @@ def test_an_acknowledgement_before_the_send_is_not_proof_of_it():
     boundary.handed_over(10.0)
     boundary.acknowledge(send.BY_UPDATE, 9.0)
     assert boundary.acknowledged is None
+    boundary.written(10.5)
     boundary.acknowledge(send.BY_UPDATE, 11.0)
     assert boundary.acknowledged == send.BY_UPDATE
+
+
+def test_an_update_before_this_prompt_was_written_cannot_make_a_failed_send_supplied():
+    """Review CR5-1: an update is not tied to a request. Between the hand-over
+    and the completed write of this send's own prompt it is no evidence these
+    bytes arrived, so a write that then fails is not `supplied` and nothing is
+    told as written; the grant's hook never fires."""
+    reports, written = [], []
+    for refused, expected in ((False, send.UNCONFIRMED), (True, send.FAILED)):
+        reports.clear(), written.clear()
+        boundary = SendBoundary(RunSpec(run_id="r", backend="b", workspace=".", prompt="p",
+                                        on_delivery=reports.append, on_written=written.append))
+        boundary.handed_over(10.0)
+        boundary.acknowledge(send.BY_UPDATE, 11.0)          # old or unsolicited update
+        assert boundary.acknowledged is None
+        boundary.after_failure(ConnectionError("write failed"), refused=refused)
+        assert [r["state"] for r in reports] == [send.SENT, expected]
+        assert written == []
+    # The peer's answer to THIS prompt is evidence its write completed.
+    reports.clear(), written.clear()
+    boundary = SendBoundary(RunSpec(run_id="r", backend="b", workspace=".", prompt="p",
+                                    on_delivery=reports.append, on_written=written.append))
+    boundary.handed_over(10.0)
+    boundary.acknowledge(send.BY_RESULT, 12.0)
+    assert boundary.written_at == 12.0 and len(written) == 1
 
 
 def test_exactly_one_terminal_report_and_the_first_one_stands():

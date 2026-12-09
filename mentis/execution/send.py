@@ -148,6 +148,14 @@ class SendBoundary:
         when = float(at if at is not None else time.time())
         if when < self.sent_at:
             return
+        if basis == BY_RESULT:
+            # The peer answered THIS prompt request: its write completed.
+            self.written(when)
+        elif self.written_at is None:
+            # (review CR5-1) An update is not tied to a request: before this
+            # send's own prompt was written it is no evidence these bytes
+            # arrived -- it may be an old or unsolicited one.
+            return
         self.acknowledged, self.acknowledged_at = basis, when
 
     def written(self, at: float | None = None) -> None:
@@ -199,6 +207,8 @@ class SendBoundary:
         if self.sent_at is None or self.said is not None:
             return
         if self.acknowledged:
+            # Only evidence from after this send's own prompt was written
+            # counts (`acknowledge`, review CR5-1).
             self.say(SUPPLIED)
         elif refused:
             self.say(FAILED, why=f"{type(exc).__name__}: {exc}")

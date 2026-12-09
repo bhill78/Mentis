@@ -4196,17 +4196,16 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                 managed_supplied = True
 
         def _commit_delivered(report):
-            # A-1 (reviews CR2-2, CR3-1, CR4-1): THE COMPOSITION'S SOURCES REACH
-            # THE GRANT ONLY WITH ITS SEND. Python's hand-over is reported
-            # BEFORE the bytes go, so the grant takes them when the transport
-            # has finished writing this send's own prompt request (`_written`,
-            # as Rust's receipt follows its completed write; or a `supplied`
-            # report) and gives them back if the send fails, stays unconfirmed
-            # or is refused. Until then the run holds what it held: narrower.
+            # A-1 (reviews CR2-2, CR3-1, CR4-1, CR5-1): THE COMPOSITION'S
+            # SOURCES REACH THE GRANT ONLY WITH ITS SEND. Python's hand-over is
+            # reported BEFORE the bytes go, so the grant takes them only when
+            # the transport has finished writing this send's own prompt request
+            # (`_written`, as Rust's receipt follows its completed write) --
+            # never on a delivery report alone -- and gives them back if the
+            # send fails, stays unconfirmed or is refused. Until then the run
+            # holds what it held: narrower.
             state = report.get("state")
-            if state == "supplied":
-                _written(report)
-            elif state in ("failed", "unconfirmed", "refused"):
+            if state in ("failed", "unconfirmed", "refused"):
                 svc.authority.authorise_for(instance.instance_id, grant_basis)
 
         def _written(report):

@@ -384,8 +384,12 @@ PRODUCTION_PORTS = (8760, 18760)
 #: characters that would change the meaning of a generated cmd or PowerShell line
 UNSAFE_IN_PATH = set('%"\'&^`$;|<>\n\r')
 #: env settings that hold SEVERAL absolute paths joined by `;` (Windows) -- the server splits them
-#: (`consent.rs` protected roots). Each path is checked like any other; the joining `;` sits inside
-#: the generated `set "NAME=..."` line's quotes, where it changes nothing.
+#: (`consent.rs` protected roots). Each path is checked for safety and form; the joining `;` sits
+#: inside the generated `set "NAME=..."` line's quotes, where it changes nothing.
+#: THE DELIBERATE EXCEPTION (review CR5-2): these paths are RESTRICTIONS -- places no consent reaches,
+#: read or write (`operations.protected_roots`). Naming DAY-TO-DAY's or another environment's Brain
+#: there is the point of the setting, not a place the environment holds, so its paths never make an
+#: environment production and are not counted as shared state; single value or list alike.
 PATH_LIST_SETTINGS = ("MENTIS_PROTECTED_PATHS",)
 
 
@@ -483,9 +487,12 @@ class Config:
                     why = path_list_problem(v)
                     if why:
                         raise Refused(f"{self.path}: {name}.env.{k} is a ';'-joined list of paths: {why}")
+                elif isinstance(v, str) and v and UNSAFE_IN_PATH & set(v):
+                    raise Refused(f"{self.path}: {name}.env.{k} holds a character that is not safe in "
+                                  f"a generated command line: {v!r}")
             paths.update({f"env.{k}": v for k, v in (e.get("env") or {}).items()
                           if isinstance(v, str) and os.path.isabs(v) and not any(c.isspace() for c in v)
-                          and not (k in PATH_LIST_SETTINGS and ";" in v)})
+                          and k not in PATH_LIST_SETTINGS})
             paths["its state folder"] = str(self.state(name))
             for key, value in paths.items():
                 if value and UNSAFE_IN_PATH & set(str(value)):
