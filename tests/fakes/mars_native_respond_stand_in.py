@@ -48,6 +48,21 @@ def _respond(record: str, via: str, capability: str, key: str) -> dict[str, Any]
         return {"status": 0, "body": f"{type(failed).__name__}: {failed}"}
 
 
+def _capture_prompt(prompt) -> None:
+    """TEST-ONLY: the exact text received, written to `MENTIS_PROMPT_CAPTURE` when it is set
+    (one file per prompt, named by arrival), for comparing what runtimes receive across commits."""
+    import os as _os
+    import pathlib as _pathlib
+    import time as _time
+    folder = _os.environ.get("MENTIS_PROMPT_CAPTURE")
+    if not folder:
+        return
+    text = "".join(getattr(block, "text", "") or "" for block in prompt)
+    _pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+    name = f"{_time.time_ns():020d}-{_os.getpid()}.txt"
+    (_pathlib.Path(folder) / name).write_bytes(text.encode("utf-8"))
+
+
 class NativeRespondAgent(NativeDispatchAgent):
     def __init__(self) -> None:
         super().__init__()
@@ -62,6 +77,7 @@ class NativeRespondAgent(NativeDispatchAgent):
         return made
 
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
+        _capture_prompt(prompt)
         assert session_id in self.sessions
         args = self.tools[session_id]
         said = await asyncio.to_thread(

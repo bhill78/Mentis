@@ -87,6 +87,21 @@ def _with_meta(update: Any, meta: dict[str, Any]) -> Any:
     return update
 
 
+def _capture_prompt(prompt) -> None:
+    """TEST-ONLY: the exact text received, written to `MENTIS_PROMPT_CAPTURE` when it is set
+    (one file per prompt, named by arrival), for comparing what runtimes receive across commits."""
+    import os as _os
+    import pathlib as _pathlib
+    import time as _time
+    folder = _os.environ.get("MENTIS_PROMPT_CAPTURE")
+    if not folder:
+        return
+    text = "".join(getattr(block, "text", "") or "" for block in prompt)
+    _pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+    name = f"{_time.time_ns():020d}-{_os.getpid()}.txt"
+    (_pathlib.Path(folder) / name).write_bytes(text.encode("utf-8"))
+
+
 class TelemetryAgent(NativeDispatchAgent):
     def __init__(self, case: str) -> None:
         super().__init__()
@@ -107,6 +122,7 @@ class TelemetryAgent(NativeDispatchAgent):
         await self.conn.session_update(session_id=session_id, update=update)
 
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
+        _capture_prompt(prompt)
         assert session_id in self.sessions
         # WHAT THE RUN WAS TOLD, for the oracle to compare (`MENTIS_STAND_IN_PROMPT` names a file).
         told = os.environ.get("MENTIS_STAND_IN_PROMPT")

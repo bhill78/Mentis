@@ -43,6 +43,8 @@ const CASES: &[&str] = &[
     // A continuation, end to end: the run a post resumed, continuing its runtime session.
     "returned@resumed",
     "cancelled@resumed",
+    // Task text with CRLF line ends, an emoji and the section separator inside it.
+    "returned@crlf",
     // Refused before anything starts.
     "returned@quota",
     "returned@capability",
@@ -111,6 +113,7 @@ fn seed_mode(case: &str) -> &'static str {
         Some((_, "unconfirmed")) => "non-ascii-unconfirmed",
         Some((_, "owed")) => "non-ascii-owed",
         Some((_, "resumed")) => "plain-resumed",
+        Some((_, "crlf")) => "non-ascii-crlf",
         Some((_, other)) => panic!("no seed for {other}"),
         None => "non-ascii",
     }
