@@ -5,7 +5,8 @@
 //! Three records per run, append-only, none rewriting a hashed act:
 //! 1. the PLAN, `delivery_plan` in the start act's detail, written before the session opens;
 //! 2. the SENT RECEIPT, a `prompt-sent` act appended right after the `session/prompt` request was
-//!    handed to the MARS transport without error ([`receipt_hook`]);
+//!    written to the MARS transport without error ([`receipt_hook`], called once the link's writer
+//!    has written and flushed it);
 //! 3. the OUTCOME, the run's end act as before, which also carries the receipt's digest
 //!    (`sent_digest`, kept in memory, so a failed receipt write shows as "prompt-sent missing,
 //!    end act has digest") and what the run retrieved through Mentis's tools (`retrieval`).
@@ -446,7 +447,7 @@ pub fn receipt_hook(
             ("node", Py::str(&node)),
             (
                 "boundary",
-                Py::str("session/prompt handed to the MARS transport"),
+                Py::str("session/prompt written to the MARS transport (line, newline, flush)"),
             ),
         ]);
         let record = ActRecord {

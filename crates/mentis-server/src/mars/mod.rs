@@ -462,7 +462,7 @@ pub struct NativeSession {
     outcome: NativeOutcome,
     cleanup_timeout: std::time::Duration,
     cancel: Cancellation,
-    /// Called once the prompt is handed to the transport: appends the run's sent receipt.
+    /// Called once the transport has written the prompt: appends the run's sent receipt.
     on_sent: Option<observe::SentHook>,
 }
 
@@ -476,7 +476,7 @@ impl NativeSession {
         self.outcome.tooling = Some(tooling);
     }
 
-    /// What to call once the prompt has been handed to the transport (`observe::receipt_hook`).
+    /// What to call once the transport has written the prompt (`observe::receipt_hook`).
     pub fn set_on_sent(&mut self, hook: observe::SentHook) {
         self.on_sent = Some(hook);
     }
@@ -515,6 +515,7 @@ impl NativeSession {
                 session: self,
                 spec,
                 sent: false,
+                receipt: None,
             };
         }
         let cancellation = self.cancel.state.clone();
@@ -533,6 +534,7 @@ impl NativeSession {
                 session: self,
                 spec,
                 sent: false,
+                receipt: None,
             };
         }
         let gated = spec.gate.take().map_or(Ok(()), |gate| {
@@ -552,6 +554,7 @@ impl NativeSession {
                 session: self,
                 spec,
                 sent: false,
+                receipt: None,
             };
         }
         let id = json!(2);
@@ -563,40 +566,31 @@ impl NativeSession {
         };
         self.outcome.delivery.state = DeliveryState::Sent;
         self.outcome.delivery.sent_at = Some(now());
-        let taken = self.link.take(self.client.id, prompt);
-        // THE SEND BOUNDARY (A-1): the request is handed to the transport. Only then, and only
-        // when the transport took it, is the receipt appended; the digest is kept either way.
-        self.outcome.sent = Some(if taken {
-            let mut sent = match self.on_sent.take() {
-                Some(hook) => {
-                    let prompt = spec.prompt.as_str();
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(prompt)))
-                        .unwrap_or_else(|_| {
-                            let mut sent = observe::sent_digest(prompt);
-                            sent["receipt"] = json!("failed");
-                            sent["receipt_error"] = json!("the receipt hook panicked");
-                            sent
-                        })
-                }
-                None => {
-                    let mut sent = observe::sent_digest(&spec.prompt);
-                    sent["receipt"] = json!("none");
-                    sent
-                }
-            };
-            sent["transport"] = json!("taken");
-            sent
+        let (tell, written) = oneshot::channel();
+        let taken = self.link.take_told(self.client.id, prompt, Some(tell));
+        // THE SEND BOUNDARY (A-1): the receipt follows the transport's completed write of this
+        // request (its line, newline and flush), which the link's writer tells. `finish` waits for
+        // it; nothing here awaits, so nothing comes between the gate and `Link::take`. A request
+        // the transport did not take is never written: the digest is kept, no receipt.
+        let receipt = if taken {
+            Some(SendBoundary {
+                written,
+                hook: self.on_sent.take(),
+                prompt: spec.prompt.clone(),
+            })
         } else {
             let mut sent = observe::sent_digest(&spec.prompt);
             sent["receipt"] = json!("not-written");
             sent["transport"] = json!("refused");
-            sent
-        });
+            self.outcome.sent = Some(sent);
+            None
+        };
         observe_delivery(&mut spec.on_delivery, &self.outcome.delivery);
         NativeTurn {
             session: self,
             spec,
             sent: true,
+            receipt,
         }
     }
 
@@ -682,6 +676,96 @@ pub struct NativeTurn {
     session: NativeSession,
     spec: PromptSpec,
     sent: bool,
+    /// The prompt the transport took, waiting for its writer to say it was written.
+    receipt: Option<SendBoundary>,
+}
+
+/// How long a turn that has ended waits for its prompt's write to be told before its end says
+/// the send is unconfirmed (a writer blocked on a full pipe, say). The receipt still follows a
+/// later completed write.
+const WRITTEN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A prompt handed to the transport: the writer's word on its write, then its receipt.
+struct SendBoundary {
+    written: oneshot::Receiver<Written>,
+    hook: Option<observe::SentHook>,
+    prompt: String,
+}
+
+impl SendBoundary {
+    /// A-1: once the writer has written the request whole, the receipt is appended (by the hook,
+    /// off the async threads, as the writer is synchronous); a write that failed, or a transport
+    /// that ended before writing it, appends none and says so. The digest is of the exact text
+    /// either way. What this returns is the end act's `sent_digest`.
+    async fn settle(self) -> Value {
+        let SendBoundary {
+            written,
+            hook,
+            prompt,
+        } = self;
+        let failed = |prompt: &str, why: String| {
+            let mut sent = observe::sent_digest(prompt);
+            sent["receipt"] = json!("not-written");
+            sent["transport"] = json!("write-failed");
+            sent["transport_error"] = json!(why);
+            sent
+        };
+        match written.await {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => return failed(&prompt, why),
+            Err(_) => {
+                return failed(
+                    &prompt,
+                    "the transport ended before the request was written".into(),
+                );
+            }
+        }
+        let mut sent = match hook {
+            Some(hook) => {
+                let digest = observe::sent_digest(&prompt);
+                tokio::task::spawn_blocking(move || {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(&prompt)))
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| {
+                    let mut sent = digest;
+                    sent["receipt"] = json!("failed");
+                    sent["receipt_error"] = json!("the receipt hook panicked");
+                    sent
+                })
+            }
+            None => {
+                let mut sent = observe::sent_digest(&prompt);
+                sent["receipt"] = json!("none");
+                sent
+            }
+        };
+        sent["transport"] = json!("written");
+        sent
+    }
+}
+
+/// The settled send boundary, or -- when the writer has not said within `WRITTEN_WAIT` after the
+/// turn ended -- the digest with the send unconfirmed (read as `uncertain`).
+async fn settled(receipt: tokio::task::JoinHandle<Value>, prompt: &str) -> Value {
+    match tokio::time::timeout(WRITTEN_WAIT, receipt).await {
+        Ok(Ok(sent)) => sent,
+        Ok(Err(_)) => {
+            let mut sent = observe::sent_digest(prompt);
+            sent["receipt"] = json!("failed");
+            sent["receipt_error"] = json!("the receipt task ended without an answer");
+            sent["transport"] = json!("unconfirmed");
+            sent
+        }
+        Err(_) => {
+            let mut sent = observe::sent_digest(prompt);
+            sent["receipt"] = json!("not-written");
+            sent["transport"] = json!("unconfirmed");
+            sent
+        }
+    }
 }
 
 impl NativeTurn {
@@ -694,6 +778,9 @@ impl NativeTurn {
                 self.session.client.dropped.load(Ordering::Relaxed);
             return self.session.outcome;
         }
+        // The receipt waits on the writer, beside the turn: a slow write never holds the answer,
+        // and a write that never completes never holds the end beyond `WRITTEN_WAIT`.
+        let receipt = self.receipt.take().map(|boundary| tokio::spawn(boundary.settle()));
         let deadline = match self
             .spec
             .turn_timeout
@@ -707,6 +794,9 @@ impl NativeTurn {
                 self.session.cancel_wire();
                 observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
                 self.session.cleanup().await;
+                if let Some(receipt) = receipt {
+                    self.session.outcome.sent = Some(settled(receipt, &self.spec.prompt).await);
+                }
                 self.session.outcome.channel_truncated =
                     self.session.client.dropped.load(Ordering::Relaxed);
                 return self.session.outcome;
@@ -778,6 +868,9 @@ impl NativeTurn {
         }
         observe_delivery(&mut self.spec.on_delivery, &self.session.outcome.delivery);
         self.session.cleanup().await;
+        if let Some(receipt) = receipt {
+            self.session.outcome.sent = Some(settled(receipt, &self.spec.prompt).await);
+        }
         self.session.outcome.channel_truncated =
             self.session.client.dropped.load(Ordering::Relaxed);
         self.session.outcome
@@ -2135,11 +2228,56 @@ type OnEnd = Box<dyn FnOnce(&Arc<Link>, usize) + Send>;
 /// Whether a remote link's token is still live (cheap: the credential is read only when it changed).
 type Still = Box<dyn Fn() -> bool + Send + Sync>;
 
+/// What a link's writer is told of one line's write: written whole (the line, its newline and
+/// a flush), or why not.
+type Written = Result<(), String>;
+
+/// One line for a link's transport. A line whose completed write is evidence -- a run's
+/// `session/prompt` (A-1) -- carries who is told when the writer has written it, or why it could
+/// not; a line its writer never reaches (the transport ended first) tells by being dropped.
+struct Outgoing {
+    line: String,
+    written: Option<oneshot::Sender<Written>>,
+}
+
+impl Outgoing {
+    /// Tell whoever waits on this line's write how it went.
+    fn tell(self, written: Written) {
+        if let Some(tell) = self.written {
+            let _ = tell.send(written);
+        }
+    }
+}
+
+impl std::ops::Deref for Outgoing {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.line
+    }
+}
+
+/// Write one line whole: its bytes, a newline, then a flush. `Err` names the step that failed.
+/// The writer stops at a failed write (as it always did); a failed flush is only told.
+async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, out: Outgoing) -> bool {
+    let wrote = match writer.write_all(out.line.as_bytes()).await {
+        Ok(()) => writer.write_all(b"\n").await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = wrote {
+        out.tell(Err(format!("writing the request to the transport failed: {error}")));
+        return false;
+    }
+    let flushed = writer.flush().await;
+    out.tell(flushed.map_err(|error| format!("flushing the transport failed: {error}")));
+    true
+}
+
 /// One execution node's MARS: the front's child `mars stdio` ([`LOCAL`]), or a node's stream.
 pub struct Link {
     node: String,
     generation: u64,
-    to_mars: mpsc::UnboundedSender<String>,
+    to_mars: mpsc::UnboundedSender<Outgoing>,
     state: Mutex<State>,
     dead: watch::Sender<bool>,
     runs: Arc<Runs>,
@@ -2220,8 +2358,8 @@ impl Link {
         node: &str,
         token: Option<String>,
         runs: Arc<Runs>,
-    ) -> (Arc<Link>, mpsc::UnboundedReceiver<String>) {
-        let (to_mars, lines) = mpsc::unbounded_channel::<String>();
+    ) -> (Arc<Link>, mpsc::UnboundedReceiver<Outgoing>) {
+        let (to_mars, lines) = mpsc::unbounded_channel::<Outgoing>();
         let (dead, _) = watch::channel(false);
         let (cut, _) = watch::channel(false);
         let link = Arc::new(Link {
@@ -2269,13 +2407,10 @@ impl Link {
         say(&format!("MARS started: {program}, pid {pid:?}"));
         let (link, mut lines) = Link::wire(LOCAL, None, runs);
         tokio::spawn(async move {
-            while let Some(line) = lines.recv().await {
-                if stdin.write_all(line.as_bytes()).await.is_err()
-                    || stdin.write_all(b"\n").await.is_err()
-                {
+            while let Some(out) = lines.recv().await {
+                if !write_line(&mut stdin, out).await {
                     break;
                 }
-                let _ = stdin.flush().await;
             }
         });
         let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
@@ -2339,18 +2474,16 @@ impl Link {
             loop {
                 tokio::select! {
                     line = lines.recv() => match line {
-                        Some(line) => {
+                        Some(out) => {
                             if still_out.as_ref().is_some_and(|still| !still()) {
                                 say(&format!("node {}: its token was revoked; the link is cut", revoked.node));
+                                out.tell(Err("the node's token was revoked; nothing was written".into()));
                                 revoked.cut();
                                 break;
                             }
-                            if writer.write_all(line.as_bytes()).await.is_err()
-                                || writer.write_all(b"\n").await.is_err()
-                            {
+                            if !write_line(&mut writer, out).await {
                                 break;
                             }
-                            let _ = writer.flush().await;
                         }
                         None => break,
                     },
@@ -2476,7 +2609,13 @@ impl Link {
 
     /// Whether the line was handed to the link's writer (its transport).
     fn send_mars(&self, line: String) -> bool {
-        self.to_mars.send(line).is_ok()
+        self.send_mars_told(line, None)
+    }
+
+    /// [`Link::send_mars`], telling `written` when the writer has written the line whole, or why
+    /// not (dropped unsent when the transport is gone).
+    fn send_mars_told(&self, line: String, written: Option<oneshot::Sender<Written>>) -> bool {
+        self.to_mars.send(Outgoing { line, written }).is_ok()
     }
 
     fn send_client(state: &State, client: u64, line: String) {
@@ -2521,7 +2660,7 @@ impl Link {
         let Value::Object(message) = message else {
             unreachable!("built as an object")
         };
-        self.forward_request(&mut state, None, Value::Null, method.into(), message, reply);
+        self.forward_request(&mut state, None, Value::Null, method.into(), message, reply, None);
     }
 
     /// A remote node's answer to `_mars/backends` or `_mars/capacity`, each record tagged with the
@@ -2553,7 +2692,19 @@ impl Link {
 
     /// One message from relay client `client`, which goes to this node. `false` only where a
     /// request bound for MARS could not be handed to the link's writer (its transport is gone).
-    fn take(&self, client: u64, mut message: serde_json::Map<String, Value>) -> bool {
+    fn take(&self, client: u64, message: serde_json::Map<String, Value>) -> bool {
+        self.take_told(client, message, None)
+    }
+
+    /// [`Link::take`]; a request forwarded to MARS tells `written` when the link's writer has
+    /// written it whole, or why not (A-1's send boundary). Anything answered here instead drops
+    /// it, which tells "not written".
+    fn take_told(
+        &self,
+        client: u64,
+        mut message: serde_json::Map<String, Value>,
+        written: Option<oneshot::Sender<Written>>,
+    ) -> bool {
         let method = message
             .get("method")
             .and_then(Value::as_str)
@@ -2570,7 +2721,7 @@ impl Link {
                 Init::Asking(waiting) => waiting.push((client, id)),
                 Init::None => {
                     state.init = Init::Asking(vec![(client, id.clone())]);
-                    self.forward_request(&mut state, Some(client), id, method, message, None);
+                    self.forward_request(&mut state, Some(client), id, method, message, None, None);
                 }
             },
             (Some(method), Some(id)) if method.starts_with("_mentis/") => {
@@ -2578,7 +2729,15 @@ impl Link {
                 Self::send_client(&state, client, line);
             }
             (Some(method), Some(id)) => {
-                handed = self.forward_request(&mut state, Some(client), id, method, message, None);
+                handed = self.forward_request(
+                    &mut state,
+                    Some(client),
+                    id,
+                    method,
+                    message,
+                    None,
+                    written,
+                );
             }
             (Some(method), None) if method == "_mentis/live" => {
                 say("relay: retired _mentis/live notification ignored");
@@ -2630,6 +2789,7 @@ impl Link {
         handed
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn forward_request(
         &self,
         state: &mut State,
@@ -2638,6 +2798,7 @@ impl Link {
         method: String,
         mut message: serde_json::Map<String, Value>,
         reply: Option<oneshot::Sender<Value>>,
+        written: Option<oneshot::Sender<Written>>,
     ) -> bool {
         let mut instance = None;
         if method == "session/new"
@@ -2673,7 +2834,7 @@ impl Link {
             },
         );
         message.insert("id".into(), json!(ours));
-        self.send_mars(Value::Object(message).to_string())
+        self.send_mars_told(Value::Object(message).to_string(), written)
     }
 
     /// One message from MARS.
@@ -2889,6 +3050,7 @@ impl Link {
             Value::Null,
             "session/close".into(),
             close,
+            None,
             None,
         );
         state.sessions.remove(session);
@@ -3207,7 +3369,7 @@ mod tests {
     async fn a_listing_mars_gives_just_after_its_own_ten_second_bound_is_still_taken() {
         async fn answer(
             link: &Link,
-            sent: &mut mpsc::UnboundedReceiver<String>,
+            sent: &mut mpsc::UnboundedReceiver<Outgoing>,
             method: &str,
             after: std::time::Duration,
             result: Value,
@@ -3265,7 +3427,7 @@ mod tests {
     async fn silent_remote_nodes_do_not_delay_an_answering_local_offer() {
         async fn answer(
             link: &Link,
-            sent: &mut mpsc::UnboundedReceiver<String>,
+            sent: &mut mpsc::UnboundedReceiver<Outgoing>,
             method: &str,
             result: Value,
         ) {
@@ -3333,7 +3495,7 @@ mod tests {
     async fn a_healthy_remote_first_probe_within_mars_s_ask_bound_is_offered() {
         async fn answer(
             link: &Link,
-            sent: &mut mpsc::UnboundedReceiver<String>,
+            sent: &mut mpsc::UnboundedReceiver<Outgoing>,
             method: &str,
             after: std::time::Duration,
             result: Value,
@@ -3453,7 +3615,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_local_operations_initialize_before_any_other_request() {
-        async fn request(sent: &mut mpsc::UnboundedReceiver<String>, method: &str) -> Value {
+        async fn request(sent: &mut mpsc::UnboundedReceiver<Outgoing>, method: &str) -> Value {
             let line = tokio::time::timeout(std::time::Duration::from_secs(2), sent.recv())
                 .await
                 .unwrap_or_else(|_| panic!("timed out waiting for {method}"))
@@ -4160,6 +4322,203 @@ mod tests {
             tooling: None,
             sent: None,
             clock: Default::default(),
+        }
+    }
+
+    /// CR-3 (A-1): a writer that fails tells the line's waiter, and stops; one that writes the
+    /// line, its newline and a flush tells it was written.
+    #[tokio::test]
+    async fn the_writer_tells_whether_a_line_was_written_whole() {
+        struct Broken;
+        impl AsyncWrite for Broken {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                std::task::Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                )))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        let (tell, told) = oneshot::channel();
+        let out = Outgoing {
+            line: "{\"method\":\"session/prompt\"}".into(),
+            written: Some(tell),
+        };
+        assert!(!write_line(&mut Broken, out).await, "the writer stops");
+        let said = told.await.unwrap().unwrap_err();
+        assert!(said.contains("broken pipe"), "{said}");
+
+        let mut wire: Vec<u8> = Vec::new();
+        let (tell, told) = oneshot::channel();
+        let out = Outgoing {
+            line: "{\"method\":\"session/prompt\"}".into(),
+            written: Some(tell),
+        };
+        assert!(write_line(&mut wire, out).await);
+        assert_eq!(told.await.unwrap(), Ok(()));
+        assert_eq!(wire, b"{\"method\":\"session/prompt\"}\n");
+        // A line nobody waits on is written as before.
+        let out = Outgoing {
+            line: "x".into(),
+            written: None,
+        };
+        assert!(write_line(&mut wire, out).await);
+    }
+
+    /// CR-3 (A-1): the `prompt-sent` receipt follows the transport's completed write of the
+    /// `session/prompt` line, never its enqueueing. A write that fails -- or a transport that ends
+    /// before writing it -- appends no receipt, and the end's `sent_digest` says the write failed
+    /// (read as `send-failed`), with the digest of the exact text still kept.
+    #[tokio::test]
+    async fn the_sent_receipt_follows_the_completed_write_and_never_a_failed_one() {
+        async fn request(sent: &mut mpsc::UnboundedReceiver<Outgoing>, method: &str) -> Outgoing {
+            let out = tokio::time::timeout(std::time::Duration::from_secs(2), sent.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {method}"))
+                .unwrap();
+            let message: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(message["method"], method, "{message}");
+            out
+        }
+        fn respond(link: &Link, request: &Outgoing, result: Value) {
+            let message: Value = serde_json::from_str(request).unwrap();
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (link, mut sent) = Link::wire(LOCAL, None, mars.runs().clone());
+        *mars.link.lock().await = Some(link.clone());
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.offers().await })
+        };
+        let initialize = request(&mut sent, "initialize").await;
+        respond(&link, &initialize, json!({"protocolVersion": 1}));
+        let backends = request(&mut sent, "_mars/backends").await;
+        respond(
+            &link,
+            &backends,
+            json!({"backends": [{"id": "runtime-a", "available": true}]}),
+        );
+        let capacity = request(&mut sent, "_mars/capacity").await;
+        respond(&link, &capacity, json!({"capacity": {}}));
+        asking.await.unwrap();
+
+        // How the write goes: told written, told a broken pipe, or never reached (dropped).
+        enum Write {
+            Whole,
+            Broken,
+            Dropped,
+        }
+        for (case, write) in [
+            ("written", Write::Whole),
+            ("broken", Write::Broken),
+            ("dropped", Write::Dropped),
+        ] {
+            let opening = {
+                let mars = mars.clone();
+                let generation = link.generation();
+                tokio::spawn(async move {
+                    mars.open(
+                        RunSpec {
+                            instance: format!("instance-{case}"),
+                            placement: Placement {
+                                node: LOCAL.into(),
+                                runtime: "runtime-a".into(),
+                                generation,
+                            },
+                            cwd: "/work".into(),
+                            mcp_servers: vec![],
+                            meta: serde_json::Map::new(),
+                            open_timeout: std::time::Duration::from_secs(2),
+                            cleanup_timeout: std::time::Duration::from_secs(2),
+                        },
+                        Cancellation::default(),
+                    )
+                    .await
+                })
+            };
+            let opened = request(&mut sent, "session/new").await;
+            respond(&link, &opened, json!({"sessionId": format!("session-{case}")}));
+            let NativeOpen::Ready(mut session) = opening.await.unwrap() else {
+                panic!("{case}: session did not open")
+            };
+            let receipts = Arc::new(Mutex::new(Vec::<String>::new()));
+            let receipting = receipts.clone();
+            session.set_on_sent(Box::new(move |prompt: &str| {
+                receipting.lock().unwrap().push(prompt.to_owned());
+                let mut sent = observe::sent_digest(prompt);
+                sent["receipt"] = json!("written");
+                sent
+            }));
+            let text = format!("do it ({case}) \u{1f600}\r\n");
+            let turn = session.prompt(PromptSpec {
+                prompt: text.clone(),
+                reservation: None,
+                turn_timeout: Some(std::time::Duration::from_secs(2)),
+                permission: Box::new(|_| unreachable!()),
+                on_update: Box::new(|_| {}),
+                gate: Some(Box::new(|| Ok(()))),
+                on_delivery: Box::new(|_| {}),
+            });
+            // Taken by the link: nothing is receipted before its writer has written it.
+            assert!(receipts.lock().unwrap().is_empty(), "{case}: receipted on enqueue");
+            let finishing = tokio::spawn(turn.finish());
+            let prompted = request(&mut sent, "session/prompt").await;
+            let prompted_value: Value = serde_json::from_str(&prompted).unwrap();
+            assert_eq!(prompted_value["params"]["prompt"][0]["text"], text.as_str());
+            let message = prompted.line.clone();
+            match write {
+                Write::Whole => prompted.tell(Ok(())),
+                Write::Broken => prompted.tell(Err(
+                    "writing the request to the transport failed: broken pipe".into(),
+                )),
+                Write::Dropped => drop(prompted),
+            }
+            // The turn's own end (a stand-in MARS answers it either way).
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": serde_json::from_str::<Value>(&message).unwrap()["id"],
+                       "result": {"stopReason": "end_turn"}})
+                .to_string()
+                .as_bytes(),
+            );
+            let close = request(&mut sent, "session/close").await;
+            respond(&link, &close, json!({}));
+            let outcome = finishing.await.unwrap();
+            let sent_digest = outcome.sent.clone().expect("the digest is kept");
+            assert_eq!(sent_digest["sha256"], observe::sent_digest(&text)["sha256"], "{case}");
+            match write {
+                Write::Whole => {
+                    assert_eq!(*receipts.lock().unwrap(), vec![text.clone()], "{case}");
+                    assert_eq!(sent_digest["receipt"], "written", "{sent_digest}");
+                    assert_eq!(sent_digest["transport"], "written", "{sent_digest}");
+                }
+                Write::Broken | Write::Dropped => {
+                    assert!(receipts.lock().unwrap().is_empty(), "{case}: a receipt for an unwritten prompt");
+                    assert_eq!(sent_digest["receipt"], "not-written", "{sent_digest}");
+                    assert_eq!(sent_digest["transport"], "write-failed", "{sent_digest}");
+                    assert!(sent_digest["transport_error"].as_str().is_some(), "{sent_digest}");
+                }
+            }
         }
     }
 }

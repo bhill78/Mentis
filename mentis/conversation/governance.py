@@ -760,7 +760,7 @@ def _observed(corpus, execution) -> dict:
     """WHAT THE RECORD SAYS WAS SENT (delivery observability, O1/O2, A-1):
     from the run's start (`delivery_plan`), its `prompt-sent` receipt and its
     end act. `sent` is `sent` (a receipt exists), `send-failed` (the end says
-    the transport refused the prompt), `uncertain` (an end and no receipt:
+    the transport refused the prompt, or its write failed), `uncertain` (an end and no receipt:
     the receipt write failed, or recovery ended the run), `planned` (a start
     only) or `unknown` (no start act names this execution). The payload is
     known only from a receipt: older runs stay unknown."""
@@ -782,7 +782,7 @@ def _observed(corpus, execution) -> dict:
     if receipt is not None:
         sent = "sent"
     elif end is not None and (ended.get("sent_digest") or {}).get(
-            "transport") == "refused":
+            "transport") in ("refused", "write-failed"):
         sent = "send-failed"
     elif end is not None:
         sent = "uncertain"

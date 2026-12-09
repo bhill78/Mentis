@@ -328,7 +328,7 @@ impl PreparedLifecycle {
                     manifest.as_mut(),
                 );
                 session.set_tooling(effective);
-                // THE SENT RECEIPT, appended once the prompt is handed to the transport.
+                // THE SENT RECEIPT, appended once the transport has written the prompt.
                 session.set_on_sent(super::observe::receipt_hook(
                     writer.clone(),
                     &start,
