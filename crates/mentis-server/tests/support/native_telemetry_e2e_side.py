@@ -58,7 +58,19 @@ ACCEPTED = {
     "start.detail.selection_inputs.exclude_config": "native records the invocation's requested exclusions",
     "end.detail.runtime_evidence.runtime_config": "native keeps MARS's mars/runtime_config report",
     "read.recorded_end.runtime_evidence.runtime_config": "native keeps MARS's mars/runtime_config report",
+    # DELIVERY OBSERVABILITY (delivery-fix lane O, 2026-12-09): the native run records what it was
+    # planned to be given (start `delivery_plan`), the digest of the prompt it handed to MARS
+    # (end `sent_digest`, beside its `prompt-sent` receipt, compared separately below) and what it
+    # retrieved through the worker door (end `retrieval`). The retired Python dispatcher records
+    # none of these; nothing of the prompt changes (the prompts are compared below, as before).
+    "start.detail.delivery_plan": "native delivery plan (observability, no prompt change)",
+    "end.detail.sent_digest": "native digest of the prompt handed to MARS (observability)",
+    "end.detail.retrieval": "native worker-door retrieval aggregate (observability)",
 }
+
+#: The native run's sent receipt: one per prompt handed to MARS, which the Python dispatcher never
+#: wrote. Set aside from the acts compared pairwise and checked on its own (`_receipt`).
+RECEIPT = "prompt-sent"
 
 # `timing.steps` NAMES: each dispatcher's own steps, so a slow segment can be attributed. Python
 # times each read it makes before selection separately; native reads them in one admission
@@ -480,7 +492,9 @@ def _compare(native_root: str, python_root: str) -> None:
     # within its own kind.
     skip_n = {native["start"]["id"], native["end"]["id"]}
     skip_p = {python["start"]["id"], python["end"]["id"]}
-    n_rest = [a for a in native["after"] if a["id"] not in skip_n and a["act"] != AUDIT]
+    n_rest = [a for a in native["after"]
+              if a["id"] not in skip_n and a["act"] not in (AUDIT, RECEIPT)]
+    _receipt(native, out)
     p_rest = [a for a in python["after"] if a["id"] not in skip_p and a["act"] != AUDIT]
     n_names = [a["act"] for a in n_rest]
     p_names = [a["act"] for a in p_rest]
@@ -545,6 +559,33 @@ def _compare(native_root: str, python_root: str) -> None:
     _diff(nn(native_read), pn(python_read), "read", out)
 
     _report(out)
+
+
+def _receipt(native: dict, out: list) -> None:
+    """The native run's `prompt-sent`: exactly one, caused by its start, whose digest is the one
+    its end act keeps, and whose spans tiled the prompt sent. The digest is compared with the
+    bytes the stand-in received by the test that calls this."""
+    receipts = [a for a in native["after"] if a["act"] == RECEIPT]
+    if len(receipts) != 1:
+        out.append({"path": "receipt", "what": "not exactly one prompt-sent",
+                    "count": len(receipts)})
+        return
+    receipt = receipts[0]
+    detail = receipt["detail"] if isinstance(receipt["detail"], dict) else json.loads(receipt["detail"])
+    end = native["end"]["detail"]
+    end = end if isinstance(end, dict) else json.loads(end)
+    sent = end.get("sent_digest") or {}
+    if receipt.get("caused_by") != native["start"]["id"]:
+        out.append({"path": "receipt.caused_by", "what": "not the run's start"})
+    if detail.get("sha256") != sent.get("sha256") or sent.get("receipt") != "written":
+        out.append({"path": "receipt.sha256", "what": "the end act's digest differs",
+                    "receipt": detail.get("sha256"), "end": sent})
+    if detail.get("manifest_ok") is not True:
+        out.append({"path": "receipt.manifest_ok", "what": "the spans do not tile the prompt",
+                    "labels": [s.get("label") for s in detail.get("manifest") or []]})
+    for field in ("text", "prompt", "words"):
+        if field in detail:
+            out.append({"path": f"receipt.{field}", "what": "a receipt keeps no text"})
 
 
 def _compare_refusals(native: dict, python: dict, out: list) -> None:

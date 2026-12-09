@@ -173,6 +173,18 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
     assert_eq!(start.2["selected_runtime"], "native-stand-in");
     assert_eq!(start.2["selection"]["placement"]["node"], "local");
     assert!(ran.iter().any(|(act, _, _)| act == "result-returned"));
+    // ITS SENT RECEIPT names the node it was handed to, and its spans tile what was sent; the
+    // end keeps the same digest (delivery observability, A-1).
+    let receipts: Vec<_> = ran.iter().filter(|(act, _, _)| act == "prompt-sent").collect();
+    assert_eq!(receipts.len(), 1, "{ran:?}");
+    let receipt = &receipts[0].2;
+    assert_eq!(receipt["node"], "local");
+    assert_eq!(receipt["payload"], "full");
+    assert_eq!(receipt["manifest_ok"], true, "{receipt}");
+    let end = ran.iter().find(|(act, _, _)| act == "result-returned").unwrap();
+    assert_eq!(end.2["sent_digest"]["sha256"], receipt["sha256"]);
+    assert_eq!(end.2["sent_digest"]["receipt"], "written");
+    assert!(start.2["delivery_plan"].is_object(), "{}", start.2);
 
     // A node that is not linked: no run is started anywhere; the refusal is recorded with why.
     let refused = dispatched("named-node-unlinked").await;
