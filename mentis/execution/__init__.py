@@ -58,6 +58,12 @@ class RunSpec:
     #: session (_meta["mars/resumed"].resumed is true). Ignored otherwise, so a
     #: MARS that does not resume is sent the full `prompt`, as before.
     continuation: str | None = None
+    #: THE PAYLOAD ACTUALLY SENT AGAINST THE MODEL'S WINDOW
+    #: (`continuity.fit_prompt`): called with the chosen payload -- the
+    #: continuation when the session resumed, else `prompt` -- once its
+    #: tooling is told, nothing added after; returns the text to send (marked
+    #: when it may not fit, never cut) and what was judged. None: sent as is.
+    fit: Callable[[str], tuple[str, dict[str, Any] | None]] | None = None
     #: THE RUN'S MCP CONFIGURATION, STATED (O8; `execution.mcp_policy`): sent
     #: as session/new _meta["mars/mcp"] -- the intended Brain/server/execution
     #: and the owner's policy for the runtime's user-level servers. None: not
@@ -299,9 +305,12 @@ class FakeExecution:
                                  error="not sent: " + refused,
                                  started_at=now, finished_at=now,
                                  runtime_session=session, resumed=resumed)
-            self.sent.append(spec.continuation
-                             if resumed and resumed["resumed"] and spec.continuation
-                             else spec.prompt)
+            chosen = (spec.continuation
+                      if resumed and resumed["resumed"] and spec.continuation
+                      else spec.prompt)
+            if spec.fit is not None:
+                chosen = spec.fit(chosen)[0]
+            self.sent.append(chosen)
             sent_at = time.time()
             boundary.handed_over(sent_at)
             fn = self.script.get(spec.backend)

@@ -37,6 +37,13 @@ if len(sys.argv) > 2 and sys.argv[2] == "failure-state":
     db.close()
     raise SystemExit(0)
 
+if len(sys.argv) > 2 and sys.argv[2] == "stands":
+    # Whether each entry named stands (owner_only_front.rs): established and in force.
+    corpus = open_corpus(sys.argv[1])
+    print(json.dumps({e: bool(corpus.stands(e)["stands"]) for e in sys.argv[3:]}))
+    corpus.close()
+    raise SystemExit(0)
+
 corpus = open_corpus(sys.argv[1])
 cv = brain(corpus).conversations
 owner = cv.create_participant("@ReleaseOwner", about="fixture owner")
@@ -57,6 +64,10 @@ cv.record_act(actor=agent, act="result-returned", conversation=conversation, tur
               detail={"terminal": "completed"})
 cv.record_act(actor=owner, act="supervision-set", because="fixture controls its event",
               detail={"enabled": False})
+# An established rule a worker may propose to revise (owner_only_front.rs, `with-rule`).
+rule = (corpus.create_and_establish(kind="rule", body={"text": "Keep the page under a second."},
+                                    attributed_to=owner)
+        if len(sys.argv) > 2 and sys.argv[2] == "with-rule" else None)
 print(json.dumps({"owner": owner, "agent": agent, "conversation": conversation,
-                  "turn": turn, "expectation": expectation, "run": run}))
+                  "turn": turn, "expectation": expectation, "run": run, "rule": rule}))
 corpus.close()

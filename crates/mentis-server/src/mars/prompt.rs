@@ -897,6 +897,25 @@ pub fn fit_prompt_traced(
     judged
 }
 
+/// [`fit_prompt`] of the payload ACTUALLY SENT -- `payload` names it, `full` or `continuation`
+/// -- judged once nothing more is added to it, with its own spans (`manifest`, when assembly
+/// traced them) following the marking. What was judged says which payload it was.
+pub fn fit_selected(
+    prompt: &mut String,
+    manifest: Option<&mut Manifest>,
+    window: Option<(u64, &str)>,
+    model: Option<&str>,
+    turn: &str,
+    payload: &str,
+) -> Option<Py> {
+    let mut judged = match manifest {
+        Some(manifest) => fit_prompt_traced(prompt, manifest, window, model, turn),
+        None => fit_prompt(prompt, window, model, turn),
+    }?;
+    judged.set("payload", Py::str(payload));
+    Some(judged)
+}
+
 pub fn payload_digests(full: &str, continuation: Option<&str>) -> Py {
     pyjson::dict([
         (
@@ -1567,6 +1586,71 @@ mod tests {
             super::super::tooling::with_tooling_traced(&bare.text, told, Some(&mut bare_spans));
         assert_eq!(appended, super::super::tooling::with_tooling(&bare.text, told));
         assert!(bare_spans.tiles(&appended));
+    }
+
+    /// CR2-1: the payload a resumed session is SENT -- the continuation, which R1 made large --
+    /// is judged as it goes, its tooling told: marked when it does not fit, its own spans tiling
+    /// the marked bytes, and what was judged naming it and measuring exactly those bytes. One
+    /// that fits is sent untouched and judged as fitting.
+    #[test]
+    fn the_continuation_actually_sent_is_judged_marked_and_kept_tiled() {
+        let composed = compose(&everything(true)).unwrap();
+        let continuation = composed.continuation.clone().unwrap();
+        let manifest = composed.continuation_manifest.clone().unwrap();
+        let told = "Your tooling for this run, as MARS and Mentis report it. ü 😀";
+        let mut spans = manifest.clone();
+        let tooled = super::super::tooling::with_tooling_traced(&continuation, told, Some(&mut spans));
+        // A window the continuation does not fit (its bytes over three past three quarters).
+        let tight = tooled.len() as u64 / 3;
+        let (mut sent, mut sent_spans) = (tooled.clone(), spans.clone());
+        let judged = fit_selected(
+            &mut sent,
+            Some(&mut sent_spans),
+            Some((tight, "model")),
+            Some("m"),
+            "ent-turn",
+            "continuation",
+        )
+        .unwrap();
+        assert_eq!(judged.get("payload").and_then(Py::as_str), Some("continuation"));
+        assert_eq!(judged.get("fits"), Some(&Py::Bool(false)));
+        assert_eq!(
+            judged.get("estimated_tokens"),
+            Some(&Py::Int(estimated_tokens(&tooled).to_string())),
+            "measured on the continuation with its tooling, not the full prompt"
+        );
+        assert_eq!(
+            judged.get("prompt_chars"),
+            Some(&Py::Int(tooled.chars().count().to_string()))
+        );
+        assert!(sent.starts_with("# Read this first: this prompt may not fit"), "{sent}");
+        assert!(sent.contains(&format!("{SPLIT}{tooled}{SPLIT}")), "nothing of it is cut");
+        assert!(sent.ends_with("`resolve ent-turn`.)"));
+        assert!(sent_spans.tiles(&sent), "{sent_spans:?}");
+        assert_eq!(sent_spans.spans.first().map(|s| s.label), Some("fit_head"));
+        assert_eq!(sent_spans.spans.last().map(|s| s.label), Some("fit_tail"));
+        assert!(labels(&sent_spans).contains(&"governs_now"));
+        // Not the full payload's judgment: the full prompt is larger or smaller, never this.
+        assert_ne!(composed.full.len(), tooled.len());
+        // A window it fits: sent untouched, judged as fitting, its spans unchanged.
+        let (mut roomy, mut roomy_spans) = (tooled.clone(), spans.clone());
+        let judged = fit_selected(
+            &mut roomy,
+            Some(&mut roomy_spans),
+            Some((1 << 30, "served")),
+            Some("m"),
+            "ent-turn",
+            "continuation",
+        )
+        .unwrap();
+        assert_eq!(judged.get("fits"), Some(&Py::Bool(true)));
+        assert_eq!(judged.get("payload").and_then(Py::as_str), Some("continuation"));
+        assert_eq!(roomy, tooled);
+        assert_eq!(roomy_spans, spans);
+        // No window known: nothing judged, nothing changed.
+        let mut unknown = tooled.clone();
+        assert_eq!(fit_selected(&mut unknown, None, None, Some("m"), "ent-turn", "full"), None);
+        assert_eq!(unknown, tooled);
     }
 
     #[test]

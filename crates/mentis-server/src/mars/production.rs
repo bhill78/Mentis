@@ -140,6 +140,8 @@ pub struct PreparedLifecycle {
     observed: super::observe::Observed,
     /// The model the prompt is sent to, for the sent receipt.
     model: Option<String>,
+    /// The model's context window, which the payload actually sent is judged against.
+    fit_window: Option<(u64, &'static str)>,
     /// The server's Window, whose render engine checks the reply the run's end writes.
     window: Option<std::sync::Arc<mentis_ops::window::Window>>,
     said_work: Option<String>,
@@ -237,7 +239,7 @@ impl PreparedLifecycle {
     /// coordinator. Cancellation is registered before the first-send gate. A failure while opening
     /// or registering is a durable before-start failure on the carried request.
     async fn perform(
-        self,
+        mut self,
         mars: &Mars,
         control: &super::control::Control,
         admission: super::drain::Admitted,
@@ -329,6 +331,26 @@ impl PreparedLifecycle {
                     manifest.as_mut(),
                 );
                 session.set_tooling(effective);
+                // THE PAYLOAD ACTUALLY SENT AGAINST THE MODEL'S WINDOW, now that nothing more is
+                // added to it: the continuation when the session resumed, else the full prompt,
+                // its tooling told. Never cut, never sent past the window unmarked
+                // (`prompt::fit_prompt`); its spans follow the marking, and the start records
+                // what was judged of these bytes.
+                let turn = start.turn.clone().unwrap_or_default();
+                if let Some(fit) = super::prompt::fit_selected(
+                    &mut prompt.prompt,
+                    manifest.as_mut(),
+                    self.fit_window,
+                    self.model.as_deref(),
+                    &turn,
+                    payload,
+                ) {
+                    self.start
+                        .record
+                        .detail
+                        .get_or_insert_with(|| Py::Dict(Vec::new()))
+                        .set("context_fit", fit);
+                }
                 // THE SENT RECEIPT, appended once the prompt is handed to the transport.
                 session.set_on_sent(super::observe::receipt_hook(
                     writer.clone(),
@@ -813,35 +835,16 @@ impl PreparedDispatch {
                 .meta
                 .insert(super::tooling::NODE_DENY_META.into(), asked.clone());
         }
-        // THE PROMPT AGAINST THE MODEL'S WINDOW, once it is whole: never cut here, and never
-        // sent past the window unmarked (`prompt::fit_prompt`).
-        let turn = self.start.turn.clone().unwrap_or_default();
-        let fit = match observed.full.as_mut() {
-            Some(manifest) => super::prompt::fit_prompt_traced(
-                &mut request.prompt,
-                manifest,
-                self.window.1,
-                self.window.0.as_deref(),
-                &turn,
-            ),
-            None => super::prompt::fit_prompt(
-                &mut request.prompt,
-                self.window.1,
-                self.window.0.as_deref(),
-                &turn,
-            ),
-        };
+        // THE PROMPT AGAINST THE MODEL'S WINDOW is judged once the payload actually sent is
+        // chosen and whole -- full or continuation, its tooling told (`perform`).
         let plan = observed.plan.take();
-        if self.task.is_some() || fit.is_some() || plan.is_some() {
+        if self.task.is_some() || plan.is_some() {
             let detail = self
                 .start
                 .detail
                 .get_or_insert_with(|| Py::Dict(Vec::new()));
             if let Some(task) = self.task.take() {
                 detail.set("task", task);
-            }
-            if let Some(fit) = fit {
-                detail.set("context_fit", fit);
             }
             // THE RUN'S DELIVERY PLAN, before its session opens (delivery observability, O1.1).
             if let Some(plan) = plan {
@@ -947,6 +950,7 @@ impl PreparedDispatch {
             watch,
             observed,
             model: self.window.0.clone(),
+            fit_window: self.window.1,
             window: None,
         })
     }

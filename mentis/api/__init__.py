@@ -137,7 +137,8 @@ class MentisAPI(Protocol):
                        timing: dict | None = None,
                        begin_gate=None,
                        send_gate=None,
-                       on_delivery=None) -> WorkOutcome: ...
+                       on_delivery=None,
+                       fit=None) -> WorkOutcome: ...
     #: A RUN IS NOT AN INSTANCE. `run` is the recorded start of one run;
     #: these say which runs THIS process holds and what it has observed of
     #: each. Ephemeral: a restart forgets them, and that is the answer.

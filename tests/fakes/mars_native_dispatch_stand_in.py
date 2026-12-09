@@ -65,6 +65,12 @@ class NativeDispatchAgent(ScriptedAgent):
                         "available": True,
                         "authenticated": signed_in,
                         "supports": {"mcp": ["stdio"]},
+                        # A MODEL WITH A KNOWN CONTEXT WINDOW, when a test names one
+                        # (`MENTIS_STAND_IN_CONTEXT_WINDOW`): a prompt is judged against it.
+                        **({"modelCatalogue": {"models": [{
+                            "id": "stand-in-windowed",
+                            "contextWindow": int(os.environ["MENTIS_STAND_IN_CONTEXT_WINDOW"])}]}}
+                           if os.environ.get("MENTIS_STAND_IN_CONTEXT_WINDOW") else {}),
                         "contract": {
                             # N3: MARS reports what it runs unasked (none here); without the
                             # report the runtime is not known to enforce a consent that asks.
