@@ -1060,7 +1060,8 @@ def _activity_label(surface, grant, said) -> str | None:
     if named_now:
         raise NotPermitted(
             f"{ref!r} governs this work now but was not delivered to this run: "
-            f"it was named after this run's prompt was sent, so its activities "
+            f"it was named after this run's prompt was sent, or that prompt's "
+            f"send was not confirmed, so its activities "
             f"are not this run's to delegate yet. A continuation or a new run of "
             f"this work must receive the Workflow first; its steps are delegable "
             f"from that run. Delivered: "

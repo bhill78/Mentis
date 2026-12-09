@@ -4423,16 +4423,22 @@ mod tests {
         respond(&link, &capacity, json!({"capacity": {}}));
         asking.await.unwrap();
 
-        // How the write goes: told written, told a broken pipe, or never reached (dropped).
+        // How the write goes: told written, told a broken pipe, or never reached (dropped); or
+        // written whole with a receipt that could not be appended.
         enum Write {
             Whole,
             Broken,
             Dropped,
+            ReceiptFailed,
         }
+        // CR2-2: the run's grant, prepared before the send with what it held before (nothing),
+        // takes the composition's sources only once the receipt is written.
+        let grants = crate::front::native_grants::NativeGrants::default();
         for (case, write) in [
             ("written", Write::Whole),
             ("broken", Write::Broken),
             ("dropped", Write::Dropped),
+            ("receipt-failed", Write::ReceiptFailed),
         ] {
             let opening = {
                 let mars = mars.clone();
@@ -4464,12 +4470,35 @@ mod tests {
             };
             let receipts = Arc::new(Mutex::new(Vec::<String>::new()));
             let receipting = receipts.clone();
-            session.set_on_sent(Box::new(move |prompt: &str| {
-                receipting.lock().unwrap().push(prompt.to_owned());
-                let mut sent = observe::sent_digest(prompt);
-                sent["receipt"] = json!("written");
-                sent
-            }));
+            let appended = if matches!(write, Write::ReceiptFailed) {
+                "failed"
+            } else {
+                "written"
+            };
+            let grant = grants
+                .prepare(crate::front::grants::Grant {
+                    corpus: "corpus".into(),
+                    scope: "request".into(),
+                    operations: Some(vec![]),
+                    identity: Some(crate::front::grants::Identity {
+                        instance: Some(format!("instance-{case}")),
+                        ..Default::default()
+                    }),
+                    delivered: Some(vec![]),
+                })
+                .unwrap();
+            grant.activate().unwrap();
+            let key = grant.key().to_owned();
+            session.set_on_sent(observe::committing(
+                Box::new(move |prompt: &str| {
+                    receipting.lock().unwrap().push(prompt.to_owned());
+                    let mut sent = observe::sent_digest(prompt);
+                    sent["receipt"] = json!(appended);
+                    sent
+                }),
+                Some(grant.delivery()),
+                vec!["ent-workflow-now".into()],
+            ));
             let text = format!("do it ({case}) \u{1f600}\r\n");
             let turn = session.prompt(PromptSpec {
                 prompt: text.clone(),
@@ -4488,7 +4517,7 @@ mod tests {
             assert_eq!(prompted_value["params"]["prompt"][0]["text"], text.as_str());
             let message = prompted.line.clone();
             match write {
-                Write::Whole => prompted.tell(Ok(())),
+                Write::Whole | Write::ReceiptFailed => prompted.tell(Ok(())),
                 Write::Broken => prompted.tell(Err(
                     "writing the request to the transport failed: broken pipe".into(),
                 )),
@@ -4506,19 +4535,30 @@ mod tests {
             let outcome = finishing.await.unwrap();
             let sent_digest = outcome.sent.clone().expect("the digest is kept");
             assert_eq!(sent_digest["sha256"], observe::sent_digest(&text)["sha256"], "{case}");
+            let held = grants.serve(&key).expect("the run's grant is held").grant.delivered;
             match write {
                 Write::Whole => {
                     assert_eq!(*receipts.lock().unwrap(), vec![text.clone()], "{case}");
                     assert_eq!(sent_digest["receipt"], "written", "{sent_digest}");
                     assert_eq!(sent_digest["transport"], "written", "{sent_digest}");
+                    assert_eq!(sent_digest["delivered_committed"], true, "{sent_digest}");
+                    assert_eq!(held, Some(vec!["ent-workflow-now".to_owned()]), "{case}");
+                }
+                Write::ReceiptFailed => {
+                    assert_eq!(*receipts.lock().unwrap(), vec![text.clone()], "{case}");
+                    assert_eq!(sent_digest["receipt"], "failed", "{sent_digest}");
+                    assert_eq!(sent_digest["delivered_committed"], false, "{sent_digest}");
+                    assert_eq!(held, Some(vec![]), "{case}: the prior delivered set is kept");
                 }
                 Write::Broken | Write::Dropped => {
                     assert!(receipts.lock().unwrap().is_empty(), "{case}: a receipt for an unwritten prompt");
                     assert_eq!(sent_digest["receipt"], "not-written", "{sent_digest}");
                     assert_eq!(sent_digest["transport"], "write-failed", "{sent_digest}");
                     assert!(sent_digest["transport_error"].as_str().is_some(), "{sent_digest}");
+                    assert_eq!(held, Some(vec![]), "{case}: the prior delivered set is kept");
                 }
             }
+            drop(grant);
         }
     }
 }

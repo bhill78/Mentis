@@ -26,7 +26,24 @@ struct State {
 
 struct Entry {
     grant: Grant,
+    /// THE SOURCES THIS RUN WAS DELIVERED, as committed so far (A-1): what the grant was prepared
+    /// with until [`Delivery::commit`] replaces it, once the run's prompt-sent receipt is written.
+    delivered: Mutex<Option<Vec<String>>>,
     live: Mutex<Live>,
+}
+
+impl Entry {
+    /// The grant as it stands: its identity and operations as prepared, its delivered sources as
+    /// committed.
+    fn current(&self) -> Grant {
+        let mut grant = self.grant.clone();
+        grant.delivered = self
+            .delivered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        grant
+    }
 }
 
 #[derive(Default)]
@@ -248,6 +265,7 @@ impl NativeGrants {
         }
         let key = key_of(&token);
         let entry = Arc::new(Entry {
+            delivered: Mutex::new(grant.delivered.clone()),
             grant,
             live: Mutex::new(Live::default()),
         });
@@ -291,7 +309,7 @@ impl NativeGrants {
         }
         drop(live);
         Some(Granted {
-            grant: entry.grant.clone(),
+            grant: entry.current(),
             entry,
         })
     }
@@ -405,7 +423,7 @@ impl NativeGrants {
             return None;
         }
         live.active = false;
-        Some(entry.grant.clone())
+        Some(entry.current())
     }
 
     /// The session's end is recorded: its grant goes.
@@ -467,7 +485,50 @@ impl NativeGrants {
     }
 }
 
+/// Where a run's delivered sources are committed to its grant once its prompt-sent receipt is
+/// written (A-1). It holds no grant alive: a grant already retired takes no commit.
+#[derive(Clone)]
+pub struct Delivery {
+    table: NativeGrants,
+    key: String,
+}
+
+impl Delivery {
+    /// Replace the grant's delivered sources with `delivered`, the composition whose receipt was
+    /// written. False when the grant is no longer held (the run ended first), or `delivered` is
+    /// not a valid set; the grant is then left as it was.
+    pub fn commit(&self, delivered: Vec<String>) -> bool {
+        if delivered.iter().any(String::is_empty) || has_duplicates(&delivered) {
+            return false;
+        }
+        let entry = self
+            .table
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(&self.key)
+            .cloned();
+        let Some(entry) = entry else {
+            return false;
+        };
+        *entry
+            .delivered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delivered);
+        true
+    }
+}
+
 impl Prepared {
+    /// Where this grant's delivered sources are committed after the send ([`Delivery`]).
+    pub fn delivery(&self) -> Delivery {
+        Delivery {
+            table: self.inner.table.clone(),
+            key: self.inner.key.clone(),
+        }
+    }
+
     pub fn token(&self) -> &str {
         &self.inner.token
     }
@@ -1015,6 +1076,35 @@ mod tests {
             served.check(),
             Err(Refused::Forward("native grant retired"))
         ));
+    }
+
+    /// CR2-2 (A-1): a grant prepared before the send holds what it held before; the composition's
+    /// sources are committed to it only through its `Delivery`, which keeps no grant alive and
+    /// commits nothing to a grant already retired, nor an invalid set.
+    #[test]
+    fn delivered_is_committed_after_the_send_and_never_to_a_retired_grant() {
+        let table = NativeGrants::default();
+        let prepared = table
+            .prepare(Grant {
+                delivered: Some(vec![]),
+                ..grant("execution-a")
+            })
+            .unwrap();
+        prepared.activate().unwrap();
+        let key = prepared.key().to_owned();
+        let delivery = prepared.delivery();
+        assert_eq!(table.serve(&key).unwrap().grant.delivered, Some(vec![]));
+        assert!(!delivery.commit(vec!["ent-a".into(), "ent-a".into()]));
+        assert!(!delivery.commit(vec![String::new()]));
+        assert_eq!(table.serve(&key).unwrap().grant.delivered, Some(vec![]));
+        assert!(delivery.commit(vec!["ent-governance".into()]));
+        assert_eq!(table.serve(&key).unwrap().grant, grant("execution-a"));
+        let handed: Value =
+            serde_json::from_str(&table.handover(prepared.token()).unwrap()).unwrap();
+        assert_eq!(handed["grant"]["delivered"], json!(["ent-governance"]));
+        drop(prepared);
+        assert!(table.serve(&key).is_none(), "the Delivery keeps no grant alive");
+        assert!(!delivery.commit(vec!["ent-later".into()]));
     }
 
     #[test]

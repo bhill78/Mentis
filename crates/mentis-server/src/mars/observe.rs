@@ -486,6 +486,24 @@ pub fn receipt_hook(
     })
 }
 
+/// A-1: COMMIT THE DELIVERED SOURCES FROM THE COMPOSITION WHOSE RECEIPT WAS WRITTEN. `receipt`
+/// runs only after the transport's completed write; the grant takes `delivered` only when that
+/// receipt says `written`. A receipt that failed leaves the grant with what it held before the
+/// send. The summary says which (`delivered_committed`), for the end act that keeps it.
+pub fn committing(
+    receipt: SentHook,
+    delivery: Option<crate::front::native_grants::Delivery>,
+    delivered: Vec<String>,
+) -> SentHook {
+    Box::new(move |sent: &str| {
+        let mut summary = receipt(sent);
+        let committed = summary.get("receipt").and_then(Value::as_str) == Some("written")
+            && delivery.is_some_and(|delivery| delivery.commit(delivered));
+        summary["delivered_committed"] = json!(committed);
+        summary
+    })
+}
+
 fn fresh_operation_id() -> String {
     let uuid =
         crate::session_grant::uuid4().unwrap_or_else(|_| format!("{:032x}", now().to_bits()));

@@ -1050,7 +1050,8 @@ pub(crate) fn delegate(
                     .cloned()
                     .collect();
                 // NAMED SINCE, NOT YET DELIVERED (delivery correction R3): a Workflow the work
-                // names now -- `change_workflow` after this run's prompt was sent -- is not this
+                // names now -- `change_workflow` after this run's prompt was sent, or composed for a
+                // send whose receipt was not written (A-1, CR2-2) -- is not this
                 // run's to delegate until a run is given it. Said as such; the rule is unchanged.
                 let named_now = match grant.expectation.as_deref() {
                     Some(expectation) => match rec.act(Some(expectation))? {
@@ -1064,8 +1065,8 @@ pub(crate) fn delegate(
                 if named_now {
                     return Ok(plain_refusal(format!(
                         "{} governs this work now but was not delivered to this run: it was named \
-                         after this run's prompt was sent, so its activities are not this run's to \
-                         delegate yet. A continuation or a new run of this work must receive the \
+                         after this run's prompt was sent, or that prompt's send was not confirmed, \
+                         so its activities are not this run's to delegate yet. A continuation or a new run of this work must receive the \
                          Workflow first; its steps are delegable from that run. Delivered: {}",
                         repr(reference)?,
                         if entries.is_empty() {
