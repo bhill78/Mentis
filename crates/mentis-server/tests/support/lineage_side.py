@@ -1,5 +1,5 @@
 """Python's side of `tests/lineage.rs`: one effective assignment lineage, and what each run is
-told of the work above it (delivery correction L, C1, C2, C4; A-2, A-3, A-4).
+told of the work above it (delivery correction L, C1, C2, C4; A-2, A-3, A-4; FU-1).
 
     python lineage_side.py <brain dir>   seeds, and prints each case's request and what
                                          Python's twin (`mentis.lineage`) answers for it
@@ -173,6 +173,24 @@ def seed(root):
         cases[name] = cv.expect(turn, of=lead, kind="result", by=owner)
     # Asked by the owner directly: nothing above it.
     cases["owner_direct"] = trunk
+    # FU-1: the owner's reply continuing the owner's own request is told that request's words
+    # as the owner's request -- and not its own; a chain of two replies shows both earlier
+    # Turns, newest first.
+    cases["owner_reply"] = corrected
+    third, _ = ask("And log every miss.", caused_by=corrected)
+    cases["owner_reply_chain"] = third
+    # The continued request's references and plan rows come with it like any other level's.
+    stable, _ = ask("Keep the API stable.", detail={
+        "references_more": [{"ref": rule, "kind": "entry"}]})
+    go_on, _ = ask("Go on.", caused_by=stable)
+    cases["owner_reply_refs"] = go_on
+    # A continued request whose post is deleted, and one the record does not hold: each is said.
+    secret, secret_turn = ask("Secret constraint.")
+    after_secret, _ = ask("Carry on regardless.", caused_by=secret)
+    delete(cv, secret_turn, by=owner)
+    cases["continued_deleted"] = after_secret
+    orphan, _ = ask("Continue the lost one.", caused_by="opr-0000c0ffee00")
+    cases["continued_missing"] = orphan
 
     out = {}
     for name, request in cases.items():
@@ -183,7 +201,8 @@ def seed(root):
                      "posts": posts_lines(referenced_posts(cv, request))}
     out["_ids"] = {"trunk": trunk, "corrected": corrected, "child": child, "grand": grand,
                    "elsewhere": elsewhere, "found": found, "rule": rule, "first": first,
-                   "second": second, "doomed": doomed}
+                   "second": second, "doomed": doomed, "third": third, "stable": stable,
+                   "secret": secret}
     corpus.close()
     print(json.dumps(out))
 

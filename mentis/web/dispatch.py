@@ -3839,11 +3839,12 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # `offered` above, a Markdown one is told by its source here, and
         # one that does not resolve is said to. Nothing else of their posts.
         if expectation:
-            # THE WORK ABOVE ITS OWN, when it was handed out (delivery
-            # correction C1/C2, `situation:above`): the owner's request in
-            # full, the assigning parent's as task context, what every level
-            # carried and the references named for it -- quoted as data,
-            # granting nothing. Before the objects and posts, as Rust says it.
+            # THE WORK ABOVE ITS OWN, when it was handed out or continues a
+            # request (delivery correction C1/C2, `situation:above`; FU-1):
+            # the owner's request in full, the assigning parent's as task
+            # context, what every level carried and the references named for
+            # it -- quoted as data, granting nothing. Before the objects and
+            # posts, as Rust says it.
             from mentis import lineage as _lineage
             payload += _lineage.above_block(cv, st.corpus, expectation)
             from mentis.conversation import objectref
