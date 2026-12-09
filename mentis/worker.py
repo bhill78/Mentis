@@ -300,25 +300,26 @@ def owner_act_line(act) -> str | None:
 
 def owner_act_at(method, path) -> str | None:
     """The owner-only act a request at `method` `path` would itself do, when
-    the path is one of the owner's own routes in `OWNER_ONLY` (a "route"
-    door): the line `owner_act_line` says for it, appended to the one-door
-    refusal of a grant there; None for every other request, whose refusal
-    keeps the pointer alone. The Rust twin is
+    the path ALONE says so (COORD Q5; review CR4-2): a POST at
+    `/api/entries/<id>/<governance verb>` or at the Magnet creation route is
+    that act and nothing else, so the one-door refusal of a grant there is
+    told the line `owner_act_line` says for it. None for every other request,
+    whose refusal keeps the pointer alone -- including the owner's routes
+    whose act depends on the body: a POST to `/api/entries` also records a
+    plain note, finding or candidate (without `establish`), and a POST to
+    `/api/conversations/<id>/turns` also says a Turn that grants nothing. The
+    door never reads a body to refuse, so neither can be told apart here, and
+    a wrong act would misdirect the run. The Rust twin is
     `mentis_rules::permitted::owner_act_at`."""
     if method != "POST":
         return None
     parts = [p for p in (path or "").split("?", 1)[0].split("/") if p]
-    if parts == ["api", "entries"]:
-        act = "establish, adopt or retire governance"
-    elif (len(parts) == 4 and parts[:2] == ["api", "entries"]
+    if (len(parts) == 4 and parts[:2] == ["api", "entries"]
             and parts[3] in GOVERNANCE_VERBS):
         act = "establish, adopt or retire governance"
     elif (len(parts) == 5 and parts[:3] == ["fluid", "api", "arrangements"]
             and parts[4] == "magnets"):
         act = "create a Magnet"
-    elif (len(parts) == 4 and parts[:2] == ["api", "conversations"]
-            and parts[3] == "turns"):
-        act = "grant operations to Work"
     else:
         return None
     return owner_act_line(act)
@@ -336,10 +337,11 @@ def owner_act_refused_by(op) -> str | None:
 
 def one_door_refusal(wording, method, path) -> str:
     """What a door says to a worker grant presented anywhere but `/api/worker`:
-    its own `wording`, and -- where the refused request would itself do an
-    owner-only act at the owner's own route (A2, FU-3) -- that act named after
-    it in the list's own words. Every other refusal is the wording alone, with
-    its pointer to `orient`. The Rust twin is `handlers::Door::grant_refusal`."""
+    its own `wording`, and -- where the path alone says the refused request
+    would itself do an owner-only act (A2, FU-3, CR4-2) -- that act named
+    after it in the list's own words. Every other refusal is the wording
+    alone, with its pointer to `orient`; no body is read. The Rust twin is
+    `handlers::Door::grant_refusal`."""
     act = owner_act_at(method, path)
     return f"{wording}. {act}" if act else wording
 

@@ -357,10 +357,10 @@ impl Door {
         }
     }
 
-    /// What this door says to a grant at `method` `path`: its wording, and -- where the refused
-    /// request would itself do an owner-only act at the owner's own route (delivery correction
-    /// A2, FU-3; `permitted::owner_act_at`) -- that act named after it in the list's own words.
-    /// Every other refusal is the wording alone, with its pointer to `orient`.
+    /// What this door says to a grant at `method` `path`: its wording, and -- where the path alone
+    /// says the refused request would itself do an owner-only act (delivery correction A2, FU-3,
+    /// CR4-2; `permitted::owner_act_at`) -- that act named after it in the list's own words.
+    /// Every other refusal is the wording alone, with its pointer to `orient`; no body is read.
     pub fn grant_refusal(self, method: &str, path: &str) -> Option<String> {
         let wording = self.grant_wording()?;
         Some(match mentis_ops::rules::permitted::owner_act_at(method, path) {
@@ -492,13 +492,16 @@ mod tests {
         }
     }
 
-    /// FU-3: a grant posted to the owner's own route is told the owner-only act it would do, after
-    /// the door's wording; a grant anywhere else is told the wording and its pointer alone.
+    /// FU-3, CR4-2: a grant posted where the path alone is an owner-only act is told that act,
+    /// after the door's wording; a grant anywhere else -- the owner's body-dependent routes
+    /// included, since the door reads no body -- is told the wording and its pointer alone.
     #[test]
     fn a_grant_at_an_owner_s_route_is_told_the_act_and_elsewhere_the_pointer_alone() {
         let pointer = Door::Api.grant_wording().unwrap();
         assert_eq!(Door::Api.grant_refusal("GET", "/api/pulse").as_deref(), Some(pointer));
         assert_eq!(Door::Api.grant_refusal("POST", "/api/conversations").as_deref(), Some(pointer));
+        assert_eq!(Door::Api.grant_refusal("POST", "/api/entries").as_deref(), Some(pointer));
+        assert_eq!(Door::Api.grant_refusal("POST", "/api/conversations/c-9f3a/turns").as_deref(), Some(pointer));
         let adopt = Door::Api.grant_refusal("POST", "/api/entries/ent-0123456789ab/adopt").unwrap();
         assert!(adopt.starts_with(&format!("{pointer}. establish, adopt or retire governance: the owner does this (")), "{adopt}");
         assert!(adopt.contains("you may propose with `request_adoption` or `propose_revision`"));

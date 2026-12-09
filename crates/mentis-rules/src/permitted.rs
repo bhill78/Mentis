@@ -224,10 +224,15 @@ pub fn owner_act_line(act: &str) -> Option<String> {
     ))
 }
 
-/// The owner-only act a request at `method` `path` would itself do, when the path is one of the
-/// owner's own routes in [`OWNER_ONLY`] (`OwnerDoor::Route`): the line [`owner_act_line`] says
-/// for it, appended to the one-door refusal of a grant there; `None` for every other request,
-/// whose refusal keeps the pointer alone. Python's twin is `worker.owner_act_at`.
+/// The owner-only act a request at `method` `path` would itself do, when the path ALONE says so
+/// (COORD Q5; review CR4-2): a POST at `/api/entries/<id>/<governance verb>` or at the Magnet
+/// creation route is that act and nothing else, so the one-door refusal of a grant there is told
+/// the line [`owner_act_line`] says for it. `None` for every other request, whose refusal keeps
+/// the pointer alone -- including the owner's routes whose act depends on the body: a POST to
+/// `/api/entries` also records a plain note, finding or candidate (without `establish`), and a
+/// POST to `/api/conversations/<id>/turns` also says a Turn that grants nothing. The door never
+/// reads a body to refuse, so neither can be told apart here, and a wrong act would misdirect
+/// the run. Python's twin is `worker.owner_act_at`.
 pub fn owner_act_at(method: &str, path: &str) -> Option<String> {
     if method != "POST" {
         return None;
@@ -235,12 +240,10 @@ pub fn owner_act_at(method: &str, path: &str) -> Option<String> {
     let path = path.split('?').next().unwrap_or(path);
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let act = match parts.as_slice() {
-        ["api", "entries"] => "establish, adopt or retire governance",
         ["api", "entries", id, verb] if !id.is_empty() && GOVERNANCE_VERBS.contains(verb) => {
             "establish, adopt or retire governance"
         }
         ["fluid", "api", "arrangements", key, "magnets"] if !key.is_empty() => "create a Magnet",
-        ["api", "conversations", id, "turns"] if !id.is_empty() => "grant operations to Work",
         _ => return None,
     };
     owner_act_line(act)
@@ -678,8 +681,9 @@ mod tests {
         }
     }
 
-    /// FU-3: a one-door refusal of a request that would itself do an owner-only act names that
-    /// act in the list's own words; any other request gets no act (its refusal keeps the pointer).
+    /// FU-3, narrowed by CR4-2: a one-door refusal of a request whose path alone says it would do
+    /// an owner-only act names that act in the list's own words; any other request gets no act
+    /// (its refusal keeps the pointer), the owner's body-dependent routes included.
     /// The governance line is pinned in both twins (`test_continuation_authority.py`).
     #[test]
     fn a_refused_owner_act_is_named_in_the_list_s_own_words() {
@@ -704,11 +708,15 @@ mod tests {
             assert!(line.starts_with(&format!("{act}: the owner does this (")), "{line}");
             assert!(!line.contains('\n'));
             match door {
-                // The owner's own route, posted to, names the act; read, or posted to by anyone
-                // else's door, it does not.
+                // The owner's own route, posted to, names the act where the path alone is the
+                // act (the Magnet creation route); read, it never does. The two routes whose act a
+                // body decides (`/api/entries` also records a plain note, finding or candidate; a
+                // Turn need not grant) name none: the door does not read bodies (CR4-2).
                 OwnerDoor::Route(path) => {
-                    assert_eq!(owner_act_at("POST", path).as_deref(), Some(line.as_str()), "{act}");
-                    assert_eq!(owner_act_at("POST", &format!("{path}?x=1")).as_deref(), Some(line.as_str()));
+                    let body_decides = ["/api/entries", "/api/conversations/c-1/turns"].contains(&path);
+                    let expected = if body_decides { None } else { Some(line.as_str()) };
+                    assert_eq!(owner_act_at("POST", path).as_deref(), expected, "{act}");
+                    assert_eq!(owner_act_at("POST", &format!("{path}?x=1")).as_deref(), expected, "{act}");
                     assert_eq!(owner_act_at("GET", path), None, "{act}");
                 }
                 OwnerDoor::Command(_) => {}
@@ -732,12 +740,14 @@ mod tests {
             owner_act_at("POST", "/fluid/api/arrangements/arr-7/magnets").as_deref(),
             owner_act_line("create a Magnet").as_deref()
         );
-        assert_eq!(
-            owner_act_at("POST", "/api/conversations/c-9f3a/turns").as_deref(),
-            owner_act_line("grant operations to Work").as_deref()
-        );
-        // Not an owner-only act: the pointer alone.
+        // Not an owner-only act by its path alone: the pointer alone. Among them the owner's two
+        // body-dependent routes (CR4-2): a POST to `/api/entries` may record a plain note, finding
+        // or governance candidate, and a POST to a Conversation's turns may grant nothing.
         for (method, path) in [
+            ("POST", "/api/entries"),
+            ("POST", "/api/entries?x=1"),
+            ("POST", "/api/conversations/c-9f3a/turns"),
+            ("POST", "/api/conversations/c-9f3a/turns?x=1"),
             ("GET", "/api/pulse"),
             ("GET", "/api/entries/ent-0123456789ab"),
             ("POST", "/api/conversations"),
