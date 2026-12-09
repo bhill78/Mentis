@@ -35,7 +35,8 @@ use crate::{OpError, python};
 pub use carried::already_carried;
 pub use condense::{
     CONDITION_LIMIT, Delivery, Level, MET_BY_CHARS, MET_BY_WORDS, NOT_ESTABLISHED, Piece,
-    REFERENCE_GROUP, Repository, bounded_met_by, condense, recorded, render, render_pieces,
+    REFERENCE_GROUP, Repository, bounded_met_by, condense, reasons, recorded, render,
+    render_pieces,
 };
 pub(crate) use reader::Current;
 use reader::{Reader, not_owned, stripped_or_empty, text_of};

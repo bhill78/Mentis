@@ -16,7 +16,7 @@
 //! link id, digest and length; the text stays in the Brain's link), no question (its digest).
 //! `met_by` is bounded to 10 words of at most 32 characters, as the delivery table already holds.
 
-use mentis_ops::compose::{Composition, Delivery, Level, Piece};
+use mentis_ops::compose::{Composition, Delivery, Level, Piece, reasons};
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Writer};
 use serde_json::{Value, json};
@@ -66,56 +66,54 @@ fn origin(component: &mentis_ops::compose::Component) -> &'static str {
     }
 }
 
+/// The code for each reason `condense` states (`mentis_ops::compose::reasons`, the producer's
+/// own constants, so a reworded reason changes both or neither; review CR4-3). A recorded `why`
+/// opens with the reason: a stated-reference `why` goes on with `STATED_SUFFIX`, and an
+/// unrecognised level's with the level itself. Everything in `reasons::ALL` is here, and
+/// `every_reason_the_composition_states_has_a_named_code` proves it.
+const REASON_CODES: [(&str, &str); 13] = [
+    (reasons::STEP_CARRIED, "step-carried"),
+    (reasons::NOT_GOVERNING, "not-governing"),
+    (reasons::PERSONA_WORN, "persona"),
+    (reasons::NAMED, "named"),
+    (reasons::KNOWN, "known"),
+    (reasons::PLACEMENT_NONE, "placement-none"),
+    (reasons::PLACEMENT_FULL, "placement-full"),
+    (reasons::PLACEMENT_REFERENCE, "placement-reference"),
+    // F4 (lane F): overlap is evidence, never proof; the condition is stated complete.
+    (reasons::NOT_ESTABLISHED, "applicability-not-established"),
+    // The stated-reference reasons (`Delivery::stated`): a placement that cannot be read as
+    // declared goes by reference, and the line says why.
+    (reasons::CONDITION_NOT_TEXT, "condition-not-text"),
+    (reasons::CONDITIONAL_EMPTY, "conditional-empty"),
+    (reasons::LEVEL_UNRECOGNISED, "level-unrecognised"),
+    (reasons::LEVEL_NOT_TEXT, "level-not-text"),
+];
+
+/// The preserved build's wording (CUR+O), kept so its records still read. Nothing states these
+/// any more; they are openings of sentences that were recorded.
+const PRESERVED_REASON_CODES: [(&str, &str); 4] = [
+    ("placed conditional, but no condition", "conditional-empty"),
+    ("its condition is longer than", "condition-too-long"),
+    ("the question meets its condition", "condition-met"),
+    ("placed conditional, and nothing says", "conditional"),
+];
+
 /// Why a level was decided, as a reason code (the stated sentence stays in the delivery table).
-/// Every reason `condense` states has a code here (FU-2): a conditional entry's "applicability
-/// not established" (F4, `NOT_ESTABLISHED`) and each reason a placement that cannot be read goes
-/// by reference with that stated. `other` is only a reason this table has never seen.
+/// Every reason `condense` states has a code here (FU-2; [`REASON_CODES`]): a conditional entry's
+/// "applicability not established" (F4, `NOT_ESTABLISHED`) and each reason a placement that
+/// cannot be read goes by reference with that stated. `other` is only a reason this table has
+/// never seen.
 fn level_reason(delivery: &Delivery) -> &'static str {
     let why = delivery.why.as_str();
     if delivery.level == Level::Reference && !delivery.projects.is_empty() {
         return "other-projects";
     }
-    [
-        ("this run carries one step", "step-carried"),
-        ("not governing material", "not-governing"),
-        ("the Persona this run operates as", "persona"),
-        ("named for this work", "named"),
-        ("listed as known", "known"),
-        ("its placement declares no delivery", "placement-none"),
-        ("placed with delivery full", "placement-full"),
-        ("placed by reference", "placement-reference"),
-        // F4 (lane F): overlap is evidence, never proof; the condition is stated complete.
-        (
-            mentis_ops::compose::NOT_ESTABLISHED,
-            "applicability-not-established",
-        ),
-        // The stated-reference reasons (`Delivery::stated`): a placement that cannot be read as
-        // declared goes by reference, and the line says why.
-        (
-            "its placement is conditional but records no condition",
-            "conditional-empty",
-        ),
-        (
-            "its placement records a condition that is not text",
-            "condition-not-text",
-        ),
-        (
-            "its placement declares a delivery nothing recognises",
-            "level-unrecognised",
-        ),
-        (
-            "its placement declares a delivery level that is not text",
-            "level-not-text",
-        ),
-        // The preserved build's wording (CUR+O), kept so its records still read.
-        ("placed conditional, but no condition", "conditional-empty"),
-        ("its condition is longer than", "condition-too-long"),
-        ("the question meets its condition", "condition-met"),
-        ("placed conditional, and nothing says", "conditional"),
-    ]
-    .iter()
-    .find(|(opening, _)| why.starts_with(opening))
-    .map_or("other", |(_, code)| code)
+    REASON_CODES
+        .iter()
+        .chain(PRESERVED_REASON_CODES.iter())
+        .find(|(opening, _)| why.starts_with(opening))
+        .map_or("other", |(_, code)| code)
 }
 
 /// A withheld row's reason, as a code.
@@ -541,8 +539,8 @@ fn now() -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::level_reason;
-    use mentis_ops::compose::{Delivery, Level};
+    use super::{PRESERVED_REASON_CODES, REASON_CODES, level_reason};
+    use mentis_ops::compose::{Delivery, Level, reasons};
 
     fn decided(level: Level, why: &str, projects: &[&str]) -> Delivery {
         Delivery {
@@ -556,82 +554,61 @@ mod tests {
         }
     }
 
-    /// FU-2: every reason `condense` can state for a level (`mentis-ops/src/compose/condense.rs`
-    /// `condense`, `delivery`, `Delivery::stated`, `out_of_projects`; Python `condense.py`
-    /// `_delivery`, `_stated`, `_out_of_projects`) maps to a named code, so no row of a FIX
-    /// delivery plan reads `other` unless its reason is genuinely new.
+    /// FU-2, guarded against drift by CR4-3: every reason `condense` states for a level is one of
+    /// the producer's own constants (`mentis_ops::compose::reasons::ALL`), and each maps to a
+    /// named code, so no row of a FIX delivery plan reads `other` unless its reason is genuinely
+    /// new. The mapper is read from the same constants, so rewording one in `condense.rs` moves
+    /// both; a reason added there without a code fails here. Python records sentences, not codes.
     #[test]
     fn every_reason_the_composition_states_has_a_named_code() {
-        let stated = |reason: &str| format!("{reason}, so it is delivered by reference with that stated");
-        let produced: Vec<(Level, String, &str)> = vec![
-            (
-                Level::Reference,
-                "this run carries one step of it, which is delivered; the whole Workflow is where \
-                 to read the rest"
-                    .into(),
-                "step-carried",
-            ),
-            (
-                Level::Full,
-                "not governing material, so it is delivered exactly as composed".into(),
-                "not-governing",
-            ),
-            (
-                Level::Full,
-                "the Persona this run operates as is always delivered in full".into(),
-                "persona",
-            ),
-            (
-                Level::Full,
-                "named for this work: a condition known to apply".into(),
-                "named",
-            ),
-            (
-                Level::Full,
-                "listed as known to this work: a condition known to apply".into(),
-                "known",
-            ),
-            (
-                Level::Full,
-                "its placement declares no delivery, so it is delivered in full, as before".into(),
-                "placement-none",
-            ),
-            (Level::Full, "placed with delivery full".into(), "placement-full"),
-            (
-                Level::Reference,
-                "placed by reference: it stands, and the run is given where to read it rather \
-                 than the text"
-                    .into(),
-                "placement-reference",
-            ),
-            (
-                Level::Conditional,
-                mentis_ops::compose::NOT_ESTABLISHED.into(),
-                "applicability-not-established",
-            ),
-            (
-                Level::Reference,
-                stated("its placement records a condition that is not text"),
-                "condition-not-text",
-            ),
-            (
-                Level::Reference,
-                stated("its placement is conditional but records no condition to state"),
-                "conditional-empty",
-            ),
-            (
-                Level::Reference,
-                stated("its placement declares a delivery nothing recognises ('loud')"),
-                "level-unrecognised",
-            ),
-            (
-                Level::Reference,
-                stated("its placement declares a delivery level that is not text"),
-                "level-not-text",
-            ),
+        // Every reason the producer can state has one code, and no code is left for a reason that
+        // is not stated any more (the preserved build's openings are kept apart, as such).
+        let coded: Vec<&str> = REASON_CODES.iter().map(|(reason, _)| *reason).collect();
+        assert_eq!(coded, reasons::ALL, "the mapper's reasons are the producer's, in its order");
+        for reason in reasons::ALL {
+            assert!(!reason.is_empty() && !reason.ends_with(reasons::STATED_SUFFIX), "{reason}");
+            assert!(reasons::ALL.iter().filter(|r| reason.starts_with(**r)).count() == 1,
+                "{reason} opens like another reason, so a `starts_with` match could go wrong");
+            assert_ne!(level_reason(&decided(Level::Full, reason, &[])), "other", "{reason}");
+        }
+        for (reason, _) in PRESERVED_REASON_CODES {
+            assert!(!reasons::ALL.iter().any(|stated| stated.starts_with(reason)), "{reason}");
+        }
+        // Each code by name, as the producer states its reason.
+        let expected = [
+            (reasons::STEP_CARRIED, "step-carried"),
+            (reasons::NOT_GOVERNING, "not-governing"),
+            (reasons::PERSONA_WORN, "persona"),
+            (reasons::NAMED, "named"),
+            (reasons::KNOWN, "known"),
+            (reasons::PLACEMENT_NONE, "placement-none"),
+            (reasons::PLACEMENT_FULL, "placement-full"),
+            (reasons::PLACEMENT_REFERENCE, "placement-reference"),
+            (reasons::NOT_ESTABLISHED, "applicability-not-established"),
         ];
-        for (level, why, code) in &produced {
-            assert_eq!(level_reason(&decided(*level, why, &[])), *code, "{why}");
+        for (reason, code) in expected {
+            assert_eq!(level_reason(&decided(Level::Full, reason, &[])), code, "{reason}");
+        }
+        // The stated-reference reasons, as `Delivery::stated` really records them (the reason
+        // and `STATED_SUFFIX`): a non-text condition, an empty one, a level that is not text, and
+        // an unknown level, whose reason the producer follows with the level's repr.
+        for (reason, code) in [
+            (reasons::CONDITION_NOT_TEXT.to_owned(), "condition-not-text"),
+            (reasons::CONDITIONAL_EMPTY.to_owned(), "conditional-empty"),
+            (reasons::LEVEL_NOT_TEXT.to_owned(), "level-not-text"),
+            (format!("{} ('loud')", reasons::LEVEL_UNRECOGNISED), "level-unrecognised"),
+            (format!("{} (3)", reasons::LEVEL_UNRECOGNISED), "level-unrecognised"),
+        ] {
+            let stated = Delivery::stated(reason.clone());
+            assert_eq!(stated.level, Level::Reference);
+            assert_eq!(stated.stated.as_deref(), Some(reason.as_str()));
+            assert_eq!(stated.why, format!("{reason}{}", reasons::STATED_SUFFIX));
+            assert_eq!(level_reason(&stated), code, "{reason}");
+        }
+        // The preserved build's wording still reads.
+        for (opening, code) in PRESERVED_REASON_CODES {
+            let why = format!("{opening}, and the rest of the recorded sentence");
+            assert_eq!(level_reason(&decided(Level::Conditional, &why, &[])), code, "{why}");
         }
         // Written for other projects: the code comes from the projects named, whatever the words.
         assert_eq!(
