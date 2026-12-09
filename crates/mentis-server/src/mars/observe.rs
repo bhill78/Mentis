@@ -67,6 +67,9 @@ fn origin(component: &mentis_ops::compose::Component) -> &'static str {
 }
 
 /// Why a level was decided, as a reason code (the stated sentence stays in the delivery table).
+/// Every reason `condense` states has a code here (FU-2): a conditional entry's "applicability
+/// not established" (F4, `NOT_ESTABLISHED`) and each reason a placement that cannot be read goes
+/// by reference with that stated. `other` is only a reason this table has never seen.
 fn level_reason(delivery: &Delivery) -> &'static str {
     let why = delivery.why.as_str();
     if delivery.level == Level::Reference && !delivery.projects.is_empty() {
@@ -81,14 +84,34 @@ fn level_reason(delivery: &Delivery) -> &'static str {
         ("its placement declares no delivery", "placement-none"),
         ("placed with delivery full", "placement-full"),
         ("placed by reference", "placement-reference"),
-        ("placed conditional, but no condition", "conditional-empty"),
-        ("its condition is longer than", "condition-too-long"),
-        ("the question meets its condition", "condition-met"),
-        ("placed conditional, and nothing says", "conditional"),
+        // F4 (lane F): overlap is evidence, never proof; the condition is stated complete.
+        (
+            mentis_ops::compose::NOT_ESTABLISHED,
+            "applicability-not-established",
+        ),
+        // The stated-reference reasons (`Delivery::stated`): a placement that cannot be read as
+        // declared goes by reference, and the line says why.
+        (
+            "its placement is conditional but records no condition",
+            "conditional-empty",
+        ),
+        (
+            "its placement records a condition that is not text",
+            "condition-not-text",
+        ),
         (
             "its placement declares a delivery nothing recognises",
             "level-unrecognised",
         ),
+        (
+            "its placement declares a delivery level that is not text",
+            "level-not-text",
+        ),
+        // The preserved build's wording (CUR+O), kept so its records still read.
+        ("placed conditional, but no condition", "conditional-empty"),
+        ("its condition is longer than", "condition-too-long"),
+        ("the question meets its condition", "condition-met"),
+        ("placed conditional, and nothing says", "conditional"),
     ]
     .iter()
     .find(|(opening, _)| why.starts_with(opening))
@@ -514,4 +537,113 @@ fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::level_reason;
+    use mentis_ops::compose::{Delivery, Level};
+
+    fn decided(level: Level, why: &str, projects: &[&str]) -> Delivery {
+        Delivery {
+            level,
+            condition: None,
+            why: why.into(),
+            met_by: Vec::new(),
+            link: None,
+            projects: projects.iter().map(|p| (*p).to_owned()).collect(),
+            stated: None,
+        }
+    }
+
+    /// FU-2: every reason `condense` can state for a level (`mentis-ops/src/compose/condense.rs`
+    /// `condense`, `delivery`, `Delivery::stated`, `out_of_projects`; Python `condense.py`
+    /// `_delivery`, `_stated`, `_out_of_projects`) maps to a named code, so no row of a FIX
+    /// delivery plan reads `other` unless its reason is genuinely new.
+    #[test]
+    fn every_reason_the_composition_states_has_a_named_code() {
+        let stated = |reason: &str| format!("{reason}, so it is delivered by reference with that stated");
+        let produced: Vec<(Level, String, &str)> = vec![
+            (
+                Level::Reference,
+                "this run carries one step of it, which is delivered; the whole Workflow is where \
+                 to read the rest"
+                    .into(),
+                "step-carried",
+            ),
+            (
+                Level::Full,
+                "not governing material, so it is delivered exactly as composed".into(),
+                "not-governing",
+            ),
+            (
+                Level::Full,
+                "the Persona this run operates as is always delivered in full".into(),
+                "persona",
+            ),
+            (
+                Level::Full,
+                "named for this work: a condition known to apply".into(),
+                "named",
+            ),
+            (
+                Level::Full,
+                "listed as known to this work: a condition known to apply".into(),
+                "known",
+            ),
+            (
+                Level::Full,
+                "its placement declares no delivery, so it is delivered in full, as before".into(),
+                "placement-none",
+            ),
+            (Level::Full, "placed with delivery full".into(), "placement-full"),
+            (
+                Level::Reference,
+                "placed by reference: it stands, and the run is given where to read it rather \
+                 than the text"
+                    .into(),
+                "placement-reference",
+            ),
+            (
+                Level::Conditional,
+                mentis_ops::compose::NOT_ESTABLISHED.into(),
+                "applicability-not-established",
+            ),
+            (
+                Level::Reference,
+                stated("its placement records a condition that is not text"),
+                "condition-not-text",
+            ),
+            (
+                Level::Reference,
+                stated("its placement is conditional but records no condition to state"),
+                "conditional-empty",
+            ),
+            (
+                Level::Reference,
+                stated("its placement declares a delivery nothing recognises ('loud')"),
+                "level-unrecognised",
+            ),
+            (
+                Level::Reference,
+                stated("its placement declares a delivery level that is not text"),
+                "level-not-text",
+            ),
+        ];
+        for (level, why, code) in &produced {
+            assert_eq!(level_reason(&decided(*level, why, &[])), *code, "{why}");
+        }
+        // Written for other projects: the code comes from the projects named, whatever the words.
+        assert_eq!(
+            level_reason(&decided(
+                Level::Reference,
+                "written for Mentis, and this request declares repository 'C:\\\\x', so it is \
+                 delivered by reference",
+                &["Mentis"]
+            )),
+            "other-projects"
+        );
+        // Only a reason this table has never seen is `other`.
+        assert_eq!(level_reason(&decided(Level::Full, "a reason nobody states", &[])), "other");
+    }
 }
