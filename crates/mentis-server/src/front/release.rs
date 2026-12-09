@@ -296,11 +296,13 @@ pub(in crate::front) fn checked(
         .and_then(Value::as_str)
         .unwrap_or("");
     if environment != "test" {
+        // The act named in the owner-only list's own words (delivery correction A2, FU-3).
+        let act = mentis_ops::rules::permitted::owner_act_refused_by("initiate_release")
+            .unwrap_or_else(|| "DAY-TO-DAY and production release are owner-only".into());
         return Err(refusal(
             403,
             "owner-only",
-            "only the mechanical TEST deploy may be initiated by a run; DAY-TO-DAY and production release are owner-only"
-                .into(),
+            format!("only the mechanical TEST deploy may be initiated by a run. {act}"),
         ));
     }
     let action = match args.get("action") {
@@ -1497,6 +1499,10 @@ mod tests {
                 .unwrap_err();
                 assert_eq!(status, 403, "{act}: {environment}");
                 assert_eq!(body["refusal"]["boundary"], "owner-only", "{act}");
+                // FU-3: the refusal names the act in the list's own words.
+                let said = body["error"].as_str().unwrap();
+                assert!(said.contains(&format!("{act}: the owner does this (")), "{said}");
+                assert!(said.contains("ask the owner with `request_decision`"), "{said}");
             }
             seen += 1;
         }

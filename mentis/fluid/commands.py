@@ -2683,12 +2683,17 @@ _ACTS = {WORKFLOW_CHANGE: change_workflow, "set-ready": set_ready, "set-send-bac
 def _door_refused(handler, parsed, has_body) -> bool:
     """The client header, a worker grant and the declared type, in that order. True
     if one refused, and answered."""
-    from mentis.worker import CAPABILITY_HEADER
+    from mentis.worker import CAPABILITY_HEADER, one_door_refusal
     if handler._missing_client(parsed.path, "POST"):
         return True
     if handler.headers.get(CAPABILITY_HEADER):
-        handler._send(403, {"error": "a worker grant authorises "
-                                     "/api/worker and nothing else; what only the owner does is listed by `orient` as owner_only",
+        # One door; a request that would itself do an owner-only act at the
+        # owner's own route (a Magnet's creation) is told that act after the
+        # pointer (A2, FU-3).
+        handler._send(403, {"error": one_door_refusal(
+                                "a worker grant authorises /api/worker and nothing "
+                                "else; what only the owner does is listed by `orient` "
+                                "as owner_only", "POST", parsed.path),
                             "kind": "PermissionError",
                             "asked_for": parsed.path})
         return True

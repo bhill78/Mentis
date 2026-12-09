@@ -11,13 +11,15 @@ the run is scripted), what must hold:
     work receives it and may;
   * R4: an owner's reply continuing a request carries its Workflows and Disciplines and its
     activity, and the work above the continued request (what each level carried) stays told;
+    an owner reply continuing the owner's OWN request is told that request's words (FU-1);
   * R5: a reassignment to another Persona keeps the step, what was carried and the references,
     in the prompt the next run is sent;
   * A1: every prompt says what the run may do -- never an operation its grant lacks, governed
     ones said as governed and where they were inherited from -- with capability,
     accessibility and the owner's own acts kept apart;
   * A2: every owner-only act is refused to a worker grant, and every proposal path named, and
-    the ask, is permitted.
+    the ask, is permitted; a refusal of an owner-only act names that act in the list's own
+    words, and any other refusal keeps the pointer alone (FU-3).
 """
 
 from __future__ import annotations
@@ -243,6 +245,66 @@ def test_an_owner_reply_keeps_what_the_work_above_carried(world, told):
     assert asked["expectations"][0]
 
 
+FIRST_WORDS = ("@Ada plan the cache rework. " + "Context words. " * 40
+               + "Never touch the billing tables.")
+
+
+def test_an_owner_reply_continuing_the_owner_s_own_request_is_told_its_words(world, told):
+    """FU-1 (Q1): an owner reply continuing the owner's own request has only a Continued edge
+    above it; its run is still told the first Turn's words in full, as the owner's request,
+    and never its own words. A chain of two replies shows both earlier Turns, newest first. A
+    plain fresh request is told nothing above it."""
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, FIRST_WORDS, action="ask-participant",
+                dispatch=[{"participant": ada, "work": "plan"}])
+    trunk = asked["expectations"][0]
+    assert "# The work above yours" not in told[-1]["prompt"], "a fresh request: nothing above"
+    result = _returned(world, cid, ada, trunk)
+    again = say(world, cid, "carry on with the next part", replies_to=result,
+                action="ask-participant", dispatch=[{"participant": ada, "work": "carry on"}])
+    assert "error" not in again, again
+    second = again["expectations"][0]
+    assert cv._act(second)["caused_by"] == trunk
+    above = _section(told[-1]["prompt"], "# The work above yours")
+    assert f"The owner's request ({trunk}):\n> {FIRST_WORDS}" in above, above
+    assert "Never touch the billing tables." in above
+    assert "carry on with the next part" not in above, "its own request is not shown above it"
+    assert "Earlier owner text" not in above and "Task context from" not in above
+    # a chain of two owner replies: both earlier Turns, newest first, the earlier marked
+    result = _returned(world, cid, ada, second)
+    third = say(world, cid, "now also log every miss", replies_to=result,
+                action="ask-participant", dispatch=[{"participant": ada, "work": "log"}])
+    assert "error" not in third, third
+    above = _section(told[-1]["prompt"], "# The work above yours")
+    assert f"The owner's request ({second}):\n> carry on with the next part" in above, above
+    assert (f"Earlier owner text ({trunk}); newer owner text above supersedes it where they "
+            f"differ:\n> {FIRST_WORDS}") in above, above
+    assert above.index(f"The owner's request ({second})") < above.index("Earlier owner text")
+    assert "now also log every miss" not in above
+
+
+def test_an_owner_reply_whose_continued_request_s_post_is_deleted_is_told_so(world, told):
+    """FU-1: a continued request whose post was deleted is said, never silently left out."""
+    from mentis.conversation.versions import delete
+    cv = world["cv"]
+    cid = a_conversation(world)
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, "@Ada keep the secret constraint", action="ask-participant",
+                dispatch=[{"participant": ada, "work": "plan"}])
+    trunk = asked["expectations"][0]
+    result = _returned(world, cid, ada, trunk)
+    delete(cv, asked["turn"], by=world["who"]["@brian"])
+    again = say(world, cid, "carry on", replies_to=result, action="ask-participant",
+                dispatch=[{"participant": ada, "work": "carry on"}])
+    assert "error" not in again, again
+    above = _section(told[-1]["prompt"], "# The work above yours")
+    assert (f"The owner's request ({trunk}):\n> (deleted: what it said is not part of the "
+            "work)") in above, above
+    assert "keep the secret constraint" not in above
+
+
 # -- R5 --------------------------------------------------------------------------------------------
 
 def test_a_reassignment_keeps_the_step_the_carry_and_the_references_in_the_prompt(world, told):
@@ -388,7 +450,10 @@ def test_every_owner_only_act_is_refused_to_a_worker_grant(world):
                 raise AssertionError(f"{act}: {door[1]} admitted a worker grant")
             except urllib.error.HTTPError as refused:
                 assert refused.code == 403, (act, refused.code)
-                assert "listed by `orient` as owner_only" in refused.read().decode(), act
+                said = refused.read().decode()
+                assert "listed by `orient` as owner_only" in said, act
+                # FU-3: the refusal names the act it would have done, in the list's words
+                assert f"{act}: the owner does this (" in said, (act, said)
         elif door[0] == "command":
             assert all(door[1].replace(" ", "_") not in held for held in every), act
         else:
@@ -465,15 +530,27 @@ def test_each_owner_only_act_is_refused_at_a_worker_s_real_entry_points(world):
             status, said = _worker_call(world, token, None, None, route=door[1], body={})
             assert status == 403, (act, door[1], status)
             assert "listed by `orient` as owner_only" in json.dumps(said), act
-    # the owner's own doors on REAL records, presented with the worker's grant
-    for route, body in (
-            (f"/api/entries/{eid}/adopt", {"attributed_to": owner, "because": "x"}),
-            (f"/api/entries/{eid}/place", {"attributed_to": owner, "whole_brain": True}),
+            assert f"{act}: the owner does this (" in said["error"], (act, said)
+    # the owner's own doors on REAL records, presented with the worker's grant: refused, and
+    # each refusal names the act that door does (FU-3)
+    governance = "establish, adopt or retire governance: the owner does this ("
+    for route, body, named in (
+            (f"/api/entries/{eid}/adopt", {"attributed_to": owner, "because": "x"}, governance),
+            (f"/api/entries/{eid}/place", {"attributed_to": owner, "whole_brain": True},
+             governance),
             (f"/api/conversations/{cid}/turns",
              {"author": owner, "text": "grant it", "grants": ["initiate_release"],
-              "expectation": exp})):
+              "expectation": exp}, "grant operations to Work: the owner does this (")):
         status, said = _worker_call(world, token, None, None, route=route, body=body)
         assert status == 403, (route, status, said)
+        assert "listed by `orient` as owner_only" in said["error"], (route, said)
+        assert named in said["error"], (route, said)
+    # a refusal that is not an owner-only act's keeps the pointer alone: no act is named
+    status, said = _worker_call(world, token, None, None, route="/api/conversations",
+                                body={"name": "Mine"})
+    assert status == 403, (status, said)
+    assert said["error"].endswith("listed by `orient` as owner_only"), said
+    assert not any(act in said["error"] for act, *_ in OWNER_ONLY), said
     # the deploy: `initiate_release` is not a worker's, whatever the target
     for environment in ("production", "day-to-day"):
         status, said = _worker_call(world, token, "initiate_release",
@@ -519,3 +596,54 @@ def test_orient_names_the_owner_s_own_acts():
     assert [row["act"] for row in said["owner_only"]] == [row[0] for row in OWNER_ONLY]
     assert said["owner_only"][0]["propose_with"] == ["request_adoption", "propose_revision"]
     assert "not a security boundary" in said["owner_only_why"]
+
+
+#: Pinned in both twins (`mentis_rules::permitted::owner_act_line`).
+GOVERNANCE_ACT_LINE = (
+    "establish, adopt or retire governance: the owner does this (the owner's Manage Brain); "
+    "you may propose with `request_adoption` or `propose_revision`. To have it done, ask the "
+    "owner with `request_decision`.")
+
+
+def test_a_refused_owner_act_is_named_in_the_list_s_own_words():
+    """FU-3: the one-door refusal of a request that would itself do an owner-only act names
+    that act in the list's own words, after the door's wording; any other request gets the
+    wording and its pointer alone."""
+    from mentis.worker import (OWNER_ONLY, one_door_refusal, owner_act_at, owner_act_line,
+                               owner_act_refused_by)
+    assert owner_act_line("establish, adopt or retire governance") == GOVERNANCE_ACT_LINE
+    assert owner_act_line("create a Magnet") == (
+        "create a Magnet: the owner does this (the owner's Magnet panel). To have it done, ask "
+        "the owner with `request_decision`.")
+    assert owner_act_line("an act nobody listed") is None
+    for act, _place, _proposals, door in OWNER_ONLY:
+        line = owner_act_line(act)
+        assert line.startswith(f"{act}: the owner does this (") and "\n" not in line
+        if door[0] == "route":
+            assert owner_act_at("POST", door[1]) == line, act
+            assert owner_act_at("POST", door[1] + "?x=1") == line, act
+            assert owner_act_at("GET", door[1]) is None, act
+        elif door[0] == "refused":
+            assert owner_act_refused_by(door[1]) == line, act
+    for path in ("/api/entries/ent-0123456789ab/adopt", "/api/entries/ent-0123456789ab/place",
+                 "/api/entries/ent-0123456789ab/establish",
+                 "/api/entries/ent-0123456789ab/supersede",
+                 "/api/entries/ent-0123456789ab/revise"):
+        assert owner_act_at("POST", path) == GOVERNANCE_ACT_LINE, path
+    assert owner_act_at("POST", "/fluid/api/arrangements/arr-7/magnets") == owner_act_line(
+        "create a Magnet")
+    assert owner_act_at("POST", "/api/conversations/c-9f3a/turns") == owner_act_line(
+        "grant operations to Work")
+    for method, path in (("GET", "/api/pulse"), ("GET", "/api/entries/ent-0123456789ab"),
+                         ("POST", "/api/conversations"),
+                         ("POST", "/api/entries/ent-0123456789ab/edit"),
+                         ("POST", "/api/entries/ent-0123456789ab/delete"),
+                         ("POST", "/fluid/api/arrangements/home"),
+                         ("POST", "/fluid/api/arrangements/home/magnets/mag-1/remove"),
+                         ("POST", "/api/worker"), ("GET", "/api/conversations/c-9f3a/turns")):
+        assert owner_act_at(method, path) is None, (method, path)
+    assert owner_act_refused_by("submit_job") is None
+    pointer = ("a worker grant authorises the four reads at /api/worker and nothing else; what "
+               "only the owner does is listed by `orient` as owner_only")
+    assert one_door_refusal(pointer, "GET", "/api/pulse") == pointer
+    assert one_door_refusal(pointer, "POST", "/api/entries") == f"{pointer}. {GOVERNANCE_ACT_LINE}"

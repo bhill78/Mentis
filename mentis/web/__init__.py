@@ -8528,12 +8528,16 @@ class _Handler(BaseHTTPRequestHandler):
         it. Secrecy is not available as an answer here and never was; the
         paragraph above records why.
         """
-        from mentis.worker import CAPABILITY_HEADER
+        from mentis.worker import CAPABILITY_HEADER, one_door_refusal
         presented = self.headers.get(CAPABILITY_HEADER) or None
         if presented and parsed.path != "/api/worker":
+            # One door; a request that would itself do an owner-only act at the
+            # owner's own route is told that act after the pointer (A2, FU-3).
             return self._send(403, {
-                "error": "a worker grant authorises the four reads at "
-                         "/api/worker and nothing else; what only the owner does is listed by `orient` as owner_only",
+                "error": one_door_refusal(
+                    "a worker grant authorises the four reads at /api/worker and "
+                    "nothing else; what only the owner does is listed by `orient` "
+                    "as owner_only", method, parsed.path),
                 "kind": "PermissionError", "asked_for": parsed.path})
 
         if (parsed.path == "/api/suitability" or parsed.path.startswith("/api/suitability/")

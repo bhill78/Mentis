@@ -4,7 +4,9 @@
 //! through `initiate_release` itself even where the grant holds it -- is refused and writes
 //! nothing; each proposal path the owner-only line names (`request_adoption`,
 //! `propose_revision`) succeeds through its real handler with valid data and establishes
-//! nothing. Python's twin is `tests/test_continuation_authority.py`. This is a signpost's proof,
+//! nothing. Each refusal of an owner-only act names that act in the list's own words, and a
+//! refusal that is not one keeps the pointer alone (FU-3).
+//! Python's twin is `tests/test_continuation_authority.py`. This is a signpost's proof,
 //! not a security boundary: trusted-local shell access on the server is outside the worker
 //! grant's reach and untouched here.
 
@@ -266,6 +268,11 @@ async fn owner_only_acts_are_refused_at_a_worker_s_entry_points_and_proposals_ar
                         said.to_string().contains("listed by `orient` as owner_only"),
                         "{act}: {said}"
                     );
+                    // FU-3: the refusal names the act it would have done, in the list's words.
+                    assert!(
+                        said["error"].as_str().unwrap().contains(&format!("{act}: the owner does this (")),
+                        "{act}: {said}"
+                    );
                 }
             }
             OwnerDoor::Command(command) => {
@@ -283,24 +290,43 @@ async fn owner_only_acts_are_refused_at_a_worker_s_entry_points_and_proposals_ar
                             "release": "r1", "environment": environment})).await;
                         assert_eq!(status, 403, "{act}: {environment}: {said}");
                         assert_eq!(said["refusal"]["boundary"], "owner-only", "{act}: {said}");
+                        // FU-3: the operation's own refusal names the act.
+                        assert!(
+                            said["error"].as_str().unwrap().contains(&format!("{act}: the owner does this (")),
+                            "{act}: {said}"
+                        );
                     }
                 }
             }
         }
     }
-    // The owner's own doors on REAL records, presented with the worker's grant.
-    for (path, body) in [
-        (format!("/api/entries/{lesson}/adopt"), json!({"attributed_to": owner, "because": "x"})),
-        (format!("/api/entries/{candidate}/adopt"), json!({"attributed_to": owner, "because": "x"})),
-        (format!("/api/entries/{lesson}/place"), json!({"attributed_to": owner, "whole_brain": true})),
+    // The owner's own doors on REAL records, presented with the worker's grant: refused, and
+    // each refusal names the act that door does (FU-3).
+    let governance = "establish, adopt or retire governance: the owner does this (";
+    for (path, body, named) in [
+        (format!("/api/entries/{lesson}/adopt"), json!({"attributed_to": owner, "because": "x"}), governance),
+        (format!("/api/entries/{candidate}/adopt"), json!({"attributed_to": owner, "because": "x"}), governance),
+        (format!("/api/entries/{lesson}/place"), json!({"attributed_to": owner, "whole_brain": true}), governance),
         (
             format!("/api/conversations/{conversation}/turns"),
             json!({"author": owner, "text": "grant it", "grants": ["initiate_release"],
                    "expectation": work["expectation"]}),
+            "grant operations to Work: the owner does this (",
         ),
     ] {
         let (status, said) = post(address, &worker, &path, &body).await;
         assert_eq!(status, 403, "{path}: {said}");
+        let error = said["error"].as_str().unwrap_or_default();
+        assert!(error.contains("listed by `orient` as owner_only"), "{path}: {said}");
+        assert!(error.contains(named), "{path}: {said}");
+    }
+    // A refusal that is not an owner-only act's keeps the pointer alone: no act is named.
+    let (status, said) = post(address, &worker, "/api/conversations", &json!({"name": "Mine"})).await;
+    assert_eq!(status, 403, "{said}");
+    let error = said["error"].as_str().unwrap_or_default();
+    assert!(error.ends_with("listed by `orient` as owner_only"), "{said}");
+    for (act, ..) in OWNER_ONLY {
+        assert!(!error.contains(act), "{act} named on a plain refusal: {said}");
     }
     assert_eq!(count(reader.as_ref(), "SELECT id FROM operational"), acts_before, "nothing acted");
     assert_eq!(count(reader.as_ref(), "SELECT id FROM entry"), entries_before, "nothing recorded");

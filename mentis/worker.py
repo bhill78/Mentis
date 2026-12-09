@@ -272,6 +272,77 @@ def owner_only_line() -> str:
                     else f"{act} ({place})")
     return f"{'; '.join(acts)}. To have one done, ask the owner with `{OWNER_ASK}`."
 
+
+#: The acts a `POST /api/entries/<id>/<verb>` does that establish, adopt,
+#: place or retire governance -- the owner's Manage Brain route ("The standing
+#: acts", `web/__init__.py`). An edit, a deletion, a support or a derivation
+#: of an entry is not among them.
+GOVERNANCE_VERBS = ("establish", "establish-replacement", "adopt",
+                    "request-adoption", "decline", "withdraw-challenge",
+                    "supersede", "propose-supersession", "dispute", "set-aside",
+                    "revise", "place", "unplace")
+
+
+def owner_act_line(act) -> str | None:
+    """One `OWNER_ONLY` act in one line, as a refusal names it (delivery
+    correction A2, follow-up FU-3): the act in the list's own words, where the
+    owner does it, how a run may propose it, and the ask. The Rust twin is
+    `mentis_rules::permitted::owner_act_line`."""
+    for name, place, proposals, _door in OWNER_ONLY:
+        if name != act:
+            continue
+        named = " or ".join(f"`{op}`" for op in proposals)
+        propose = f"; you may propose with {named}" if named else ""
+        return (f"{act}: the owner does this ({place}){propose}. To have it "
+                f"done, ask the owner with `{OWNER_ASK}`.")
+    return None
+
+
+def owner_act_at(method, path) -> str | None:
+    """The owner-only act a request at `method` `path` would itself do, when
+    the path is one of the owner's own routes in `OWNER_ONLY` (a "route"
+    door): the line `owner_act_line` says for it, appended to the one-door
+    refusal of a grant there; None for every other request, whose refusal
+    keeps the pointer alone. The Rust twin is
+    `mentis_rules::permitted::owner_act_at`."""
+    if method != "POST":
+        return None
+    parts = [p for p in (path or "").split("?", 1)[0].split("/") if p]
+    if parts == ["api", "entries"]:
+        act = "establish, adopt or retire governance"
+    elif (len(parts) == 4 and parts[:2] == ["api", "entries"]
+            and parts[3] in GOVERNANCE_VERBS):
+        act = "establish, adopt or retire governance"
+    elif (len(parts) == 5 and parts[:3] == ["fluid", "api", "arrangements"]
+            and parts[4] == "magnets"):
+        act = "create a Magnet"
+    elif (len(parts) == 4 and parts[:2] == ["api", "conversations"]
+            and parts[3] == "turns"):
+        act = "grant operations to Work"
+    else:
+        return None
+    return owner_act_line(act)
+
+
+def owner_act_refused_by(op) -> str | None:
+    """The line for the owner-only act a worker operation refuses itself (a
+    "refused" door): `initiate_release` to anything but TEST. The Rust twin
+    is `mentis_rules::permitted::owner_act_refused_by`."""
+    for act, _place, _proposals, door in OWNER_ONLY:
+        if door[0] == "refused" and door[1] == op:
+            return owner_act_line(act)
+    return None
+
+
+def one_door_refusal(wording, method, path) -> str:
+    """What a door says to a worker grant presented anywhere but `/api/worker`:
+    its own `wording`, and -- where the refused request would itself do an
+    owner-only act at the owner's own route (A2, FU-3) -- that act named after
+    it in the list's own words. Every other refusal is the wording alone, with
+    its pointer to `orient`. The Rust twin is `handlers::Door::grant_refusal`."""
+    act = owner_act_at(method, path)
+    return f"{wording}. {act}" if act else wording
+
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
 #: -- the scope the grant carries. A specialist that such an execution delegates
