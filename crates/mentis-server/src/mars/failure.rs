@@ -229,7 +229,13 @@ pub fn unstarted_resumption(
 
 /// An accepted ordinary dispatch that returned before it made a start says so under its durable
 /// request. This is the fresh-request counterpart of [`unstarted_resumption`]: the transaction
-/// writes at most once and writes nothing if another path already started or ended the hand-off.
+/// writes at most once for one hand-off attempt and writes nothing if another path already
+/// started or ended THAT attempt. The attempt is what was recorded under the request since
+/// `attempt_began` (the clock the dispatcher read when it took the hand-off, the clock every
+/// start and before-start failure of the attempt is stamped by later): a start or failure of an
+/// EARLIER attempt does not answer for this one, so a retry that fails is its own recorded,
+/// retryable outcome (CR-5).
+#[allow(clippy::too_many_arguments)]
 pub fn unstarted_dispatch(
     writer: &Writer,
     root: &Path,
@@ -238,6 +244,7 @@ pub fn unstarted_dispatch(
     error: &str,
     id: String,
     at: f64,
+    attempt_began: f64,
 ) -> Result<Option<Appended>, String> {
     let (root, request, stage) =
         (root.to_path_buf(), request.to_owned(), stage.to_owned());
@@ -255,7 +262,8 @@ pub fn unstarted_dispatch(
                 };
                 let children = rec.children(&request).map_err(unread)?;
                 if children.iter().any(|act| {
-                    act.is("execution-started") || act.is("delivery-failed")
+                    act.at >= attempt_began
+                        && (act.is("execution-started") || act.is("delivery-failed"))
                 }) {
                     return Ok(None);
                 }

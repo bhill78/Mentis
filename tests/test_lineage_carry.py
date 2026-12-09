@@ -284,3 +284,87 @@ def test_a_reassignment_keeps_the_lineage_the_step_and_the_carry(world, told):
              lineage.above_block(cv, corpus, child), cv.activity_named(child))
     assert before == after
     assert "the cache" in after[1]
+
+
+def test_quoting_ends_a_line_at_every_line_ending():
+    from mentis.lineage import quoted
+    assert quoted("a\rb\r\nc\n\r\n---", "> ") == "> a\n> b\n> c\n>\n> ---"
+    assert quoted("x\r# y", "  > ") == "  > x\n  > # y"
+    assert quoted("plain", "> ") == "> plain"
+
+
+def test_a_bare_cr_or_crlf_in_record_text_cannot_leave_the_quote(world, told):
+    """CR-1: a CR is a Markdown line ending; owner, parent and carried text
+    with one keep every following line quoted."""
+    cv = world["cv"]
+    _, _, _, grant = _owner_asks(
+        world, told,
+        work="@Ada plan it.\r# Owner heading\r---\r\n# CRLF heading\r\n---\r\nend")
+    bob, cy = cv.create_participant("@Bob"), cv.create_participant("@Cy")
+    _delegate(world, grant, bob, "Parent words.\r# Parent heading\r\r---\rDo it.")
+    _delegate(world, told[-1]["grant"], cy, "the leaf", carry={
+        "scope": "a scope\r# Carry heading\r---",
+        "constraints": ["one\r\n# CRLF carry heading\r\n\r\n---\r\nlast"]})
+    above = _above(told[-1]["prompt"]).split("\n\n---\n", 1)[0]
+    assert "\r" not in above
+    for line in above.split("\n")[1:]:
+        assert not line.startswith("#") and line != "---", repr(line)
+    for said in ("> # Owner heading\n> ---\n> # CRLF heading\n> ---\n> end",
+                 "> Parent words.\n> # Parent heading\n>\n> ---\n> Do it.",
+                 "  > a scope\n  > # Carry heading\n  > ---",
+                 "  > one\n  > # CRLF carry heading\n  >\n  > ---\n  > last"):
+        assert said in above, (said, above)
+
+
+@pytest.mark.parametrize("broken", ["intact", "missing", "corrupt", "oversized"])
+def test_a_required_artifact_the_read_would_refuse_refuses_its_start(world, told, broken):
+    """CR-2: a required artifact is checked by the read's own checks (blob
+    present, digest matching, an image within the inline limit) without
+    supplying it; a failure refuses the start, recorded and retryable."""
+    import pathlib
+    from mentis import artifacts
+    from mentis.conversation import text
+    from mentis.spine import held
+    cv = world["cv"]
+    owner, ada = world["who"]["@brian"], world["who"]["@Ada"]
+    cid = a_conversation(world)
+    data = (b"\x89PNG\r\n\x1a\n" + b"\0" * artifacts.READ_IMAGE_MAX
+            if broken == "oversized" else b"The contract.\n")
+    got = artifacts.hold(cv.corpus, cv, data, act="artifact-submitted", actor=owner,
+                         source=f"submission:{owner}", door="human-ingress",
+                         conversation=cid)
+    ref = got["admission"]
+    say(world, cid, "", action="ask-participant", addressed_to=[ada],
+        parts=[text("@Ada plan it"), artifacts.part(ref, corpus=cv.corpus)],
+        dispatch=[{"participant": ada, "work": "plan"}])
+    bob = cv.create_participant("@Bob")
+    out = _operate(world, told[-1]["grant"], participant=bob, work="build to it",
+                   requires=[], artifacts=[{"ref": ref, "required": True}])
+    child = out["expectation"]
+    path = pathlib.Path(held.path(cv.corpus.root, got["digest"]))
+    if broken == "missing":
+        path.unlink()
+    elif broken == "corrupt":
+        path.write_bytes(b"not the bytes it was held as\n")
+    before = len(told)
+    _dispatch(world, out)
+    acts = cv.history(caused_by=child)
+    assert not [a for a in acts if a["act"] == artifacts.SUPPLIED], "nothing supplied"
+    failed = [a for a in acts if a["act"] == "delivery-failed"]
+    if broken == "intact":
+        assert len(told) == before + 1 and not failed
+        assert (f"{ref} (artifact; required; accessible: yes)"
+                in _above(told[-1]["prompt"]))
+        return
+    assert len(told) == before, "no run was started"
+    assert failed and ref in failed[-1]["because"]
+    said = {"missing": "is held-but-missing; there are no bytes to supply",
+            "corrupt": "is held-but-corrupt; there are no bytes to supply",
+            "oversized": "read_artifact sends images of at most"}[broken]
+    assert said in failed[-1]["because"], failed[-1]["because"]
+    assert (failed[-1].get("detail") or {}).get("stage") == "required-information"
+    # Retryable: the request is still owed, and restored bytes start it.
+    if broken != "oversized":
+        path.write_bytes(data)
+        _dispatch(world, out)
+        assert len(told) == before + 1

@@ -3820,9 +3820,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             # when the context is frozen. The door still decides every read.
             payload += "\n\n---\n" + MC.payload(
                 managed, opens=MC.authorized(cv, managed))
+        # STAGED, NOT YET DELIVERED (A-1, review CR2-2): the run's grant keeps
+        # what it held before this send until the bytes are handed over
+        # (`_commit_delivered`, below), and keeps it if the send fails or
+        # stays unconfirmed. The composition is composed from it now.
         delivered = composition.governing_ids()
-        svc.authority.authorise_for(instance.instance_id,
-                                    {**grant_basis, "delivered": delivered})
         # WHAT THIS RUN WAS GIVEN, OFFERED BY REFERENCE. The references cross
         # in the prompt; the BYTES cross only if the run asks (`read_artifact`),
         # which is its own act. Exactly what the grant admits, computed by the
@@ -4192,6 +4194,24 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             if state == "supplied":
                 managed_supplied = True
 
+        def _commit_delivered(report):
+            # A-1 (review CR2-2): THE COMPOSITION'S SOURCES REACH THE GRANT ONLY
+            # WITH ITS SEND. Python's transport says no completed write (Rust's
+            # receipt follows one): the nearest is the hand-over, reported just
+            # before the bytes go, so the grant takes them then and gives them
+            # back if the send then fails, stays unconfirmed or is refused.
+            state = report.get("state")
+            if state == "sent":
+                svc.authority.authorise_for(instance.instance_id,
+                                            {**grant_basis, "delivered": delivered})
+            elif state in ("failed", "unconfirmed", "refused"):
+                svc.authority.authorise_for(instance.instance_id, grant_basis)
+
+        def _on_delivery(report):
+            _commit_delivered(report)
+            if managed:
+                _delivery(report)
+
         if managed:
             MC.audit(cv, managed, "prepared", expectation=expectation,
                      execution=instance.instance_id, grant=None,
@@ -4205,8 +4225,8 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                      **({"fit": fit_sent} if fit_sent else {}),
                                      timing=clock.spans,
                                      begin_gate=_begin_gate,
-                                     **({"send_gate": _send_gate, "on_delivery": _delivery}
-                                        if managed else {}))
+                                     on_delivery=_on_delivery,
+                                     **({"send_gate": _send_gate} if managed else {}))
         clock.mark("ended")
     except Exception as exc:          # a runtime that would not run, or worse
         # NOTHING RECORDED AS DELIVERED. Composing may fail on a Persona the

@@ -968,7 +968,7 @@ impl Governance<'_, '_> {
                 .get("sent_digest")
                 .and_then(|sent| sent.get("transport"))
                 .and_then(Py::as_str)
-                == Some("refused")
+                .is_some_and(|transport| matches!(transport, "refused" | "write-failed"))
         {
             "send-failed"
         } else if end.is_some() {

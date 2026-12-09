@@ -114,6 +114,23 @@ fn every_case_composes_as_python_composes_it() {
                 continue;
             }
         };
+        // CR-6: post lines the orientation shortened, counted where each line is made (the
+        // rendered text is compared with Python's below, so the count changes no byte). The
+        // carried post's target "An answer.\n\nWith a second paragraph." is told by its first
+        // line; every other line shown in these cases is its post whole.
+        let lines_cut = match name.as_str() {
+            "posts-carrying" => Some(1),
+            "posts" | "short" | "empty" => Some(0),
+            _ => None,
+        };
+        if let Some(cut) = lines_cut
+            && composition.orientation_lines_cut != cut
+        {
+            failures.push(format!(
+                "{name}: orientation lines cut {} (expected {cut})",
+                composition.orientation_lines_cut
+            ));
+        }
         let declared = if args["repository_stated"] == true {
             Repository::Declared(repository.as_ref().filter(|r| !matches!(r, Py::None)))
         } else {

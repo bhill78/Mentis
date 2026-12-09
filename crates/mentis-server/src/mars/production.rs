@@ -251,6 +251,12 @@ impl PreparedLifecycle {
         let request = start.caused_by.clone().unwrap_or_default();
         let workspace = self.run.cwd.clone();
         let replacement_allowed = self.replacement_allowed;
+        // Where the composition's sources are committed to the run's grant after its receipt.
+        let delivery = self
+            .start
+            .grant
+            .as_ref()
+            .map(crate::front::native_grants::Prepared::delivery);
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
                 let resumed = session
@@ -351,14 +357,19 @@ impl PreparedLifecycle {
                         .get_or_insert_with(|| Py::Dict(Vec::new()))
                         .set("context_fit", fit);
                 }
-                // THE SENT RECEIPT, appended once the prompt is handed to the transport.
-                session.set_on_sent(super::observe::receipt_hook(
-                    writer.clone(),
-                    &start,
-                    payload,
-                    manifest,
-                    self.model.clone(),
-                    session.evidence().placement.node.clone(),
+                // THE SENT RECEIPT, appended once the transport has written the prompt; and only
+                // once it is written are the sources it names delivered on the grant (A-1).
+                session.set_on_sent(super::observe::committing(
+                    super::observe::receipt_hook(
+                        writer.clone(),
+                        &start,
+                        payload,
+                        manifest,
+                        self.model.clone(),
+                        session.evidence().placement.node.clone(),
+                        delivered.clone(),
+                    ),
+                    delivery,
                     delivered,
                 ));
                 let end = match super::completion::end_builder_after(
@@ -1198,7 +1209,14 @@ pub fn compose_decided(
             )
         }
     };
-    let grant = grants.prepare(grant_record.clone())?;
+    // A-1: THE GRANT EXISTS BEFORE THE SEND, because MARS opens the session with its MCP token,
+    // but it holds only what this run was delivered before it: nothing. This composition's
+    // sources are committed to it once its prompt-sent receipt is written (`run`); a send that
+    // fails or stays unconfirmed leaves it as it was.
+    let grant = grants.prepare(Grant {
+        delivered: Some(Vec::new()),
+        ..grant_record.clone()
+    })?;
     let mcp = grant.mcp(
         &request.bridge,
         &request.record,

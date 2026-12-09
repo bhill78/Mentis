@@ -908,7 +908,7 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
     assert!(coordinated.record_error.is_none(), "{coordinated:#?}");
     let sent = coordinated.outcome.sent.clone().expect("the prompt was handed over");
     assert_eq!(sent["receipt"], "written", "{sent}");
-    assert_eq!(sent["transport"], "taken", "{sent}");
+    assert_eq!(sent["transport"], "written", "{sent}");
     let receipts = writer
         .run(|tx| {
             let mut got = Vec::new();

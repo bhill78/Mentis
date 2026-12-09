@@ -96,7 +96,24 @@ impl Delivery {
     }
 }
 
-/// `recorded`: what the delivery record keeps of one condensation.
+/// The most `met_by` words a record keeps, and the most characters of each (A-8).
+pub const MET_BY_WORDS: usize = 10;
+pub const MET_BY_CHARS: usize = 32;
+
+/// `met_by` as a record keeps it: its first `MET_BY_WORDS` words, each cut to `MET_BY_CHARS`
+/// characters. Evidence of overlap, never the condition's text.
+pub fn bounded_met_by(words: &[String]) -> Py {
+    Py::List(
+        words
+            .iter()
+            .take(MET_BY_WORDS)
+            .map(|word| Py::str(word.chars().take(MET_BY_CHARS).collect::<String>()))
+            .collect(),
+    )
+}
+
+/// `recorded`: what the delivery record keeps of one condensation. `met_by` is bounded
+/// (`bounded_met_by`, A-8).
 pub fn recorded(delivery: &Delivery) -> Py {
     let mut row = dict([
         ("level", Py::str(delivery.level.name())),
@@ -106,10 +123,7 @@ pub fn recorded(delivery: &Delivery) -> Py {
         row.set("condition", Py::str(condition));
     }
     if !delivery.met_by.is_empty() {
-        row.set(
-            "met_by",
-            Py::List(delivery.met_by.iter().map(Py::str).collect()),
-        );
+        row.set("met_by", bounded_met_by(&delivery.met_by));
     }
     if !delivery.projects.is_empty() {
         row.set(
@@ -501,4 +515,34 @@ pub fn render(composition: &Composition, deliveries: &[Delivery]) -> Result<Stri
         ));
     }
     Ok(blocks.join("\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Delivery, Level, MET_BY_CHARS, MET_BY_WORDS, recorded};
+    use crate::pyjson::Py;
+
+    #[test]
+    fn a_record_keeps_at_most_ten_met_by_words_of_at_most_32_characters() {
+        let mut long = Delivery::of(Level::Conditional, Some("c".into()), "x");
+        long.met_by = (0..14).map(|i| format!("{i}{}", "w".repeat(40))).collect();
+        let row = recorded(&long);
+        let Some(Py::List(kept)) = row.get("met_by") else {
+            panic!("no met_by: {row:?}");
+        };
+        assert_eq!(kept.len(), MET_BY_WORDS);
+        for (i, word) in kept.iter().enumerate() {
+            let word = word.as_str().unwrap();
+            assert_eq!(word.chars().count(), MET_BY_CHARS);
+            assert!(word.starts_with(&i.to_string()));
+        }
+        // Within the bounds, kept as they are.
+        let mut short = Delivery::of(Level::Conditional, Some("c".into()), "x");
+        short.met_by = vec!["windows".into(), "installer".into()];
+        assert_eq!(
+            recorded(&short).get("met_by"),
+            Some(&Py::List(vec![Py::str("windows"), Py::str("installer")]))
+        );
+        assert!(recorded(&Delivery::of(Level::Full, None, "x")).get("met_by").is_none());
+    }
 }

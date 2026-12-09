@@ -75,14 +75,28 @@ class Delivery:
                                 # when its placement cannot be read
 
 
+#: The most `met_by` words a record keeps, and the most characters of each
+#: (A-8; `compose::MET_BY_WORDS` / `MET_BY_CHARS`).
+MET_BY_WORDS = 10
+MET_BY_CHARS = 32
+
+
+def bounded_met_by(words) -> list:
+    """`met_by` as a record keeps it: its first MET_BY_WORDS words, each cut
+    to MET_BY_CHARS characters. Evidence of overlap, never the condition."""
+    return [w[:MET_BY_CHARS] for w in list(words)[:MET_BY_WORDS]]
+
+
 def recorded(delivery) -> dict:
     """What the delivery record keeps of one condensation: the level, why,
     and -- where a condition decided it -- the condition and the words that
-    met it. Merged into that component's `behavioural_sources` row."""
+    met it (bounded, `bounded_met_by`). Merged into that component's
+    `behavioural_sources` row."""
     return {"level": delivery.level, "level_why": delivery.why,
             **({"condition": delivery.condition}
                if delivery.condition else {}),
-            **({"met_by": list(delivery.met_by)} if delivery.met_by else {}),
+            **({"met_by": bounded_met_by(delivery.met_by)}
+               if delivery.met_by else {}),
             **({"projects": list(delivery.projects)}
                if delivery.projects else {})}
 

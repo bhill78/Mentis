@@ -192,6 +192,16 @@ fn request_words(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
 
 /// `_opening(cv, turn, most)`: its first words on one line, and whether the record holds it.
 fn opening(rec: &mut Rec<'_, '_>, turn: Option<&str>, most: usize) -> R<Option<(String, bool)>> {
+    Ok(opening_counted(rec, turn, most)?.map(|(words, deleted, _)| (words, deleted)))
+}
+
+/// [`opening`], and whether its words were shortened to `most` (counted where they are cut; the
+/// words are the same).
+fn opening_counted(
+    rec: &mut Rec<'_, '_>,
+    turn: Option<&str>,
+    most: usize,
+) -> R<Option<(String, bool, bool)>> {
     let Some(turn) = turn.filter(|t| !t.is_empty()) else {
         return Ok(None);
     };
@@ -207,10 +217,11 @@ fn opening(rec: &mut Rec<'_, '_>, turn: Option<&str>, most: usize) -> R<Option<(
         rec.presented_flow_text(turn)?.unwrap_or_default()
     };
     let mut words = python::words(&words).collect::<Vec<_>>().join(" ");
-    if words.chars().count() > most {
+    let cut = words.chars().count() > most;
+    if cut {
         words = words.chars().take(most - 1).collect::<String>() + "\u{2026}";
     }
-    Ok(Some((words, now.deleted)))
+    Ok(Some((words, now.deleted, cut)))
 }
 
 /// `requests_of_post`: the requests a post recorded or answered.
@@ -382,21 +393,31 @@ fn delegated_by(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
 /// `reply_target_block(cv, request)`: what a run is told about the post the request replies to,
 /// or "" when it replies to nothing.
 pub(crate) fn reply_target_block(rec: &mut Rec<'_, '_>, request: &str) -> R<String> {
+    Ok(reply_target_counted(rec, request)?.0)
+}
+
+/// [`reply_target_block`], and how many of its openings were shortened (the post's own opening,
+/// `OPENING` characters: 0 or 1), counted where it is cut, the text unchanged.
+pub(crate) fn reply_target_counted(rec: &mut Rec<'_, '_>, request: &str) -> R<(String, usize)> {
     let Some(target) = crate::thread_placement::reply_target_of(rec, request)?
         .filter(|t| !t.is_empty())
     else {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     };
     let head = REPLY_TARGET_HEAD.trim_end_matches(['\r', '\n']);
     let Some(entry) = rec.entry(&target)? else {
-        return Ok(format!(
-            "{head}\n- {target}: NOT AVAILABLE, the record does not hold it. Nothing was \
-             substituted."
+        return Ok((
+            format!(
+                "{head}\n- {target}: NOT AVAILABLE, the record does not hold it. Nothing was \
+                 substituted."
+            ),
+            0,
         ));
     };
-    let Some((words, deleted)) = opening(rec, Some(&target), OPENING)? else {
+    let Some((words, deleted, cut)) = opening_counted(rec, Some(&target), OPENING)? else {
         return fwd("a reply target that can't be shown");
     };
+    let cut = usize::from(cut && !deleted);
     let number = turn_number(rec, &target)?.map_or_else(String::new, |n| format!("#{n} "));
     let author = match entry.attributed_to.as_deref() {
         Some(author) => alias(rec, author)?,
@@ -422,7 +443,7 @@ pub(crate) fn reply_target_block(rec: &mut Rec<'_, '_>, request: &str) -> R<Stri
             lines.push(request_line(rec, &request, role)?);
         }
     }
-    Ok(lines.join("\n"))
+    Ok((lines.join("\n"), cut))
 }
 
 /// `datetime.fromtimestamp(at, utc).strftime("%Y-%m-%d %H:%MZ")`, `?` for no time.
@@ -454,17 +475,26 @@ const POSTS_HEAD: &str = "POSTS YOUR WORK ANSWERS TO. They are the context of yo
 /// `posts_lines(referenced_posts(cv, expectation))`: what a delegated run is told about the
 /// original request and what its delegations referenced, or "".
 pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
+    Ok(referenced_posts_counted(rec, expectation)?.0)
+}
+
+/// [`referenced_posts_block`], and how many post openings it shortened to `POST_OPENING`
+/// characters, counted where each is cut, the text unchanged.
+pub(crate) fn referenced_posts_counted(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<(String, usize)> {
     let Some(exp) = rec.act(Some(expectation))?.filter(|e| e.is(EXPECTATION)) else {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     };
     if crate::artifacts::delegation(rec, &exp)?.is_none() {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     }
     // The request and those above it along its ONE EFFECTIVE ASSIGNMENT LINEAGE
     // (`crate::lineage`, delivery correction L): picked-up work follows the request it was picked
     // up under, never the line it was found on, so nothing referenced on that line is told.
     let Some(lineage) = crate::lineage::lineage(rec, expectation)? else {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     };
     let top = lineage.nodes.last().and_then(|node| node.act.turn.clone());
     let mut order: Vec<(Option<String>, &str)> = vec![(top, "the original request")];
@@ -484,6 +514,7 @@ pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -
     }
     let mut said_already: Vec<String> = exp.turn.clone().into_iter().collect();
     let mut lines: Vec<String> = Vec::new();
+    let mut cut = 0;
     for (reference, why) in order {
         let Some(reference) = reference.filter(|r| !r.is_empty()) else {
             continue;
@@ -549,6 +580,7 @@ pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -
             head += "; edited since it was posted, `resolve` gives its current version";
         }
         let opening = if words.chars().count() > POST_OPENING {
+            cut += 1;
             words.chars().take(POST_OPENING).collect::<String>() + "\u{2026}"
         } else {
             words
@@ -557,9 +589,9 @@ pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -
         lines.push(format!("  begins: {opening}"));
     }
     if lines.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     }
-    Ok(format!("\n\n---\n{POSTS_HEAD}\n{}", lines.join("\n")))
+    Ok((format!("\n\n---\n{POSTS_HEAD}\n{}", lines.join("\n")), cut))
 }
 
 /// [`referenced_posts_block`] as the oracle asks it.

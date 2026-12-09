@@ -957,6 +957,7 @@ mod tests {
             runs_on: String::new(),
             offered: String::new(),
             offered_refs: Vec::new(),
+            noted: Default::default(),
             restarted: None,
             previous_reply: None,
             by_owner: true,

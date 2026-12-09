@@ -437,3 +437,20 @@ def test_a_workflow_is_placed_by_reference_or_not_at_all(world):
     other = rule(world, "An ordinary rule is still placed as before.")
     assert cv.place(other, world["conv"], by=world["owner"],
                     because="x")["placement"]
+
+
+def test_a_record_keeps_at_most_ten_met_by_words_of_at_most_32_characters():
+    """A-8 / CR-4: the delivery row's `met_by` is bounded (both twins)."""
+    from mentis.conversation.condense import (
+        MET_BY_CHARS, MET_BY_WORDS, Delivery, recorded)
+    long = Delivery(component=None, level=CONDITIONAL, condition="c", why="x",
+                    met_by=tuple(f"{i}" + "w" * 40 for i in range(14)))
+    kept = recorded(long)["met_by"]
+    assert len(kept) == MET_BY_WORDS == 10
+    assert all(len(w) == MET_BY_CHARS == 32 for w in kept)
+    assert [w[:len(str(i))] for i, w in enumerate(kept)] == [str(i) for i in range(10)]
+    short = Delivery(component=None, level=CONDITIONAL, condition="c", why="x",
+                     met_by=("windows", "installer"))
+    assert recorded(short)["met_by"] == ["windows", "installer"]
+    assert "met_by" not in recorded(Delivery(component=None, level=FULL,
+                                             condition=None, why="x"))

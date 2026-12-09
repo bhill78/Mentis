@@ -5,7 +5,8 @@
 //! Three records per run, append-only, none rewriting a hashed act:
 //! 1. the PLAN, `delivery_plan` in the start act's detail, written before the session opens;
 //! 2. the SENT RECEIPT, a `prompt-sent` act appended right after the `session/prompt` request was
-//!    handed to the MARS transport without error ([`receipt_hook`]);
+//!    written to the MARS transport without error ([`receipt_hook`], called once the link's writer
+//!    has written and flushed it);
 //! 3. the OUTCOME, the run's end act as before, which also carries the receipt's digest
 //!    (`sent_digest`, kept in memory, so a failed receipt write shows as "prompt-sent missing,
 //!    end act has digest") and what the run retrieved through Mentis's tools (`retrieval`).
@@ -25,9 +26,6 @@ use super::manifest::{Manifest, sha256_hex};
 
 /// The act a sent prompt is receipted by.
 pub const PROMPT_SENT: &str = "prompt-sent";
-/// `met_by` bounds (A-8).
-const MET_BY_WORDS: usize = 10;
-const MET_BY_CHARS: usize = 32;
 
 /// What assembly knew of the prompt, handed to the lifecycle beside the strings it sends.
 #[derive(Clone, Debug, Default)]
@@ -118,14 +116,9 @@ fn leading_count(why: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
+/// `met_by` bounded as every record keeps it (A-8): `compose::bounded_met_by`.
 fn bounded_words(words: &[String]) -> Py {
-    Py::List(
-        words
-            .iter()
-            .take(MET_BY_WORDS)
-            .map(|word| Py::str(word.chars().take(MET_BY_CHARS).collect::<String>()))
-            .collect(),
-    )
+    mentis_ops::compose::bounded_met_by(words)
 }
 
 /// The composition part of a run's `delivery_plan`: per composed component what it is, where it
@@ -244,6 +237,11 @@ pub fn plan_components(composition: &Composition, deliveries: &[Delivery], piece
             "cuts",
             pyjson::dict([
                 ("knowledge_first_line", Py::int(first_line_cuts)),
+                // Counted where each orientation post line is made (`orientation.rs`).
+                (
+                    "orientation_lines",
+                    Py::int(composition.orientation_lines_cut),
+                ),
                 (
                     "orientation_contributions",
                     Py::int(orientation_contributions),
@@ -287,44 +285,6 @@ fn listed(block: &str, via: &str) -> Vec<Py> {
     out
 }
 
-/// The references the "work above" section names (lineage.rs renders each as
-/// `- <id> (<kind>; required|optional; accessible: yes|no|unknown) for ...`), with the
-/// accessibility it was checked to have. Ancestor lines (`- <id> by ...`) are not references.
-fn listed_above(block: &str) -> Vec<Py> {
-    let mut out = Vec::new();
-    for line in block.lines() {
-        let Some(rest) = line.strip_prefix("- ") else {
-            continue;
-        };
-        let Some(at) = rest.find("; accessible: ") else {
-            continue;
-        };
-        let id: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        if id.is_empty() {
-            continue;
-        }
-        let said = &rest[at + "; accessible: ".len()..];
-        let accessible = if said.starts_with("yes") {
-            Py::Bool(true)
-        } else if said.starts_with("no") {
-            Py::Bool(false)
-        } else {
-            Py::str("unknown")
-        };
-        out.push(pyjson::dict([
-            ("id", Py::str(id)),
-            ("via", Py::str("above")),
-            ("read", Py::str("resolve")),
-            ("required", Py::Bool(rest[..at].contains("; required"))),
-            ("accessible", accessible),
-        ]));
-    }
-    out
-}
-
 fn note_digest(text: &str) -> Py {
     if text.is_empty() {
         return Py::None;
@@ -347,22 +307,23 @@ pub fn delivery_plan(
 ) -> Py {
     let mut plan = composed.plan.clone();
     plan.set("mode", Py::str("composed"));
-    // The cuts prompt assembly made, beside composition's; those not counted at their source are
-    // null (see impl\O\CUT-AUDIT.md).
+    // The cuts prompt assembly made, beside composition's, each counted where it is made (see
+    // impl\O\CUT-AUDIT.md): the posts block's and the reply target's openings by admission
+    // (`Noted`), null only where that note was not read.
     let mut cuts = plan.get("cuts").cloned().unwrap_or(Py::Dict(Vec::new()));
     if let Py::Dict(made) = &prompt.cuts {
         for (name, value) in made {
             cuts.set(name, value.clone());
         }
     }
-    for uncounted in [
-        "orientation_lines",
-        "posts_openings",
-        "reply_target_opening",
+    for (name, counted) in [
+        ("posts_openings", authored.noted.posts_openings),
+        ("reply_target_opening", authored.noted.reply_target_opening),
     ] {
-        if cuts.get(uncounted).is_none() {
-            cuts.set(uncounted, Py::None);
-        }
+        cuts.set(name, counted.map_or(Py::None, Py::int));
+    }
+    if cuts.get("orientation_lines").is_none() {
+        cuts.set("orientation_lines", Py::None);
     }
     plan.set("cuts", cuts);
     let mut references = plan
@@ -371,7 +332,8 @@ pub fn delivery_plan(
         .map(<[Py]>::to_vec)
         .unwrap_or_default();
     references.extend(listed(&authored.replying, "reply_target"));
-    references.extend(listed_above(&authored.above));
+    // From the lineage items the section was rendered from, each with its own route (CR-7).
+    references.extend(authored.noted.above_refs.iter().cloned());
     references.extend(listed(&authored.posts, "posts"));
     references.extend(authored.offered_refs.iter().map(|r| {
         pyjson::dict([
@@ -495,7 +457,7 @@ pub fn receipt_hook(
             ),
             (
                 "boundary",
-                Py::str("session/prompt handed to the MARS transport"),
+                Py::str("session/prompt written to the MARS transport (line, newline, flush)"),
             ),
         ]);
         let record = ActRecord {
@@ -524,6 +486,24 @@ pub fn receipt_hook(
     })
 }
 
+/// A-1: COMMIT THE DELIVERED SOURCES FROM THE COMPOSITION WHOSE RECEIPT WAS WRITTEN. `receipt`
+/// runs only after the transport's completed write; the grant takes `delivered` only when that
+/// receipt says `written`. A receipt that failed leaves the grant with what it held before the
+/// send. The summary says which (`delivered_committed`), for the end act that keeps it.
+pub fn committing(
+    receipt: SentHook,
+    delivery: Option<crate::front::native_grants::Delivery>,
+    delivered: Vec<String>,
+) -> SentHook {
+    Box::new(move |sent: &str| {
+        let mut summary = receipt(sent);
+        let committed = summary.get("receipt").and_then(Value::as_str) == Some("written")
+            && delivery.is_some_and(|delivery| delivery.commit(delivered));
+        summary["delivered_committed"] = json!(committed);
+        summary
+    })
+}
+
 fn fresh_operation_id() -> String {
     let uuid =
         crate::session_grant::uuid4().unwrap_or_else(|_| format!("{:032x}", now().to_bits()));
@@ -534,33 +514,4 @@ fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_work_above_lists_its_references_with_their_checked_access_and_not_its_ancestors() {
-        let block = [
-            "",
-            "---",
-            "# The work above yours",
-            "- opr-parent by @planner: build the thing",
-            "- ent-aaaaaaaaaaaa (entry; required; accessible: yes) for opr-parent; read with resolve",
-            "- opr-bbbbbbbbbbbb (work; optional; accessible: no) for opr-parent; read with history",
-            "- ent-cccccccccccc (entry; optional; accessible: unknown) for opr-parent; read with resolve",
-        ]
-        .join("\n");
-        let got = listed_above(&block);
-        assert_eq!(got.len(), 3, "{got:?}");
-        let field = |i: usize, k: &str| got[i].get(k).cloned();
-        assert_eq!(field(0, "id"), Some(Py::str("ent-aaaaaaaaaaaa")));
-        assert_eq!(field(0, "required"), Some(Py::Bool(true)));
-        assert_eq!(field(0, "accessible"), Some(Py::Bool(true)));
-        assert_eq!(field(1, "required"), Some(Py::Bool(false)));
-        assert_eq!(field(1, "accessible"), Some(Py::Bool(false)));
-        assert_eq!(field(2, "accessible"), Some(Py::str("unknown")));
-        assert!(listed_above("").is_empty());
-    }
 }

@@ -739,6 +739,17 @@ def test_an_end_without_a_receipt_is_uncertain_and_a_refused_send_is_send_failed
                                     {"sent_digest": {"transport": "refused"}}))
     assert get(world, "/api/governance/execution",
                {"execution": refused})["sent"] == "send-failed"
+    # CR-3: the transport took the prompt but its write failed: no receipt, send-failed.
+    unwritten = _run_acts(world, end=("delivery-failed", {"sent_digest": {
+        "transport": "write-failed", "receipt": "not-written",
+        "transport_error": "writing the request to the transport failed: broken pipe"}}))
+    assert get(world, "/api/governance/execution",
+               {"execution": unwritten})["sent"] == "send-failed"
+    # Not told by the end of the turn: unconfirmed, read as uncertain.
+    unconfirmed = _run_acts(world, end=("delivery-failed", {"sent_digest": {
+        "transport": "unconfirmed", "receipt": "not-written"}}))
+    assert get(world, "/api/governance/execution",
+               {"execution": unconfirmed})["sent"] == "uncertain"
 
 
 def test_a_start_alone_is_planned_and_no_start_is_unknown(world):
