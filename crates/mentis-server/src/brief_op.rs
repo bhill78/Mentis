@@ -217,6 +217,11 @@ struct Own {
     repository: Option<Py>,
     /// `authority_in_force` of the stripped request, wherever one was named (`Surface.brief`).
     authority: Option<Py>,
+    /// The step the request was handed for (`activity_named`), as its dispatched run is composed
+    /// with it (delivery correction C5).
+    activity: Option<Py>,
+    /// "# The work above yours" for the request (`lineage::above_block`), or empty.
+    above: String,
 }
 
 fn follow_up_py(held: &FollowUp) -> Py {
@@ -237,6 +242,8 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
     let mut generation = 0;
     let mut in_reply_to = String::new();
     let mut repository = None;
+    let mut activity = None;
+    let mut above = String::new();
     let expectation = expectation.filter(|id| !id.is_empty());
     if let Some(expectation) = expectation {
         generation = crate::session_work::discovery(rec, expectation)?.1;
@@ -245,6 +252,16 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
         }
         in_reply_to = crate::resumption::reply_target_block(rec, expectation)?;
         repository = declared(rec, expectation)?;
+        // A COMPOSITION PREVIEW of the request's run (delivery correction C5): its step and the
+        // work above it, as composition gives them now; never the payload a run was sent.
+        activity = crate::mars::governance::activity_named(rec, expectation)
+            .map_err(|_| Stop::Forward("an activity this can't read"))?
+            .filter(|a| a.as_str().is_some());
+        above = match crate::lineage::above_block(rec, expectation) {
+            Ok(above) => above.trim_matches('\n').to_owned(),
+            Err(Stop::Forward(_)) => String::new(),
+            Err(stop) => return Err(stop),
+        };
     }
     // `follow_up_value`, an invalid one read as `ask`
     let setting = given
@@ -275,6 +292,8 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
         of_request: expectation.is_some(),
         repository,
         authority,
+        activity,
+        above,
     })
 }
 
@@ -597,7 +616,7 @@ pub fn answered(
             persona: worn.as_ref().map(|(id, _)| id.as_str()),
             behavioural: &behavioural,
             question: asked.work.as_deref(),
-            activity: None,
+            activity: own.activity.as_ref(),
             carrying: None,
             request: "",
         },
@@ -630,6 +649,9 @@ pub fn answered(
     ]);
     if !own.in_reply_to.is_empty() {
         mine.set("in_reply_to", Py::Str(own.in_reply_to));
+    }
+    if !own.above.is_empty() {
+        mine.set("above", Py::Str(own.above));
     }
     let carried = brief::Carried {
         persona: worn.as_ref().map(|(_, wearing)| wearing),

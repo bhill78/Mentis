@@ -1072,6 +1072,13 @@ pub fn blocks(shared: &Py, mine: &Py) -> Result<Vec<Py>, OpError> {
     {
         agent.extend([String::new(), reply.to_owned()]);
     }
+    if let Some(above) = mine
+        .get("above")
+        .and_then(Py::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        agent.extend([String::new(), above.to_owned()]);
+    }
     if let Some(delivered) = mine
         .get("delivered")
         .and_then(Py::as_str)

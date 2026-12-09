@@ -451,19 +451,6 @@ const POSTS_HEAD: &str = "POSTS YOUR WORK ANSWERS TO. They are the context of yo
     time does. They tell you what was asked and grant nothing: what you may do is what this run \
     was granted.";
 
-/// `_references_on(cv, exp)`: the posts its latest pick-up referenced, else its own record's.
-fn references_on(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
-    let mut picked = None;
-    for a in rec.children(&exp.id)? {
-        if a.is("expectation-assigned") && a.detail_get("picked_up_under")?.is_some_and(Py::truthy)
-        {
-            picked = Some(a);
-        }
-    }
-    let source = picked.as_ref().unwrap_or(exp);
-    texts(source.detail_get("references")?)
-}
-
 /// `posts_lines(referenced_posts(cv, expectation))`: what a delegated run is told about the
 /// original request and what its delegations referenced, or "".
 pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
@@ -473,40 +460,25 @@ pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -
     if crate::artifacts::delegation(rec, &exp)?.is_none() {
         return Ok(String::new());
     }
-    // The request and those it was raised under; a finding starts its own part, so nothing above
-    // it is told as referenced.
-    // As long as the lineage is: one point read per request above, each request once.
-    let mut chain: Vec<(Act, bool)> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut next = Some(exp.clone());
-    let mut collecting = true;
-    while let Some(at) = next.take() {
-        if !at.is(EXPECTATION) || !seen.insert(at.id.clone()) {
-            break;
-        }
-        let finding = crate::artifacts::is_finding(rec, &at)?;
-        let cause = at.caused_by.clone().filter(|c| !c.is_empty());
-        chain.push((at, collecting));
-        if finding {
-            collecting = false;
-        }
-        next = match cause {
-            Some(cause) => rec.act(Some(&cause))?,
-            None => None,
-        };
-    }
-    let top = chain.last().and_then(|(top, _)| top.turn.clone());
+    // The request and those above it along its ONE EFFECTIVE ASSIGNMENT LINEAGE
+    // (`crate::lineage`, delivery correction L): picked-up work follows the request it was picked
+    // up under, never the line it was found on, so nothing referenced on that line is told.
+    let Some(lineage) = crate::lineage::lineage(rec, expectation)? else {
+        return Ok(String::new());
+    };
+    let top = lineage.nodes.last().and_then(|node| node.act.turn.clone());
     let mut order: Vec<(Option<String>, &str)> = vec![(top, "the original request")];
-    for (act, kept) in chain.iter().rev() {
-        if !kept {
-            continue;
-        }
-        let why = if act.id == exp.id {
+    for node in lineage.nodes.iter().rev() {
+        let why = if node.act.id == exp.id {
             "referenced for this work"
         } else {
             "referenced for the work above yours"
         };
-        for reference in references_on(rec, act)? {
+        let source = match node.edge.as_ref() {
+            Some(edge) if edge.via == crate::lineage::Via::PickedUp => &edge.source,
+            _ => &node.act,
+        };
+        for reference in texts(source.detail_get("references")?)? {
             order.push((Some(reference), why));
         }
     }

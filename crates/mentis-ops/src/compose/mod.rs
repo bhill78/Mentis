@@ -70,6 +70,10 @@ pub struct Component {
     pub trailer: Option<Py>,
     /// Which activity of its source this is, for the one step of a Workflow.
     pub activity: Option<String>,
+    /// That step's own `done_when`: what "# Your task" is told it is done when. Read from here,
+    /// never parsed back out of `text`, which also says the Workflow's own completion
+    /// (delivery correction C3).
+    pub step_done_when: Option<String>,
 }
 
 impl Component {
@@ -87,6 +91,7 @@ impl Component {
             tier: None,
             trailer: None,
             activity: None,
+            step_done_when: None,
         }
     }
 
@@ -1144,6 +1149,7 @@ fn activity_step(r: &mut Reader<'_>, label: &Py) -> Result<(Option<Component>, V
         "Your step in this Workflow ({key}): {}",
         stripped_or_empty(row.get("what"))?
     )];
+    lines.extend(step_completeness(&entry.id, row, &entry.body)?);
     let done = stripped_or_empty(row.get("done_when"))?;
     if !done.is_empty() {
         lines.push(format!("Done when: {done}"));
@@ -1153,7 +1159,61 @@ fn activity_step(r: &mut Reader<'_>, label: &Py) -> Result<(Option<Component>, V
     c.supplied_as = r.supplied_as(&kind)?;
     c.title = name;
     c.activity = Some(format!("{}#{key}", entry.id));
+    c.step_done_when = (!done.is_empty()).then_some(done);
     Ok((Some(c), withheld))
+}
+
+/// `_step_completeness`: WHAT ELSE OF ITS WORKFLOW BINDS ONE STEP (delivery correction C3): the
+/// step's own flags, as `said_activities` says them to the carrier, the decisions the Workflow
+/// reserves, and the Workflow's own completion and interruption, which apply to every participant
+/// of it. Its text and evidence stay by reference (`resolve`). Nothing is inferred.
+fn step_completeness(workflow: &str, row: &Py, body: &Py) -> Result<Vec<String>, OpError> {
+    let mut lines = Vec::new();
+    if row.get("coordinates").is_some_and(Py::truthy) {
+        lines.push(
+            "Coordinates: carrying it out takes work this run does not carry (such as picking \
+             up discovered work), which needs the request to have been granted `coordinate`"
+                .to_owned(),
+        );
+    }
+    if let Some(tier) = row.get("default_tier").filter(|v| v.truthy()) {
+        lines.push(format!("Default tier: {}", reader::python_str(tier)?));
+    }
+    if row.get("authority_sensitive").is_some_and(Py::truthy) {
+        lines.push("Authority-sensitive: its work needs frontier, high".to_owned());
+    }
+    let decisions: Vec<&str> = match body.get("decisions") {
+        Some(Py::List(items)) => items
+            .iter()
+            .filter_map(Py::as_str)
+            .map(python::strip)
+            .filter(|d| !d.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !decisions.is_empty() {
+        lines.push(
+            "Decisions this Workflow reserves (ask with `request_decision`; never make them \
+             yourself):"
+                .to_owned(),
+        );
+        lines.extend(decisions.iter().map(|d| format!("- {d}")));
+    }
+    for (key, label) in [
+        ("done_when", "The whole Workflow is complete when"),
+        ("interrupted", "If the work is interrupted"),
+    ] {
+        if let Some(Py::Str(said)) = body.get(key) {
+            let said = python::strip(said);
+            if !said.is_empty() {
+                lines.push(format!("{label}: {said}"));
+            }
+        }
+    }
+    lines.push(format!(
+        "The Workflow's text and the evidence it asks for: `resolve` ref={workflow}"
+    ));
+    Ok(lines)
 }
 
 /// `_conflicts`: deterministic, and it decides nothing.

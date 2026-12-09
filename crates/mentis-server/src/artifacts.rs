@@ -1449,7 +1449,7 @@ fn asked_with(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> {
         .collect())
 }
 
-fn delegated_on_its_turn(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+pub(crate) fn delegated_on_its_turn(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
         return Ok(false);
     };
@@ -1796,7 +1796,7 @@ fn inherited_from_lineage(rec: &mut Rec<'_, '_>, exp_id: &str, g: &mut Gather) -
 
 /// `available(corpus, cv, grant)`, in its order, as far as `target` (all of it with none). The
 /// steps this can't take forward.
-fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Vec<Py>> {
+pub(crate) fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Vec<Py>> {
     let mut g = Gather {
         why: Vec::new(),
         target: target.map(str::to_owned),

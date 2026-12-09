@@ -94,6 +94,10 @@ pub fn compose_with(
         situation.push_str("\n\n---\n");
         situation.push_str(&magnet_context(managed, &authored.managed_opens));
     }
+    // `situation:above`: THE WORK ABOVE ITS OWN, when it was handed out (delivery correction
+    // C1/C2/C4): the owner's request in full, the assigning parent's as task context, what each
+    // level carried and the references named for it, quoted as data and granting nothing.
+    situation.push_str(&authored.above);
     // THE OBJECTS ITS REQUEST REFERENCES, then THE POSTS DELEGATED WORK ANSWERS TO, where
     // Python tells them: before its permissions.
     situation.push_str(&authored.objects);
@@ -687,6 +691,8 @@ mod tests {
             replying: String::new(),
             objects: String::new(),
             posts: String::new(),
+            above: String::new(),
+            required_missing: None,
             offered: String::new(),
             restarted: None,
             previous_reply: None,

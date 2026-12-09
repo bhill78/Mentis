@@ -340,7 +340,7 @@
   },
   {
    "name": "brief",
-   "description": "Get your bearings in one Conversation: its name and purpose, the latest posts, what is still owed to you there, decisions the owner made or still owes, and work that stopped part-way -- the same brief a run dispatched into it is given, composed for you. Use it before joining or acting in a Conversation. Name the `persona` you act as and the `workflow` the work follows and both are delivered in full (a replaced Persona as its standing successor); `work` adds the Workflows and Disciplines that apply, by reference. A Persona grants nothing.",
+   "description": "Get your bearings in one Conversation: its name and purpose, the latest posts, what is still owed to you there, decisions the owner made or still owes, and work that stopped part-way -- the same brief a run dispatched into it is given, composed for you. Use it before joining or acting in a Conversation. Name the `persona` you act as and the `workflow` the work follows and both are delivered in full (a replaced Persona as its standing successor); `work` adds the Workflows and Disciplines that apply, by reference. A Persona grants nothing. Given a request (`expectation`) it is a COMPOSITION PREVIEW of that request's run: the step it was handed for and \"# The work above yours\" as composition gives them now -- not the payload a run was sent, which also carries consent, lease and tooling notes added when it starts.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -362,7 +362,7 @@
      },
      "expectation": {
       "type": "string",
-      "description": "the request being worked; its Persona, Workflow and Task Gravity are used"
+      "description": "the request being worked; its Persona, Workflow, Task Gravity, recorded step and the work above it are used"
      },
      "detail": {
       "type": "boolean",
@@ -3195,10 +3195,35 @@
      },
      "references": {
       "type": "array",
-      "items": {
-       "type": "string"
+      "items": {},
+      "description": "Turns (ent-...) this work answers to besides the original request -- an amendment, a clarification, the rest of a request -- and other entries (ent-..., read with `resolve`) or requests (opr-..., read with `history` work=) it needs. Each is an id, or {\"ref\": <id>, \"required\": true} when the child cannot start without it: its run is then refused, recorded and retryable, while it cannot read it. Checked now with the read the child would make. The child's run is told them and reads each as its author wrote it; carried by every run of the child and of what it delegates. They grant nothing"
+     },
+     "carry": {
+      "type": "object",
+      "properties": {
+       "scope": {
+        "type": "string"
+       },
+       "exclusions": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "constraints": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "reserved_decisions": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
       },
-      "description": "Turns (ent-...) this work answers to besides the original request -- an amendment, a clarification, the rest of a request. The child's run is told them and reads each as its author wrote it; carried by every run of the child and of what it delegates. They grant nothing"
+      "description": "what the work above carries down to this part: its scope, what is excluded, constraints it must keep and decisions reserved to someone else. Recorded with you as who stated it, and told to the child and every run below it under \"# The work above yours\", beside the owner's request in full. These only narrow; they grant nothing -- no operation, consent, reach or execution mode"
      },
      "under": {
       "type": "string",
@@ -3268,10 +3293,8 @@
      },
      "artifacts": {
       "type": "array",
-      "items": {
-       "type": "string"
-      },
-      "description": "held artifact references (adm-...) to hand over with the work. Only ones you may read yourself"
+      "items": {},
+      "description": "held artifact references (adm-...) to hand over with the work, each an id or {\"ref\": <id>, \"required\": true}. Only ones you may read yourself. The answer lists those you may read and did not hand over (`artifacts_not_handed`)"
      },
      "reach": {
       "type": "string",

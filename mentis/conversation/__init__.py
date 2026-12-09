@@ -1333,6 +1333,39 @@ _GOVERNS_BUCKET = {"stands": "governing", "ended": "ended",
 # -- composition results, all computed, none durable ------------------------
 
 
+def _step_completeness(workflow, row, body) -> list[str]:
+    """WHAT ELSE OF ITS WORKFLOW BINDS ONE STEP (delivery correction C3): the
+    step's own flags, as `_said_activities` says them to the carrier, the
+    decisions the Workflow reserves, and the Workflow's own completion and
+    interruption, which apply to every participant of it. Its text and
+    evidence stay by reference (`resolve`). Nothing is inferred. Rust:
+    `compose/mod.rs` `step_completeness`."""
+    lines = []
+    if row.get("coordinates"):
+        lines.append("Coordinates: carrying it out takes work this run does "
+                     "not carry (such as picking up discovered work), which "
+                     "needs the request to have been granted `coordinate`")
+    if row.get("default_tier"):
+        lines.append(f"Default tier: {row['default_tier']}")
+    if row.get("authority_sensitive"):
+        lines.append("Authority-sensitive: its work needs frontier, high")
+    said = body.get("decisions")
+    decisions = [d.strip() for d in (said if isinstance(said, list) else ())
+                 if isinstance(d, str) and d.strip()]
+    if decisions:
+        lines.append("Decisions this Workflow reserves (ask with "
+                     "`request_decision`; never make them yourself):")
+        lines += [f"- {d}" for d in decisions]
+    for key, label in (("done_when", "The whole Workflow is complete when"),
+                       ("interrupted", "If the work is interrupted")):
+        said = body.get(key)
+        if isinstance(said, str) and said.strip():
+            lines.append(f"{label}: {said.strip()}")
+    lines.append(f"The Workflow's text and the evidence it asks for: "
+                 f"`resolve` ref={workflow}")
+    return lines
+
+
 @dataclass(frozen=True)
 class Component:
     """One piece of behavioural material, with where it came from intact.
@@ -1387,6 +1420,10 @@ class Component:
     #: else, and omitted from `sources()` there, so a delivery record says
     #: the child was given ONE activity of the Workflow, not the Workflow.
     activity: str | None = None
+    #: THE STEP'S OWN `done_when`, for that one step: what "# Your task" is
+    #: told it is done when. Read from here, never parsed back out of `text`,
+    #: which also says the Workflow's own completion (delivery correction C3).
+    step_done_when: str | None = field(default=None, compare=False, hash=False)
 
 
 #: THE SCOPES THROUGH WHICH MATERIAL GOVERNS A RUN: selected as its Persona,
@@ -2710,16 +2747,20 @@ class Conversations:
                              "why": f"its standing version has no activity "
                                     f"keyed {key!r}, so no step is delivered"})
             return None, withheld
-        name = str((entry.get("body") or {}).get("name") or "").strip()
+        body = entry.get("body") or {}
+        name = str(body.get("name") or "").strip()
         lines = [f"Your step in this Workflow ({key}): "
                  f"{str(row.get('what') or '').strip()}"]
-        if str(row.get("done_when") or "").strip():
-            lines.append(f"Done when: {str(row['done_when']).strip()}")
+        lines += _step_completeness(entry["id"], row, body)
+        done = str(row.get("done_when") or "").strip()
+        if done:
+            lines.append(f"Done when: {done}")
         return Component(
             self._kind_of(entry), entry["id"], "invocation:named",
             "\n".join(lines), why, "",
             self._supplied_as(self._kind_of(entry)), title=name,
-            activity=f"{entry['id']}#{key}"), withheld
+            activity=f"{entry['id']}#{key}",
+            step_done_when=done or None), withheld
 
     def governing_now(self, conversation, named=(), persona=None) -> set[str]:
         """Every piece of governing material work here would be delivered and

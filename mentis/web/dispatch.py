@@ -2539,18 +2539,6 @@ def request_words(cv, expectation, *, limit: int | None = None) -> str:
     return words[:limit] if limit is not None else words
 
 
-def _references_on(cv, exp) -> list[str]:
-    """The posts one request's delegation referenced: its latest pick-up's,
-    for discovered work somebody picked up, else its own record's (as
-    `declared` reads a repository)."""
-    picked = [a for a in cv.history(caused_by=exp["id"])
-              if a["act"] == "expectation-assigned"
-              and (a["detail"] or {}).get("picked_up_under")]
-    if picked:
-        return list((picked[-1]["detail"] or {}).get("references") or ())
-    return list((exp.get("detail") or {}).get("references") or ())
-
-
 def referenced_posts(cv, expectation) -> list[dict]:
     """The posts a DELEGATED run's work answers to, as they now read.
 
@@ -2562,9 +2550,10 @@ def referenced_posts(cv, expectation) -> list[dict]:
     is its work.
 
     A FINDING STARTS ITS OWN PART. Discovered work picked up is told the
-    original request and what its own pick-up referenced, never what was
-    referenced for the work it was found under: that was about another part
-    (found by independent review).
+    original request of the work it was picked up under and what that line
+    and its own pick-up referenced, never what was referenced for the work it
+    was found under: that was about another part (found by independent
+    review; the lineage it follows is `mentis.lineage`, delivery correction L).
 
     REFERENCES, NOT COPIES (owner, 2026-10-30, from opr-49e8e40d7fa2). Each is
     its number, author, time, Conversation and opening words; the run reads
@@ -2577,20 +2566,22 @@ def referenced_posts(cv, expectation) -> list[dict]:
     if (not exp or exp["act"] != "expectation-recorded"
             or _delegation(cv, exp) is None):
         return []
-    chain, cur, seen, collecting = [], exp, set(), True
-    while (cur is not None and cur["act"] == "expectation-recorded"
-           and cur["id"] not in seen):
-        seen.add(cur["id"])
-        chain.append((cur, collecting))
-        if cv.is_finding(cur["id"]):
-            collecting = False
-        cur = cv._act(cur["caused_by"]) if cur.get("caused_by") else None
-    top = chain[-1][0]
-    order = [(top["turn"], "the original request")] + [
-        (ref, "referenced for this work" if a is exp
+    # ALONG THE ONE EFFECTIVE ASSIGNMENT LINEAGE (`mentis.lineage`, delivery
+    # correction L): picked-up work follows the request it was picked up
+    # under, never the line it was found on, so nothing referenced on that
+    # line is told.
+    from mentis import lineage as _lineage
+    lin = _lineage.lineage(cv, expectation)
+    if lin is None:
+        return []
+    top = lin["nodes"][-1]["act"]
+    order = [(top.get("turn"), "the original request")] + [
+        (ref, "referenced for this work" if n["act"]["id"] == exp["id"]
          else "referenced for the work above yours")
-        for a, kept in reversed(chain) if kept
-        for ref in _references_on(cv, a)]
+        for n in reversed(lin["nodes"])
+        for ref in list(((n["edge"]["source"] if n["edge"] and n["edge"]["via"]
+                          == _lineage.PICKED_UP_VIA else n["act"]).get("detail")
+                         or {}).get("references") or ())]
     out, said = [], {exp["turn"]}
     with cv.reading():
         for ref, why in order:
@@ -3253,6 +3244,26 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                        "requires": list(requires or ())})
         return {"ok": False, "why": widened, "failed_act": act,
                 "before_execution_started": True}
+    # REQUIRED INFORMATION HOLDS THE START (delivery correction A-4): a
+    # reference or artifact the work was handed as `required` that its run
+    # cannot read refuses the start, recorded and retryable -- at every start
+    # and continuation (A-6). Rust: `mars/handoff.rs`, `lineage.rs`.
+    from mentis import lineage as _lineage
+    try:
+        missing = (_lineage.required_refusal(cv, st.corpus, expectation)
+                   if expectation else None)
+    except Exception as exc:                              # noqa: BLE001
+        missing = (f"the information this work was handed as required could "
+                   f"not be checked: {exc}")
+    if missing:
+        act = _failed_before_start(
+            cv, participant=participant, conversation=conversation, turn=turn,
+            expectation=expectation, stage="required-information",
+            exc=PermissionError(missing),
+            requested={"runtime": runtime, "model": model, "effort": effort,
+                       "requires": list(requires or ())})
+        return {"ok": False, "why": missing, "failed_act": act,
+                "before_execution_started": True}
     # WHAT THE GOVERNING MATERIAL REQUIRES, BEFORE ANY RUNTIME IS CHOSEN. A
     # Discipline that needs a capability -- named for this work, carried by
     # the Persona it is done as, or placed where it runs -- is part of what
@@ -3781,11 +3792,10 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             payload = told
             for comp in composition.components:
                 if getattr(comp, "activity", None):
-                    # ALL of it: a done_when may run over several lines, and
-                    # it is the last field of the step component.
-                    head, sep, rest = comp.text.partition("Done when:")
-                    if sep:
-                        done_when = rest.strip() or None
+                    # THE STEP'S OWN, as the component holds it: its text
+                    # also says the Workflow's completion (correction C3).
+                    if getattr(comp, "step_done_when", None):
+                        done_when = comp.step_done_when
         # WHAT THIS RUN WAS TOLD, ON ITS GRANT. The delivery record is written
         # only once the run has ended (below), so while it runs the record
         # cannot yet say what it was delivered -- and two things need to know
@@ -3827,6 +3837,13 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # `offered` above, a Markdown one is told by its source here, and
         # one that does not resolve is said to. Nothing else of their posts.
         if expectation:
+            # THE WORK ABOVE ITS OWN, when it was handed out (delivery
+            # correction C1/C2, `situation:above`): the owner's request in
+            # full, the assigning parent's as task context, what every level
+            # carried and the references named for it -- quoted as data,
+            # granting nothing. Before the objects and posts, as Rust says it.
+            from mentis import lineage as _lineage
+            payload += _lineage.above_block(cv, st.corpus, expectation)
             from mentis.conversation import objectref
             payload += objectref.context_lines(
                 objectref.for_request(st.corpus, cv, expectation), offered)

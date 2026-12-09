@@ -34,7 +34,7 @@ pub struct Composed {
 }
 
 /// `Conversations.activity_named`: the newest assigning act that says, else the request's own.
-fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> Result<Option<Py>, String> {
+pub(crate) fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> Result<Option<Py>, String> {
     let read = |stop: Stop| match stop {
         Stop::Forward(why) => why.to_string(),
         Stop::Write(error) => error.to_string(),
@@ -134,9 +134,10 @@ fn composed_in(
         if component.activity.as_deref().is_none_or(str::is_empty) {
             continue;
         }
-        if let Some((_, rest)) = component.text.split_once("Done when:") {
-            let rest = mentis_ops::python::strip(rest);
-            done_when = (!rest.is_empty()).then(|| rest.to_owned());
+        // THE STEP'S OWN, as the component holds it: its text also says the Workflow's own
+        // completion (delivery correction C3).
+        if let Some(done) = component.step_done_when.as_deref().filter(|d| !d.is_empty()) {
+            done_when = Some(done.to_owned());
         }
     }
     Ok(Composed {

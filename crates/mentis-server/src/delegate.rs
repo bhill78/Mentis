@@ -195,6 +195,152 @@ fn stripped(args: &Py, name: &str) -> R<String> {
     }
 }
 
+/// How a reference or an artifact is marked required.
+const MARKED_SHAPE: &str = "a reference or an artifact is its id, or {\"ref\": <id>, \"required\": \
+    true} when the work cannot start without it";
+
+/// An entry a delegation may name for its child to read with `resolve`: one the record holds and
+/// still shows, that is content rather than an identity.
+fn referable_entry(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+    let Some(entry) = rec.entry(id)? else {
+        return Ok(false);
+    };
+    if matches!(
+        entry.def_name.as_deref(),
+        Some("participant" | "conversation" | "topic")
+    ) {
+        return Ok(false);
+    }
+    usable(rec, id)
+}
+
+/// `carry`, as said: `Ok(None)` for none, `Err` the refusal's words.
+fn carried(said: Option<&Py>) -> R<Result<Option<Py>, String>> {
+    use crate::lineage::{CARRY_LISTS, CARRY_MOST_CHARS, CARRY_MOST_ITEMS};
+    let Some(said) = said.filter(|c| c.truthy()) else {
+        return Ok(Ok(None));
+    };
+    let Py::Dict(fields) = said else {
+        return Ok(Err(
+            "`carry` is an object: {\"scope\": <text>, \"exclusions\": [<text>], \
+             \"constraints\": [<text>], \"reserved_decisions\": [<text>]}"
+                .into(),
+        ));
+    };
+    for (key, _) in fields {
+        if key != "scope" && !CARRY_LISTS.iter().any(|(k, _)| k == key) {
+            return Ok(Err(format!(
+                "`carry` says {}, which is not one of scope, exclusions, constraints, \
+                 reserved_decisions",
+                repr(key)?
+            )));
+        }
+    }
+    let too_long = || {
+        format!("a carried item is at most {CARRY_MOST_CHARS} characters; refer to a post instead")
+    };
+    let mut out = pyjson::dict([]);
+    match said.get("scope") {
+        None | Some(Py::None) => {}
+        Some(Py::Str(scope)) => {
+            let scope = strip(scope);
+            if scope.chars().count() > CARRY_MOST_CHARS {
+                return Ok(Err(too_long()));
+            }
+            if !scope.is_empty() {
+                out.set("scope", Py::str(scope));
+            }
+        }
+        Some(_) => return Ok(Err("`carry.scope` is text".into())),
+    }
+    for (key, _) in CARRY_LISTS {
+        let items = match said.get(key) {
+            None | Some(Py::None) => continue,
+            Some(Py::List(items)) => items,
+            Some(_) => return Ok(Err(format!("`carry.{key}` is a list of text"))),
+        };
+        let mut kept: Vec<Py> = Vec::new();
+        for item in items {
+            let Py::Str(item) = item else {
+                return Ok(Err(format!("`carry.{key}` is a list of text")));
+            };
+            let item = strip(item);
+            if item.chars().count() > CARRY_MOST_CHARS {
+                return Ok(Err(too_long()));
+            }
+            if !item.is_empty() {
+                kept.push(Py::str(item));
+            }
+        }
+        if kept.len() > CARRY_MOST_ITEMS {
+            return Ok(Err(format!(
+                "`carry.{key}` holds more than {CARRY_MOST_ITEMS} items"
+            )));
+        }
+        if !kept.is_empty() {
+            out.set(key, Py::List(kept));
+        }
+    }
+    Ok(Ok(out.truthy().then_some(out)))
+}
+
+/// What a delegation said beyond its posts, on the act its child's runs read it from.
+fn said_more(
+    detail: &mut Py,
+    references_more: &[(String, &'static str)],
+    required: &[String],
+    carry: Option<&Py>,
+) {
+    if !references_more.is_empty() {
+        detail.set(
+            "references_more",
+            Py::List(
+                references_more
+                    .iter()
+                    .map(|(r, kind)| pyjson::dict([("ref", Py::str(r)), ("kind", Py::str(*kind))]))
+                    .collect(),
+            ),
+        );
+    }
+    if !required.is_empty() {
+        detail.set("required", strs(required));
+    }
+    if let Some(carry) = carry {
+        detail.set("carry", carry.clone());
+    }
+}
+
+/// The most artifacts the delegation's answer names as not handed over.
+const MOST_NOT_HANDED: usize = 20;
+
+/// The artifacts this run may read that it did not hand to the child (delivery correction C4), so
+/// the delegator sees what the child will not have. A list it cannot read is left out.
+fn not_handed(rec: &mut Rec<'_, '_>, grant: &Grant, handed: &[String], body: &mut Py) -> R<()> {
+    let readable = match crate::artifacts::available(rec, grant, None) {
+        Ok(readable) => readable,
+        Err(crate::artifacts::Stop::Forward(_)) => return Ok(()),
+        Err(stop) => return Err(stop),
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for why in readable {
+        if let Some(r) = why.get("ref").and_then(Py::as_str)
+            && !handed.iter().any(|h| h == r)
+            && !kept.iter().any(|k| k == r)
+        {
+            kept.push(r.to_owned());
+        }
+    }
+    if kept.is_empty() {
+        return Ok(());
+    }
+    if kept.len() > MOST_NOT_HANDED {
+        body.set("artifacts_not_handed_more", Py::int(kept.len() - MOST_NOT_HANDED));
+        kept.truncate(MOST_NOT_HANDED);
+    }
+    body.set("artifacts_not_handed", strs(&kept));
+    Ok(())
+}
+
 fn strs(items: &[String]) -> Py {
     Py::List(items.iter().map(Py::str).collect())
 }
@@ -1134,15 +1280,30 @@ pub(crate) fn delegate(
     // Files go with the work as ordinary parts of the Turn that asks for it, so the child's
     // grant covers them without a second mechanism. Only artifacts this execution may read.
     let mut artifacts: Vec<String> = Vec::new();
+    // WHAT THE CHILD CANNOT START WITHOUT (delivery correction A-4): a reference or a handed
+    // artifact marked `{"ref": <id>, "required": true}`. Its run is refused while it cannot read
+    // one, recorded and retryable; it grants nothing.
+    let mut required_ids: Vec<String> = Vec::new();
     match args.get("artifacts") {
         None => {}
         Some(v) if !v.truthy() => {}
         Some(Py::List(items)) => {
             for item in items {
-                let Py::Str(named) = item else {
-                    return fwd("an artifact named by something that isn't a reference");
+                let (named, required) = match item {
+                    Py::Str(named) => (named.as_str(), false),
+                    Py::Dict(_) => match item.get("ref") {
+                        Some(Py::Str(named)) => (
+                            named.as_str(),
+                            item.get("required").is_some_and(Py::truthy),
+                        ),
+                        _ => return Ok(plain_refusal(MARKED_SHAPE.into())),
+                    },
+                    _ => return fwd("an artifact named by something that isn't a reference"),
                 };
                 let named = strip(named);
+                if required && !named.is_empty() && !required_ids.iter().any(|r| r == named) {
+                    required_ids.push(named.to_owned());
+                }
                 if !named.is_empty() && !artifacts.iter().any(|h| h == named) {
                     artifacts.push(named.to_owned());
                 }
@@ -1157,15 +1318,23 @@ pub(crate) fn delegate(
             Err(why) => return Ok(plain_refusal(why)),
         }
     }
-    // The posts the work answers to, by reference.
-    let said: Vec<String> = match args.get("references") {
+    // What the work answers to, by reference: Turns (the posts block), entries (`resolve`) and
+    // requests (`history` work=), each checked here with the read the child would make.
+    let said: Vec<(String, bool)> = match args.get("references") {
         None | Some(Py::None) => Vec::new(),
         Some(Py::List(items)) => {
             let mut out = Vec::new();
             for item in items {
                 match item {
-                    Py::Str(id) => out.push(strip(id).to_owned()),
-                    v if !v.truthy() => out.push(String::new()),
+                    Py::Str(id) => out.push((strip(id).to_owned(), false)),
+                    Py::Dict(_) => match item.get("ref") {
+                        Some(Py::Str(id)) => out.push((
+                            strip(id).to_owned(),
+                            item.get("required").is_some_and(Py::truthy),
+                        )),
+                        _ => return Ok(plain_refusal(MARKED_SHAPE.into())),
+                    },
+                    v if !v.truthy() => out.push((String::new(), false)),
                     _ => return fwd("a reference that isn't an id"),
                 }
             }
@@ -1173,12 +1342,12 @@ pub(crate) fn delegate(
         }
         Some(_) => {
             return Ok(plain_refusal(
-                "`references` is a list of Turn references".into(),
+                "`references` is a list of Turn, entry or request references".into(),
             ));
         }
     };
     let mut distinct: Vec<&String> = Vec::new();
-    for reference in said.iter().filter(|r| !r.is_empty()) {
+    for (reference, _) in said.iter().filter(|(r, _)| !r.is_empty()) {
         if !distinct.contains(&reference) {
             distinct.push(reference);
         }
@@ -1190,22 +1359,52 @@ pub(crate) fn delegate(
         )));
     }
     let mut references: Vec<String> = Vec::new();
-    for reference in &said {
-        if reference.is_empty() || references.contains(reference) {
+    let mut references_more: Vec<(String, &'static str)> = Vec::new();
+    for (reference, required) in &said {
+        if reference.is_empty() {
             continue;
         }
-        if !crate::session_work::is_kind(rec, reference, "contribution")? {
+        if *required && !required_ids.contains(reference) {
+            required_ids.push(reference.clone());
+        }
+        if references.contains(reference) || references_more.iter().any(|(r, _)| r == reference) {
+            continue;
+        }
+        if crate::session_work::is_kind(rec, reference, "contribution")? {
+            if !usable(rec, reference)? {
+                return fwd("a deleted post Python refuses in its own words");
+            }
+            references.push(reference.clone());
+        } else if reference.starts_with("ent-") && referable_entry(rec, reference)? {
+            references_more.push((reference.clone(), "entry"));
+        } else if reference.starts_with("opr-") && rec.expectation(Some(reference))?.is_some() {
+            references_more.push((reference.clone(), "work"));
+        } else {
             return Ok(plain_refusal(format!(
-                "{} is not a Turn this record holds, so it cannot be referenced as a post the \
-                 work answers to",
+                "{} is not a Turn, an entry or a request this record holds, so it cannot be \
+                 referenced by the work: its run reads a Turn or an entry with `resolve` and a \
+                 request with `history` work=",
                 repr(reference)?
             )));
         }
-        if !usable(rec, reference)? {
-            return fwd("a deleted post Python refuses in its own words");
-        }
-        references.push(reference.clone());
     }
+    // WHAT THE WORK ABOVE CARRIES DOWN (delivery correction C2): scope, exclusions, constraints
+    // and reserved decisions, stated by this run for the child, with who stated them. They only
+    // narrow; nothing reads them as a grant.
+    let carry = match carried(args.get("carry"))? {
+        Ok(carry) => carry.map(|mut carry| {
+            carry.set(
+                "stated_by",
+                pyjson::dict([
+                    ("participant", Py::str(&w.actor)),
+                    ("run", Py::opt_str(grant.execution.as_deref())),
+                ]),
+            );
+            carry.set("stated_at", Py::Float(world.now));
+            carry
+        }),
+        Err(refused) => return Ok(plain_refusal(refused)),
+    };
     // And the owner's follow-ups handed to this work, always, within the same bound.
     let mut handed: Vec<crate::artifacts::Act> = rec
         .children(&parent)?
@@ -1992,6 +2191,7 @@ pub(crate) fn delegate(
         if !references.is_empty() {
             detail.set("references", strs(&references));
         }
+        said_more(&mut detail, &references_more, &required_ids, carry.as_ref());
         if let Some(constrained) = &constrained {
             detail.set("constraints", constrained.clone());
         }
@@ -2081,6 +2281,7 @@ pub(crate) fn delegate(
         if !warnings.is_empty() {
             body.set("warnings", strs(&warnings));
         }
+        not_handed(rec, grant, &artifacts, &mut body)?;
         body.set(
             "dispatches",
             Py::List(vec![pyjson::dict([
@@ -2199,6 +2400,7 @@ pub(crate) fn delegate(
     if !references.is_empty() {
         detail.set("references", strs(&references));
     }
+    said_more(&mut detail, &references_more, &required_ids, carry.as_ref());
     if let Some(mode) = &child_mode {
         detail.set("execution_mode", mode.clone());
     }
@@ -2323,6 +2525,7 @@ pub(crate) fn delegate(
     if !warnings.is_empty() {
         body.set("warnings", strs(&warnings));
     }
+    not_handed(rec, grant, &artifacts, &mut body)?;
     // What the door starts once this is durable: the child, as recorded. Never part of what the
     // caller is answered, and never kept for a resend.
     body.set(
