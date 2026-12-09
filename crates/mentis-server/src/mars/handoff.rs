@@ -81,7 +81,8 @@ impl CallerSaid {
 
 pub struct Prepared {
     pub authored: Authored,
-    /// What was composed as governing this run, for its delivery record.
+    /// What was composed as governing this run, for its delivery record. Always composed: a
+    /// dispatch whose governance could not be composed is refused (delivery-fix F5).
     pub governance: Option<super::governance::Composed>,
     pub prompt: prompt::Composition,
     pub dispatch: PreparedDispatch,
@@ -139,7 +140,7 @@ pub fn compose_with_objects(
     objects: Option<crate::objectref::Prepared>,
 ) -> Result<Prepared, String> {
     let composing = now();
-    let authored = admission::read_with_objects(writer, environment.root, expectation, objects)?;
+    let authored = admission::read_with_objects(writer, environment.root, expectation, objects.clone())?;
     let admission_read = now();
     if authored.resumed_from.as_deref() != environment.resumed_from {
         return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());
@@ -411,9 +412,15 @@ pub fn compose_with_objects(
         None => Cow::Borrowed(&authored),
     };
     // WHAT GOVERNS THE RUN, composed once: the prompt says it, the grant names it and the delivery
-    // record keeps it. A shape the composer does not read yet is said, and the governing material
-    // is then rendered from the admission's own read.
-    let governance = match super::governance::compose(writer, environment.root, &told(question)) {
+    // record keeps it. A composition that fails refuses the start (delivery-fix F5): nothing is
+    // sent, the reason is recorded under the request, and its next dispatch is a fresh run. The
+    // governing material is never rendered some other way, without the levels it was placed at.
+    let governance = match super::governance::compose(
+        writer,
+        environment.root,
+        &told(question),
+        objects.as_ref(),
+    ) {
         Ok(composed) => {
             if let Some(why) = composed.knowledge_unread.as_deref() {
                 eprintln!(
@@ -421,23 +428,30 @@ pub fn compose_with_objects(
                     authored.expectation
                 );
             }
-            Some(composed)
+            composed
         }
         Err(why) => {
-            eprintln!(
-                "native dispatch of {}: governance was not composed natively ({why}); the governing material is rendered without its orientation",
-                authored.expectation
-            );
-            None
+            return Err(refuse_start(
+                writer,
+                &authored,
+                Some(&bound),
+                COMPOSITION,
+                &format!(
+                    "what governs this work could not be composed, so the run was not started: {why}"
+                ),
+            ));
         }
     };
+    // WHAT IT MAY READ, offered for what the composition delivered, not the admission's read.
+    let mut prompted = told(work);
+    prompted.to_mut().offered = governance.offered.clone();
+    prompted.to_mut().objects = governance.objects.clone();
     // WHAT NOBODY HAS ESTABLISHED THIS RUNTIME CAN DO is told to the run asked to do it, after
     // what it may read and before its permissions, as Python tells it (#1268).
-    let mut prompted = told(work);
     if let Some(note) = unconfirmed_note(&selected) {
         prompted.to_mut().offered.push_str(&note);
     }
-    let prompt = match prompt::compose_with(&prompted, governance.as_ref()) {
+    let prompt = match prompt::compose_with(&prompted, &governance) {
         Ok(prompt) => prompt,
         Err(error) => {
             let _ = record_before_start_failure(
@@ -501,7 +515,7 @@ pub fn compose_with_objects(
     }
     Ok(Prepared {
         authored,
-        governance,
+        governance: Some(governance),
         prompt,
         dispatch,
     })
@@ -626,9 +640,32 @@ pub(crate) fn enforced_requires(
 }
 
 /// The runtime binding and tier routing a refusal after binding records.
-struct Bound {
+pub(crate) struct Bound {
     source: Option<String>,
     routing: Option<Py>,
+}
+
+/// The stage a start refused because what governs it could not be composed is recorded at.
+pub(crate) const COMPOSITION: &str = "composition";
+
+/// REFUSE THIS START WITH A RECORDED REASON (delivery-fix F5, and the hold for required
+/// information that cannot be read): nothing is sent; a `delivery-failed` before any execution
+/// started is written under the request, naming `stage` and saying `reason` (its `because` and
+/// its detail's `reason`), as every other before-start refusal is; and the request stays
+/// retryable, since that failure spends the hand-off and its next dispatch is a fresh run. What
+/// it returns is the dispatch's error: the reason, and, where the record refused the failure,
+/// that it was not recorded.
+pub(crate) fn refuse_start(
+    writer: &Writer,
+    authored: &Authored,
+    bound: Option<&Bound>,
+    stage: &str,
+    reason: &str,
+) -> String {
+    match record_before_start_failure(writer, authored, bound, stage, reason) {
+        Ok(_) => reason.to_owned(),
+        Err(why) => format!("{reason} (the refusal was not recorded: {why})"),
+    }
 }
 
 fn record_before_start_failure(

@@ -31,6 +31,28 @@ pub struct Composed {
     /// Why the knowledge channel is not in `rendered`, where the question's material is not
     /// ranked natively yet. Said to whoever reads the run's record; never passed off as nothing.
     pub knowledge_unread: Option<String>,
+    /// WHAT THE RUN MAY READ, offered by reference for exactly what it was delivered
+    /// (`delivered`), not for the admission's own read of what governs (delivery-fix F5): the
+    /// note the prompt says, and the object references told beside it.
+    pub offered: String,
+    pub objects: String,
+}
+
+impl Composed {
+    /// A composition that delivers nothing: a prompt composed with it says no governing
+    /// material. Production dispatch never uses it (a composition that fails refuses the start);
+    /// it is for callers that compose a prompt's other parts on their own.
+    pub fn nothing() -> Self {
+        Self {
+            rendered: String::new(),
+            delivered: Vec::new(),
+            sources: Py::List(Vec::new()),
+            done_when: None,
+            knowledge_unread: None,
+            offered: String::new(),
+            objects: String::new(),
+        }
+    }
 }
 
 /// `Conversations.activity_named`: the newest assigning act that says, else the request's own.
@@ -56,11 +78,20 @@ fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> Result<Option<Py>
 }
 
 /// Compose, condense and render for this request. `Err` says why nothing was composed here: a
-/// shape the composer does not read yet, or a failed read.
-pub fn compose(writer: &Writer, root: &Path, authored: &Authored) -> Result<Composed, String> {
+/// shape the composer does not read yet, or a failed read; the dispatch is then refused
+/// (delivery-fix F5), never sent with governing material rendered some other way.
+///
+/// `objects`: what the engine said of the request's object references (`objectref::prepare`),
+/// so the note offering what the run may read is said for what this composition delivered.
+pub fn compose(
+    writer: &Writer,
+    root: &Path,
+    authored: &Authored,
+    objects: Option<&crate::objectref::Prepared>,
+) -> Result<Composed, String> {
     let root = root.to_path_buf();
     let authored = authored.clone();
-    
+    let objects = objects.cloned();
     writer
         .run(move |tx| {
             let activity = {
@@ -71,9 +102,26 @@ pub fn compose(writer: &Writer, root: &Path, authored: &Authored) -> Result<Comp
                 Ok(activity) => activity,
                 Err(why) => return Ok(Err(why)),
             };
-            let mut scope = InTxn { tx, n: 0 };
-            Ok(composed_in(&mut scope, &root, &authored, activity.as_ref())
-                .map_err(|e| e.to_string()))
+            let mut composed = {
+                let mut scope = InTxn { tx, n: 0 };
+                match composed_in(&mut scope, &root, &authored, activity.as_ref()) {
+                    Ok(composed) => composed,
+                    Err(why) => return Ok(Err(why.to_string())),
+                }
+            };
+            let mut rec = Rec::new(tx, &root);
+            if let Some(objects) = objects.as_ref() {
+                rec.objects = Some(objects.readings.clone());
+            }
+            let (offered, told) = super::admission::told_notes(
+                &mut rec,
+                &authored.expectation,
+                objects.as_ref(),
+                composed.delivered.clone(),
+            )?;
+            composed.offered = offered;
+            composed.objects = told;
+            Ok(Ok(composed))
         })
         .map_err(|error: WriteError| error.to_string())?
 }
@@ -145,6 +193,8 @@ fn composed_in(
         sources: Py::List(sources),
         done_when,
         knowledge_unread: composition.knowledge_unread,
+        offered: String::new(),
+        objects: String::new(),
     })
 }
 

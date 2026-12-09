@@ -1321,7 +1321,11 @@ fn native_prompt_delivers_named_standing_governance_and_fences_its_reference() {
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
     assert_eq!(authored.governed, vec![text(&seeded, "governed")]);
-    let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
+    // What governs it is composed, as a dispatch composes it (delivery-fix F5: there is no
+    // other rendering of governing material).
+    let governance =
+        mentis_server::mars::governance::compose(&writer, &root, &authored, None).unwrap();
+    let prompt = mentis_server::mars::prompt::compose_with(&authored, &governance).unwrap();
     assert_eq!(prompt.delivered, vec![text(&seeded, "governed")]);
     assert!(
         prompt
@@ -1340,7 +1344,11 @@ fn native_prompt_delivers_standing_governance_placed_at_the_conversation() {
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let authored = admission::read(&writer, &root, text(&seeded, "request")).unwrap();
     assert!(authored.governed.is_empty());
-    let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
+    // What governs it is composed, as a dispatch composes it (delivery-fix F5: there is no
+    // other rendering of governing material).
+    let governance =
+        mentis_server::mars::governance::compose(&writer, &root, &authored, None).unwrap();
+    let prompt = mentis_server::mars::prompt::compose_with(&authored, &governance).unwrap();
     assert_eq!(prompt.delivered, vec![text(&seeded, "governed")]);
     assert!(
         prompt

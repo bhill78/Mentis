@@ -23,18 +23,22 @@ pub struct Composition {
     pub task: Py,
 }
 
+/// The prompt of a run nothing governs: its task, situation and closing, with no governing
+/// material said. For callers that compose those parts on their own; a dispatch composes what
+/// governs it and uses [`compose_with`].
 pub fn compose(authored: &Authored) -> Result<Composition, String> {
-    compose_with(authored, None)
+    compose_with(authored, &super::governance::Composed::nothing())
 }
 
 /// [`compose`], told what governs the run by the governance composer
 /// ([`super::governance::compose`]): its rendered text stands where the governing material is
 /// said, its governing ids are what the run was delivered, and the step the work was delegated
-/// for gives the task its `Done when`. Without one (a shape the composer does not read yet) the
-/// governing material is rendered from the admission's own read, as before.
+/// for gives the task its `Done when`. There is no other rendering of governing material: a
+/// dispatch whose composition failed is refused before this (delivery-fix F5), and [`compose`]
+/// says none.
 pub fn compose_with(
     authored: &Authored,
-    governing: Option<&super::governance::Composed>,
+    governing: &super::governance::Composed,
 ) -> Result<Composition, String> {
     let original = authored.work.trim_matches('\n');
     // WHAT IT WAS RESUMED WITH, in Python's words; the act's own detail where a record they
@@ -56,37 +60,13 @@ pub fn compose_with(
         .as_ref()
         .map(|restarted| restarted_work(restarted, work));
     let work = restarted.as_deref().unwrap_or(work);
-    let done_when = governing.and_then(|composed| composed.done_when.as_deref());
+    let done_when = governing.done_when.as_deref();
     let task = task_block(work, done_when, &authored.replying);
     let mut governance = Vec::new();
-    let mut delivered = Vec::new();
-    if let Some(composed) = governing {
-        if !composed.rendered.is_empty() {
-            governance.push(composed.rendered.clone());
-        }
-        delivered = composed.delivered.clone();
+    if !governing.rendered.is_empty() {
+        governance.push(governing.rendered.clone());
     }
-    for component in authored
-        .governing
-        .iter()
-        .filter(|_| governing.is_none())
-    {
-        let qualifier = if component.governs { "governs · " } else { "" };
-        let persona = if component.persona {
-            " (the Persona this run operates as)"
-        } else {
-            ""
-        };
-        governance.push(format!(
-            "[{qualifier}{}]{persona} {}\n(reference: {})",
-            component.kind,
-            rendered_body(&component.body),
-            component.id
-        ));
-        if component.governs {
-            delivered.push(component.id.clone());
-        }
-    }
+    let delivered = governing.delivered.clone();
     // THE RUN'S SITUATION, not its governance: told again, as it stands now, to a resumed
     // session. Each note opens with its own rule, as Python's dispatcher appends them.
     let mut situation = String::new();
@@ -643,27 +623,6 @@ pub fn payload_digests(full: &str, continuation: Option<&str>) -> Py {
                 .unwrap_or(Py::None),
         ),
     ])
-}
-
-fn rendered_body(body: &Py) -> String {
-    if let Py::Dict(_) = body {
-        let name = body.get("name").and_then(Py::as_str).unwrap_or("");
-        let text = body
-            .get("text")
-            .or_else(|| body.get("about"))
-            .and_then(Py::as_str)
-            .unwrap_or("");
-        if !name.is_empty() && !text.is_empty() {
-            return format!("{name}\n{text}");
-        }
-        if !name.is_empty() {
-            return name.to_owned();
-        }
-        if !text.is_empty() {
-            return text.to_owned();
-        }
-    }
-    body.dumps()
 }
 
 fn hex(bytes: &[u8]) -> String {
