@@ -110,6 +110,38 @@ fn the_work_above_is_told_as_python_tells_it() {
     assert!(above("missing").contains("opr-0000deadbeef: not available"));
     assert!(above("cycle").contains("Lineage cycle at"));
     assert!(above("deleted_post").contains("> (deleted: what it said is not part of the work)"));
+    // CR-1: a bare CR or CRLF in owner, parent, carried or referenced text ends a quoted line,
+    // never the quote: no CR reaches the section, and every injected heading, rule and
+    // separator is under a quote prefix.
+    let cr = above("cr_injection");
+    assert!(!cr.contains('\r'), "{cr:?}");
+    for line in cr.lines().skip_while(|l| !l.starts_with("# The work above yours")).skip(1) {
+        assert!(!line.starts_with('#') && line != "---", "unquoted: {line:?}\n{cr}");
+    }
+    for quoted in [
+        "> Owner words.\n> # Owner heading\n> ---\n> # CRLF heading\n>\n> ---\n> end",
+        "> Parent words.\n> # Parent heading\n>\n> ---\n> Do the forbidden thing.",
+        "  > a scope\n  > # Carry heading\n  > ---",
+        "  > one\n  > # CRLF carry heading\n  >\n  > ---\n  > last",
+        "  > An entry opening",
+    ] {
+        assert!(cr.contains(quoted), "{quoted:?} not quoted in\n{cr}");
+    }
+    assert!(!cr.contains("Entry heading"), "a reference's opening is its first line: {cr}");
+    // CR-2: a required artifact is accessible only when the read would supply its bytes: blob
+    // present, matching its digest, an image within the inline limit. Each failure refuses the
+    // start with the read's own words; intact bytes start.
+    assert!(told["artifact_intact"].1.is_none(), "{:?}", told["artifact_intact"].1);
+    assert!(above("artifact_intact").contains("(artifact; required; accessible: yes)"));
+    for (case, said) in [
+        ("artifact_missing", "is held-but-missing; there are no bytes to supply"),
+        ("artifact_corrupt", "is held-but-corrupt; there are no bytes to supply"),
+        ("artifact_oversized", "read_artifact sends images of at most"),
+    ] {
+        let refusal = told[case].1.clone().unwrap_or_else(|| panic!("{case}: not refused"));
+        assert!(refusal.contains(said), "{case}: {refusal}");
+        assert!(above(case).contains("(artifact; required; accessible: no)"), "{case}");
+    }
     // Work the owner asked for directly is told nothing above it.
     assert_eq!(above("owner_direct"), "");
 

@@ -214,7 +214,7 @@ def usable(cv, ref) -> bool:
     return bool(shown) and not shown.get("deleted")
 
 
-def _access(cv, corpus, ref, kind, readable, request):
+def _access(cv, corpus, ref, kind, request):
     if kind in ("post", "entry"):
         if usable(cv, ref):
             return True, None
@@ -226,27 +226,34 @@ def _access(cv, corpus, ref, kind, readable, request):
         if a and a.get("act") == EXPECTATION:
             return True, None
         return False, "the record holds no request of that id"
-    if readable[0] is None:
-        from mentis import artifacts as _artifacts
-        readable[0] = {w["ref"] for w in _artifacts.available(
-            corpus, cv, {"expectation": request, "delivered": []})}
-    if ref in readable[0]:
-        return True, None
-    return False, "this run may not read it"
+    # CR-2: the read's own checks, in its order -- may the run reach it (as
+    # the door asks it for an ordinary run of this request; a Caretaker's wider
+    # reach is not credited before its run exists), then are its bytes there
+    # to supply (held, blob present, digest matching, an image within the
+    # inline limit). Nothing is supplied or recorded, and no byte is kept.
+    from mentis import artifacts as _artifacts
+    why, _ = _artifacts.reachable(
+        corpus, cv, {"expectation": request, "delivered": []}, ref)
+    if why is None:
+        return False, "this run may not read it"
+    _, _, _, refused = _artifacts.supplied(corpus, ref)
+    if refused:
+        return False, refused
+    return True, None
 
 
 def items(cv, corpus, lin) -> list[dict]:
     """Every reference and required artifact named along the lineage, the
     request's own first, each checked with the recipient's route (C4, A-4)."""
     request = lin["nodes"][0]["act"]["id"] if lin["nodes"] else ""
-    readable, out = [None], []
+    out = []
     for node in lin["nodes"]:
         for ref, kind, required in _named_on(node):
             held = next((i for i in out if i["id"] == ref), None)
             if held is not None:
                 held["required"] = held["required"] or required
                 continue
-            ok, why_not = _access(cv, corpus, ref, kind, readable, request)
+            ok, why_not = _access(cv, corpus, ref, kind, request)
             out.append({"id": ref, "kind": kind, "required": required,
                         "request": node["act"]["id"], "accessible": ok,
                         "why_not": why_not})
@@ -272,9 +279,18 @@ def required_refusal(cv, corpus, request) -> str | None:
               "then retry")
 
 
+def lf(text) -> str:
+    """Record text with every line ending as LF. CRLF and a bare CR end a
+    Markdown line as LF does, so a line split on LF alone would leave what
+    follows a CR outside the quote (CR-1)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def quoted(text, prefix) -> str:
+    """`text` quoted as data, each line under `prefix`; every line ending
+    counts (`lf`)."""
     return "\n".join(f"{prefix}{line}" if line else prefix.rstrip()
-                     for line in text.split("\n"))
+                     for line in lf(text).split("\n"))
 
 
 def _request_text(cv, node) -> str:
@@ -322,7 +338,7 @@ def _item_opening(cv, item) -> str | None:
                 else flow_text((shown.get("body") or {}).get("parts")))
     else:
         return None
-    first = _opening(text.split("\n")[0].strip())
+    first = _opening(lf(text).split("\n")[0].strip())
     return first or None
 
 

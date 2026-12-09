@@ -5961,19 +5961,11 @@ def _artifact_bytes(surface: Surface, ref: str,
     caller's to decide, and every refusal here comes before it is."""
     import base64
     from mentis import artifacts
-    d = artifacts.describe(surface.corpus, ref)
-    if d["state"] != "held":
-        raise NotPermitted(f"{ref!r} is {d['state']}; there are no bytes "
-                           "to supply")
-    data = d.pop("_bytes")
+    d, data, large_image, refused = artifacts.supplied(
+        surface.corpus, ref, download_large_image=download_large_image)
+    if refused:
+        raise NotPermitted(refused)
     t = d["treatment"]
-    large_image = t["view"] == "image" and len(data) > artifacts.READ_IMAGE_MAX
-    if large_image and not download_large_image:
-        # A REFUSAL THAT NAMES THE SIZE, never a truncation (Sources B, B1).
-        raise NotPermitted(
-            f"{ref!r} is an image of {len(data)} bytes; read_artifact sends "
-            f"images of at most {artifacts.READ_IMAGE_MAX} bytes, and sends "
-            "nothing rather than part of one")
     size = d["size"] if d.get("size") is not None else len(data)
     out = {"ref": ref, "digest": d["digest"], "size": size,
            "view": "file" if large_image else t["view"], "served_as": t["content_type"],

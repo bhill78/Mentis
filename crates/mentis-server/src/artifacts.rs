@@ -2996,21 +2996,33 @@ fn held_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
-fn artifact_bytes(
+/// The bytes `read_artifact` would supply for `r`, by the checks its read makes before anything is
+/// supplied or recorded: held, its blob present and matching its digest, and an image no larger
+/// than `READ_IMAGE_MAX` unless the reader may download large images. `Err` is the refusal's
+/// words, exactly as the read says them.
+pub(crate) struct Supplied {
+    body: Box<HeldBody>,
+    data: Vec<u8>,
+    ctype: &'static str,
+    view: &'static str,
+    ext: &'static str,
+    large_image: bool,
+}
+
+pub(crate) fn supplied(
     rec: &mut Rec<'_, '_>,
     r: &str,
-    why: &Py,
     download_large_image: bool,
-) -> R<Result<(Py, String, Py), Answer>> {
+) -> R<Result<Supplied, String>> {
     let held = rec.held(r)?;
     let body = match held {
         Possession::Held(b) => b,
         other => {
-            return Ok(Err(plain_refusal(format!(
+            return Ok(Err(format!(
                 "{} is {}; there are no bytes to supply",
                 repr(r)?,
                 other.state()
-            ))));
+            )));
         }
     };
     let path = rec.blob_path(&body.digest);
@@ -3027,22 +3039,49 @@ fn artifact_bytes(
     let data = match state_data {
         Ok(d) => d,
         Err(state) => {
-            return Ok(Err(plain_refusal(format!(
+            return Ok(Err(format!(
                 "{} is {state}; there are no bytes to supply",
                 repr(r)?
-            ))));
+            )));
         }
     };
     let (ctype, view, ext) = treatment(&data, &body.payload_type)?;
     let large_image = view == "image" && data.len() > READ_IMAGE_MAX;
     if large_image && !download_large_image {
-        return Ok(Err(plain_refusal(format!(
+        return Ok(Err(format!(
             "{} is an image of {} bytes; read_artifact sends images of at most {READ_IMAGE_MAX} \
              bytes, and sends nothing rather than part of one",
             repr(r)?,
             data.len()
-        ))));
+        )));
     }
+    Ok(Ok(Supplied {
+        body,
+        data,
+        ctype,
+        view,
+        ext,
+        large_image,
+    }))
+}
+
+fn artifact_bytes(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    why: &Py,
+    download_large_image: bool,
+) -> R<Result<(Py, String, Py), Answer>> {
+    let Supplied {
+        body,
+        data,
+        ctype,
+        view,
+        ext,
+        large_image,
+    } = match supplied(rec, r, download_large_image)? {
+        Ok(got) => got,
+        Err(refused) => return Ok(Err(plain_refusal(refused))),
+    };
     let size = match &body.size {
         Py::None => Py::int(data.len()),
         s => s.clone(),

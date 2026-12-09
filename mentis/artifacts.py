@@ -500,6 +500,28 @@ def describe(corpus, ref: str, *, verify: bool | str = True) -> dict:
     return out
 
 
+def supplied(corpus, ref: str, *, download_large_image: bool = False):
+    """What `read_artifact` would supply for `ref`, by the checks its read
+    makes before anything is supplied or recorded: held, its blob present and
+    hashing to its digest, an image within READ_IMAGE_MAX unless the reader
+    may download large images. `(described, bytes, large_image, None)`, or
+    `(described, None, False, refusal)` with the read's own words. Writes
+    nothing (Rust twin: `artifacts::supplied`)."""
+    d = describe(corpus, ref)
+    if d["state"] != "held":
+        return d, None, False, (f"{ref!r} is {d['state']}; there are no bytes "
+                                "to supply")
+    data = d.pop("_bytes")
+    large_image = d["treatment"]["view"] == "image" and len(data) > READ_IMAGE_MAX
+    if large_image and not download_large_image:
+        # A REFUSAL THAT NAMES THE SIZE, never a truncation (Sources B, B1).
+        return d, None, False, (
+            f"{ref!r} is an image of {len(data)} bytes; read_artifact sends "
+            f"images of at most {READ_IMAGE_MAX} bytes, and sends "
+            "nothing rather than part of one")
+    return d, data, large_image, None
+
+
 def public(d: dict) -> dict:
     d = dict(d)
     d.pop("_bytes", None)
