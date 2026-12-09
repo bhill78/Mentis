@@ -244,6 +244,11 @@ pub(super) fn check_grant(granted: &DoorGrant, shared: &Shared) -> Result<(), &'
 }
 
 /// `Forward` unless this is a read the mirror answers for, then its whole answer through the tail.
+///
+/// WHAT THE RUN RETRIEVED (delivery observability, O3): every call whose grant names an execution
+/// is noted for that run's end act, whichever way it leaves this door -- answered here (size and
+/// digest of the answer produced), handed to Python (`python`, its size not observed here), busy,
+/// or refused. Nothing of the answer changes.
 pub(super) async fn answer(
     client: &mut TcpStream,
     head: &Head,
@@ -252,6 +257,40 @@ pub(super) async fn answer(
     still_unread: &mut bool,
     shared: &Shared,
     client_closes: bool,
+) -> Door {
+    let mut seen = None;
+    let door = answer_seen(
+        client,
+        head,
+        target,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        &mut seen,
+    )
+    .await;
+    if let Some(seen) = seen {
+        let answered_by = match &door {
+            Door::Forward(_) => "python",
+            Door::Busy(_) => "busy",
+            Door::Answered { .. } | Door::ClientGone | Door::Aborted(_) => "native",
+        };
+        crate::retrieval::record(seen, answered_by);
+    }
+    door
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn answer_seen(
+    client: &mut TcpStream,
+    head: &Head,
+    target: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    seen: &mut Option<crate::retrieval::Seen>,
 ) -> Door {
     let Some(length) = body_length(head, target) else {
         return Door::Forward("framing");
@@ -286,6 +325,15 @@ pub(super) async fn answer(
             Serve::Forward(why) => return Door::Forward(why),
         },
     };
+    *seen = Some(crate::retrieval::Seen::new(
+        granted
+            .grant()
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.instance.as_deref()),
+        &op,
+        &args,
+    ));
     // A MAGNET-SCOPED GRANT is confined per target against one Magnet's collection scope
     // (`worker._magnet_confined`). Python's mirror never carries one (`mirror.mirrored`); a natively
     // dispatched Magnet run's own does. The operations in [`MAGNET_NATIVE`] its narrowed set holds
@@ -611,6 +659,9 @@ pub(super) async fn answer(
             )
         }
     };
+    if let Some(seen) = seen.as_mut() {
+        seen.answered(status, &body);
+    }
     let answered = answers::send_json(status, &body, false, client_closes);
     through_the_tail(
         client,
