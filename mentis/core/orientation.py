@@ -257,7 +257,7 @@ def _first_line_of(cv, turn) -> str | None:
 
 def composed(brain: Any, conversation: str, *, participant: str,
              persona: str | None = None, workflow: str | None = None,
-             work: str | None = None):
+             work: str | None = None, activity: str | None = None):
     """The one composition a caller in this Conversation is given, cached.
 
     ONE COMPOSITION FOR ONE CALLER'S QUESTION. The agent part of the prepared
@@ -275,11 +275,16 @@ def composed(brain: Any, conversation: str, *, participant: str,
     digest = hashlib.sha256((work or "").encode("utf-8")).hexdigest()[:16]
     key = ("composition", corpus.corpus_id, revisions_for(corpus).token(deps),
            conversation, digest, persona, (participant, workflow))
+    # THE STEP A REQUEST WAS HANDED FOR, as its dispatched run is composed
+    # with it (delivery correction C5): only in the key when there is one, so
+    # every other composition is keyed as before.
+    if activity:
+        key = key + (("activity", activity),)
     return cache_for(corpus).get(
         key, lambda: cv.compose(conversation=conversation, participant=participant,
                                 persona=persona,
                                 behavioural=[workflow] if workflow else (),
-                                question=work),
+                                question=work, activity=activity),
         deps=deps)
 
 
@@ -293,6 +298,7 @@ def for_agent(
     workflow: str | None = None,
     follow_up: Any = None,
     expectation: str | None = None,
+    activity: str | None = None,
 ) -> dict:
     """The agent's own part of the prepared orientation. Never shared across
     Personas, work, grants or Participants: all of them are in its key.
@@ -322,10 +328,12 @@ def for_agent(
     )
     key = ("for_agent", corpus.corpus_id, rev_token, cid, task_digest, persona,
            (scope, participant, workflow, expectation, repr(follow_up)))
+    if activity:
+        key = key + (("activity", activity),)
 
     def compute() -> dict:
         comp = composed(brain, cid, participant=participant, persona=persona,
-                        workflow=workflow, work=work)
+                        workflow=workflow, work=work, activity=activity)
         # A Workflow or Discipline written for other projects than the
         # work's declared repository goes by reference (`condense`), as it
         # does for a dispatched run of the same request.
@@ -369,6 +377,16 @@ def for_agent(
                 replying = threads.reply_target_block(cv, expectation)
             except Exception:                             # noqa: BLE001
                 replying = ""
+        # AND THE WORK ABOVE IT, as its dispatched run is told it
+        # (`mentis.lineage.above_block`, delivery correction C5): a
+        # composition preview, never the payload a run was sent.
+        above = ""
+        if expectation:
+            from mentis import lineage
+            try:
+                above = lineage.above_block(cv, corpus, expectation)
+            except Exception:                             # noqa: BLE001
+                above = ""
         return {
             "for": participant,
             "persona": persona,
@@ -385,6 +403,7 @@ def for_agent(
                              "generation": generation,
                              "may_pursue_next": may_pursue_next},
             **({"in_reply_to": replying} if replying else {}),
+            **({"above": above.strip("\n")} if above else {}),
         }
 
     return cache.get(key, compute, deps=deps)
@@ -499,6 +518,8 @@ def blocks(shared: dict, mine: dict) -> list[dict]:
              f"(this work is generation {gravity.get('generation', 0)})."]
     if mine.get("in_reply_to"):
         agent += ["", mine["in_reply_to"]]
+    if mine.get("above"):
+        agent += ["", mine["above"]]
     if mine.get("delivered"):
         agent += ["", mine["delivered"]]
     out = []

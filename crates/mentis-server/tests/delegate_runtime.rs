@@ -374,6 +374,28 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         &ok,
         json!({"participant": reviewer, "review_of": run["exp"]}),
     );
+    // What the work above carries down (delivery correction C2), and references beyond posts,
+    // some required (C4, A-4): recorded alike, refused alike.
+    call(
+        &ok,
+        json!({"carry": {"scope": " only the cache layer ",
+                         "exclusions": ["the database", " "],
+                         "constraints": ["keep the public API"],
+                         "reserved_decisions": ["deploying it"]}}),
+    );
+    call(&ok, json!({"carry": {"scope": "x", "permits": ["deploy"]}}));
+    call(&ok, json!({"carry": "only the cache"}));
+    call(&ok, json!({"carry": {"exclusions": "the database"}}));
+    call(&ok, json!({"carry": {"scope": "", "exclusions": []}}));
+    call(
+        &ok,
+        json!({"references": [ids["review_persona"],
+                              {"ref": run["exp"], "required": true},
+                              {"ref": owner_turn, "required": true}]}),
+    );
+    call(&ok, json!({"references": ["opr-ffffffffffff"]}));
+    call(&ok, json!({"references": [{"required": true}]}));
+    call(&ok, json!({"artifacts": [{"ref": "adm-ffffffffffff", "required": true}]}));
     drop(call);
     let self_review_step = calls.len();
     calls.push((ok.clone(), json!({

@@ -355,3 +355,74 @@ def test_a_multi_line_done_when_is_carried_whole(world, flow):
     # the notes and the reply format come before the closing block
     assert prompt.rindex("# How to write your reply") < prompt.rindex(
         "# Before you return")
+
+
+# -- delivery correction C3 and C5 ------------------------------------------
+
+def test_the_step_carries_what_of_its_workflow_binds_it(world, flow):
+    """C3: the decisions the Workflow reserves, the step's flags, and the
+    Workflow's own completion and interruption reach the child with its step;
+    the Workflow's text and evidence stay by reference. The task's `Done when`
+    is the step's own, never the Workflow's."""
+    cv = world["cv"]
+    cid = a_conversation(world, "Build")
+    bob = cv.create_participant("@Bob")
+    turn, exp = _child(world, cid, bob, "integrate it",
+                       f"{flow['entry']}#integrate")
+    _run(world, cid, turn, bob, "integrate it", exp)
+    prompt = flow["prompts"][-1]
+    body = world["state"].corpus.read([flow["entry"]])[0]["body"]
+    row = _row(world, flow["entry"], "integrate")
+    assert ("Decisions this Workflow reserves (ask with `request_decision`; "
+            "never make them yourself):") in prompt
+    for decision in body["decisions"]:
+        assert f"- {decision}" in prompt
+    assert f"The whole Workflow is complete when: {body['done_when']}" in prompt
+    assert f"If the work is interrupted: {body['interrupted']}" in prompt
+    assert (f"The Workflow's text and the evidence it asks for: `resolve` "
+            f"ref={flow['entry']}") in prompt
+    assert body["evidence"] not in prompt
+    task = prompt.split("# Your task", 1)[1].split("\n\n---\n\n", 1)[0]
+    assert f"Done when: {row['done_when']}" in task
+    assert body["done_when"] not in task
+
+
+def test_a_flagged_step_says_its_flags(world, flow):
+    c, cv = world["state"].corpus, world["cv"]
+    body = dict(c.read([flow["entry"]])[0]["body"])
+    body["activities"] = [dict(r, coordinates=True, default_tier="frontier",
+                               authority_sensitive=True)
+                          if r["key"] == "implement" else r
+                          for r in body["activities"]]
+    comp_entry = c.create_and_establish(kind="workflow", body=body,
+                                        attributed_to=world["who"]["@brian"])
+    cid = a_conversation(world, "Build")
+    bob = cv.create_participant("@Bob")
+    comp = cv.compose(conversation=cid, participant=bob,
+                      activity=f"{comp_entry}#implement")
+    step = next(c_ for c_ in comp.components if c_.activity)
+    assert "Coordinates: carrying it out takes work" in step.text
+    assert "Default tier: frontier" in step.text
+    assert "Authority-sensitive: its work needs frontier, high" in step.text
+    assert step.text.splitlines()[-1].startswith("Done when: ")
+
+
+def test_brief_for_a_request_previews_its_step_as_dispatch_composes_it(world, flow):
+    """C5: `brief` for a request composes with the step the request records,
+    as its dispatched run is composed -- a composition preview, so the step
+    it shows is the one the run was sent."""
+    from mentis.web import _surface
+    cv = world["cv"]
+    cid = a_conversation(world, "Build")
+    bob = cv.create_participant("@Bob")
+    turn, exp = _child(world, cid, bob, "verify it", f"{flow['entry']}#verify")
+    _run(world, cid, turn, bob, "verify it", exp)
+    prompt = flow["prompts"][-1]
+    comp = cv.compose(conversation=cid, participant=bob,
+                      activity=f"{flow['entry']}#verify")
+    step = next(c_ for c_ in comp.components if c_.activity).text
+    assert step in prompt
+    got = _surface(world["state"]).brief(cid, bob, expectation=exp)
+    assert step in got["prepared"]["rendered"]
+    plain = _surface(world["state"]).brief(cid, bob)
+    assert "Your step in this Workflow" not in plain["prepared"]["rendered"]

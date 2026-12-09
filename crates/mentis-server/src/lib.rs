@@ -33,6 +33,7 @@ pub mod message_context;
 pub mod objectref;
 pub mod launch;
 pub mod leases;
+pub mod lineage;
 pub mod learning;
 pub mod live;
 pub mod logs;

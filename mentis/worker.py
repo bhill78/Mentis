@@ -325,6 +325,96 @@ NOT_RESENT_WORDS = (
 #: A bound, not a budget: a part of the work answers to a handful of posts.
 MAX_REFERENCES = 20
 
+#: How a reference or an artifact is marked required (delivery correction A-4).
+MARKED_SHAPE = ("a reference or an artifact is its id, or {\"ref\": <id>, "
+                "\"required\": true} when the work cannot start without it")
+
+#: The most artifacts a delegation's answer names as not handed over.
+MOST_NOT_HANDED = 20
+
+
+def _referable_entry(cv, ref) -> bool:
+    """An entry a delegation may name for its child to read with `resolve`:
+    one the record holds and still shows, that is content rather than an
+    identity. Rust: `delegate.rs` `referable_entry`."""
+    from mentis import lineage
+    got = cv._c.read([ref])
+    if not got or cv._kind_of(got[0]) in ("participant", "conversation",
+                                          "topic"):
+        return False
+    return lineage.usable(cv, ref)
+
+
+def _carried(said):
+    """`delegate`'s `carry`, as said: None for none, else what is recorded
+    (before who stated it). Refused with `NotPermitted`. Rust: `delegate.rs`
+    `carried`."""
+    from mentis.lineage import CARRY_LISTS, CARRY_MOST_CHARS, CARRY_MOST_ITEMS
+    if not said:
+        return None
+    if not isinstance(said, dict):
+        raise NotPermitted(
+            "`carry` is an object: {\"scope\": <text>, \"exclusions\": "
+            "[<text>], \"constraints\": [<text>], \"reserved_decisions\": "
+            "[<text>]}")
+    for key in said:
+        if key != "scope" and key not in dict(CARRY_LISTS):
+            raise NotPermitted(
+                f"`carry` says {key!r}, which is not one of scope, "
+                f"exclusions, constraints, reserved_decisions")
+    too_long = (f"a carried item is at most {CARRY_MOST_CHARS} characters; "
+                f"refer to a post instead")
+    out = {}
+    scope = said.get("scope")
+    if scope is not None:
+        if not isinstance(scope, str):
+            raise NotPermitted("`carry.scope` is text")
+        scope = scope.strip()
+        if len(scope) > CARRY_MOST_CHARS:
+            raise NotPermitted(too_long)
+        if scope:
+            out["scope"] = scope
+    for key, _ in CARRY_LISTS:
+        items = said.get(key)
+        if items is None:
+            continue
+        if not isinstance(items, list):
+            raise NotPermitted(f"`carry.{key}` is a list of text")
+        kept = []
+        for item in items:
+            if not isinstance(item, str):
+                raise NotPermitted(f"`carry.{key}` is a list of text")
+            item = item.strip()
+            if len(item) > CARRY_MOST_CHARS:
+                raise NotPermitted(too_long)
+            if item:
+                kept.append(item)
+        if len(kept) > CARRY_MOST_ITEMS:
+            raise NotPermitted(
+                f"`carry.{key}` holds more than {CARRY_MOST_ITEMS} items")
+        if kept:
+            out[key] = kept
+    return out or None
+
+
+def _not_handed(surface, cv, grant, handed) -> dict:
+    """The artifacts this run may read that it did not hand to the child
+    (delivery correction C4), so the delegator sees what the child will not
+    have. A list that cannot be read is left out. Rust: `delegate.rs`
+    `not_handed`."""
+    from mentis import artifacts as _artifacts
+    try:
+        readable = _artifacts.available(surface.corpus, cv, grant)
+    except Exception:                                     # noqa: BLE001
+        return {}
+    kept = list(dict.fromkeys(w["ref"] for w in readable
+                              if w.get("ref") and w["ref"] not in handed))
+    if not kept:
+        return {}
+    more = len(kept) - MOST_NOT_HANDED
+    return {**({"artifacts_not_handed_more": more} if more > 0 else {}),
+            "artifacts_not_handed": kept[:MOST_NOT_HANDED]}
+
 #: AUTHORITY TO COORDINATE THIS WORK, recorded on the request by the person who
 #: made it -- the "may coordinate this work" gesture, an explicit `authority`
 #: list naming it, or the continuation of work that had it -- and read from
@@ -2884,11 +2974,19 @@ class Surface:
         # and never cached with the foundation (`orientation.outstanding`)
         from mentis.core.orientation import outstanding
         shared = {**shared, **outstanding(self.cv, cid)}
+        # THE STEP THE REQUEST WAS HANDED FOR, as its dispatched run is
+        # composed with it (delivery correction C5): `brief` for a request is
+        # a COMPOSITION PREVIEW -- what composition gives its run now, never
+        # the payload a run was sent (consent, lease and tooling notes are
+        # added after composition, at the start).
+        activity = (self.cv.activity_named(str(expectation).strip())
+                    if expectation else None)
         mine = for_agent(self.brain, shared, participant=participant,
                          persona=(wearing or {}).get("entry"),
                          workflow=(named or {}).get("entry"),
                          work=work, follow_up=follow_up,
-                         expectation=str(expectation).strip() if expectation else None)
+                         expectation=str(expectation).strip() if expectation else None,
+                         activity=activity if isinstance(activity, str) else None)
         parts = blocks(shared, mine)
         rendered = "\n\n---\n\n".join(b["text"] for b in parts)
         if not detail:
@@ -3391,7 +3489,12 @@ TOOLS = [
             "the `persona` you act as and the `workflow` the work follows "
             "and both are delivered in full (a replaced Persona as its "
             "standing successor); `work` adds the Workflows and Disciplines "
-            "that apply, by reference. A Persona grants nothing."
+            "that apply, by reference. A Persona grants nothing. Given a "
+            "request (`expectation`) it is a COMPOSITION PREVIEW of that "
+            "request's run: the step it was handed for and \"# The work above "
+            "yours\" as composition gives them now -- not the payload a run "
+            "was sent, which also carries consent, lease and tooling notes "
+            "added when it starts."
         ),
         "inputSchema": {
             "type": "object",
@@ -3410,8 +3513,10 @@ TOOLS = [
                            "expectation": {"type": "string",
                                            "description": "the request being "
                                                           "worked; its Persona, "
-                                                          "Workflow and Task "
-                                                          "Gravity are used"},
+                                                          "Workflow, Task "
+                                                          "Gravity, recorded "
+                                                          "step and the work "
+                                                          "above it are used"},
                            "detail": {"type": "boolean",
                                       "description": "the structured brief and "
                                                      "orientation as well; "
@@ -4901,18 +5006,51 @@ ACT_TOOLS = [
                                         "original request, which every "
                                         "delegated run is told), so they "
                                         "need not be copied into it"},
-                "references": {"type": "array", "items": {"type": "string"},
+                "references": {"type": "array", "items": {},
                                "description": "Turns (ent-...) this work "
                                               "answers to besides the "
                                               "original request -- an "
                                               "amendment, a clarification, "
-                                              "the rest of a request. The "
-                                              "child's run is told them and "
-                                              "reads each as its author "
-                                              "wrote it; carried by every "
-                                              "run of the child and of what "
-                                              "it delegates. They grant "
+                                              "the rest of a request -- and "
+                                              "other entries (ent-..., read "
+                                              "with `resolve`) or requests "
+                                              "(opr-..., read with `history` "
+                                              "work=) it needs. Each is an "
+                                              "id, or {\"ref\": <id>, "
+                                              "\"required\": true} when the "
+                                              "child cannot start without it: "
+                                              "its run is then refused, "
+                                              "recorded and retryable, while "
+                                              "it cannot read it. Checked now "
+                                              "with the read the child would "
+                                              "make. The child's run is told "
+                                              "them and reads each as its "
+                                              "author wrote it; carried by "
+                                              "every run of the child and of "
+                                              "what it delegates. They grant "
                                               "nothing"},
+                "carry": {"type": "object",
+                          "properties": {
+                              "scope": {"type": "string"},
+                              "exclusions": {"type": "array",
+                                             "items": {"type": "string"}},
+                              "constraints": {"type": "array",
+                                              "items": {"type": "string"}},
+                              "reserved_decisions": {
+                                  "type": "array",
+                                  "items": {"type": "string"}}},
+                          "description": "what the work above carries down "
+                                         "to this part: its scope, what is "
+                                         "excluded, constraints it must keep "
+                                         "and decisions reserved to someone "
+                                         "else. Recorded with you as who "
+                                         "stated it, and told to the child "
+                                         "and every run below it under \"# "
+                                         "The work above yours\", beside the "
+                                         "owner's request in full. These "
+                                         "only narrow; they grant nothing "
+                                         "-- no operation, consent, reach or "
+                                         "execution mode"},
                 "under": {"type": "string",
                            "description": "for a hand-started session, the "
                                           "request carrying a finding being "
@@ -5014,11 +5152,15 @@ ACT_TOOLS = [
                                              "workspace with `repository` "
                                              "only when the review must "
                                              "build or test in isolation"},
-                "artifacts": {"type": "array", "items": {"type": "string"},
+                "artifacts": {"type": "array", "items": {},
                               "description": "held artifact references "
                                              "(adm-...) to hand over with the "
-                                             "work. Only ones you may read "
-                                             "yourself"},
+                                             "work, each an id or {\"ref\": "
+                                             "<id>, \"required\": true}. Only "
+                                             "ones you may read yourself. The "
+                                             "answer lists those you may read "
+                                             "and did not hand over "
+                                             "(`artifacts_not_handed`)"},
                 "reach": {"type": "string", "enum": ["work", "conversation"],
                           "description": "what the child may read beyond what "
                                          "you hand it. `work` (the default): "
@@ -8226,9 +8368,24 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # IT, so the child's grant -- what its request was made with -- covers
         # them without a second mechanism. Only artifacts this execution may
         # read itself: handing on is not a way to reach bytes one was not given.
-        handed = list(dict.fromkeys(str(r).strip()
-                                    for r in (args.get("artifacts") or ())
-                                    if str(r).strip()))
+        # WHAT THE CHILD CANNOT START WITHOUT (delivery correction A-4): a
+        # reference or a handed artifact marked `{"ref": <id>, "required":
+        # true}`. Its run is refused while it cannot read one, recorded and
+        # retryable; it grants nothing.
+        required_ids = []
+
+        def _marked(r):
+            if isinstance(r, dict):
+                if not isinstance(r.get("ref"), str):
+                    raise NotPermitted(MARKED_SHAPE)
+                ref, req = r["ref"].strip(), bool(r.get("required"))
+            else:
+                ref, req = str(r).strip(), False
+            if req and ref and ref not in required_ids:
+                required_ids.append(ref)
+            return ref
+        handed = list(dict.fromkeys(m for m in (
+            _marked(r) for r in (args.get("artifacts") or ())) if m))
         handed_parts = []
         if handed:
             from mentis import artifacts
@@ -8258,29 +8415,67 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # referenced_posts`). Checked only for being a Turn the record holds
         # and not deleted; it grants nothing, since what a run may do is read
         # from its request's authority, never from what it is told to read.
+        # AND BEYOND POSTS (delivery correction C4): an entry its run reads
+        # with `resolve`, or a request it reads with `history` work=. Each is
+        # checked here with the read the child would make; one it could not
+        # read is refused.
         said = args.get("references")
         if said is not None and not isinstance(said, list):
-            raise NotPermitted("`references` is a list of Turn references")
+            raise NotPermitted("`references` is a list of Turn, entry or "
+                               "request references")
+
+        def _said(r):
+            if isinstance(r, dict):
+                if not isinstance(r.get("ref"), str):
+                    raise NotPermitted(MARKED_SHAPE)
+                return r["ref"].strip(), bool(r.get("required"))
+            return str(r or "").strip(), False
+        said = [_said(r) for r in said or ()]
         # BOUNDED BEFORE ANYTHING IS READ, so a long list costs nothing.
-        if len({str(r or "").strip() for r in said or ()} - {""}) > MAX_REFERENCES:
+        if len({r for r, _ in said} - {""}) > MAX_REFERENCES:
             raise NotPermitted(
                 f"more than {MAX_REFERENCES} posts referenced. Name the ones "
                 f"this part of the work answers to")
-        references = []
-        for ref in said or ():
-            ref = str(ref or "").strip()
-            if not ref or ref in references:
+        from mentis import lineage as _lineage
+        references, references_more = [], []
+        for ref, req in said:
+            if not ref:
                 continue
-            if not surface.cv._is_kind(ref, "contribution"):
+            if req and ref not in required_ids:
+                required_ids.append(ref)
+            if ref in references or any(m["ref"] == ref for m in references_more):
+                continue
+            if surface.cv._is_kind(ref, "contribution"):
+                refusal = inert_refusal(surface.corpus, ref)
+                if refusal:
+                    raise NotPermitted(
+                        f"{ref!r} cannot be referenced by new work: "
+                        f"{refusal['error']}")
+                references.append(ref)
+            elif ref.startswith("ent-") and _referable_entry(cv, ref):
+                references_more.append({"ref": ref, "kind": "entry"})
+            elif ref.startswith("opr-") and (cv._act(ref) or {}).get(
+                    "act") == "expectation-recorded":
+                references_more.append({"ref": ref, "kind": "work"})
+            else:
                 raise NotPermitted(
-                    f"{ref!r} is not a Turn this record holds, so it cannot be "
-                    f"referenced as a post the work answers to")
-            refusal = inert_refusal(surface.corpus, ref)
-            if refusal:
-                raise NotPermitted(
-                    f"{ref!r} cannot be referenced by new work: "
-                    f"{refusal['error']}")
-            references.append(ref)
+                    f"{ref!r} is not a Turn, an entry or a request this record "
+                    f"holds, so it cannot be referenced by the work: its run "
+                    f"reads a Turn or an entry with `resolve` and a request "
+                    f"with `history` work=")
+        # WHAT THE WORK ABOVE CARRIES DOWN (delivery correction C2): scope,
+        # exclusions, constraints and reserved decisions, stated by this run
+        # for the child, with who stated them. They only narrow; nothing
+        # reads them as a grant.
+        carry = _carried(args.get("carry"))
+        if carry:
+            from mentis.spine import seam as _seam
+            carry["stated_by"] = {"participant": actor, "run": execution}
+            carry["stated_at"] = _seam._now()
+        said_more = {**({"references_more": references_more}
+                        if references_more else {}),
+                     **({"required": required_ids} if required_ids else {}),
+                     **({"carry": carry} if carry else {})}
         # AND THE OWNER'S FOLLOW-UPS HANDED TO THIS WORK (`attach_follow_up`),
         # always: a constraint the owner added after asking reaches the work
         # it constrains by reference, not by the carrier remembering to name
@@ -8683,6 +8878,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                      if activity else {}),
                                   **({"references": references}
                                      if references else {}),
+                                  **said_more,
                                   # WHAT THIS PICK-UP ASKS IT TO RUN WITH: the
                                   # discovered request's own record is never
                                   # rewritten, so every run reads it here
@@ -8722,6 +8918,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                "parent_expectation": parent, "picked_up": True,
                                **provenance,
                                **({"warnings": warnings} if warnings else {}),
+                               **_not_handed(surface, cv, grant, handed),
                                "dispatch": {"participant": who, "persona": persona,
                                             "requires": list(args.get("requires") or ()),
                                             "work": work, **constraints,
@@ -8780,6 +8977,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                       # by every run of it (`referenced_posts`).
                                       **({"references": references}
                                          if references else {}),
+                                      **said_more,
                                       # WHAT THE DELEGATING AGENT STATED of its
                                       # execution: only `sandboxed` (`execution.mode`).
                                       **({"execution_mode": child_mode}
@@ -8836,6 +9034,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                            **({"regarding": regarding} if regarding else {}),
                            **provenance,
                            **({"warnings": warnings} if warnings else {}),
+                           **_not_handed(surface, cv, grant, handed),
                            "dispatch": {"participant": who, "persona": persona,
                                         "requires": list(args.get("requires") or ()),
                                         "work": work, **constraints},

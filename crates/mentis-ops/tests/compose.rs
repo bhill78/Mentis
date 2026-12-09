@@ -150,6 +150,7 @@ fn every_case_composes_as_python_composes_it() {
                     "tier": c.tier,
                     "trailer": c.trailer.as_ref().map(json_of),
                     "activity": c.activity,
+                    "step_done_when": c.step_done_when,
                     "governs": c.governs(),
                 })
             })

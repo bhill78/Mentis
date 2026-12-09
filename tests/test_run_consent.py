@@ -789,3 +789,25 @@ def test_what_the_runtime_refused_is_kept_in_the_end_acts_evidence(world, monkey
     ev = ends[-1]["detail"]["runtime_evidence"]
     assert ev["error_kind"] == "permission_denied"
     assert ev["denied"] == [{"action": "command", "display_name": "RunCommand"}]
+
+
+def test_a_child_s_workspace_inside_inherited_consent_is_kept(world, ws):
+    """CA C14 (delivery correction C7): a delegated child's run workspace
+    counts when it lies inside the consent it inherited -- the inherited
+    workspace itself, or a directory in it -- for a child and a grandchild
+    alike; outside it, it is dropped. Never wider than the ancestor's."""
+    cv = world["cv"]
+    cid = a_conversation(world, "Consent lineage")
+    given = C.consent_value({"mode": "task", "workspaces": [ws["repo"]]})
+    turn, origin = _request(world, cid, consent=given)
+    _, child = _request(world, cid, by=world["steward"], caused_by=origin)
+    _, grand = _request(world, cid, by=world["steward"], caused_by=child)
+    inside = os.path.join(ws["repo"], "src")
+    for exp in (child, grand):
+        assert C.of_request(cv, exp)["source"] == "inherited"
+        same = C.of_run(cv, _run(world, cid, turn, exp, ws["repo"]))["workspaces"]
+        assert same == [ws["repo"]]
+        nested = C.of_run(cv, _run(world, cid, turn, exp, inside))["workspaces"]
+        assert nested == [inside, ws["repo"]]
+        outside = C.of_run(cv, _run(world, cid, turn, exp, ws["other"]))["workspaces"]
+        assert outside == [ws["repo"]], "never wider than what it inherited"

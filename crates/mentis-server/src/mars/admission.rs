@@ -171,6 +171,13 @@ pub struct Authored {
     pub objects: String,
     /// The posts delegated work answers to, as a note of the prompt (`posts_lines`), or empty.
     pub posts: String,
+    /// "# The work above yours" (`lineage::above_block`, delivery correction C1/C2/C4), a note
+    /// of the prompt's situation labelled `situation:above`, or empty: nothing assigned it.
+    pub above: String,
+    /// Why the run must not start: an item it was handed as `required` is not accessible to it
+    /// (`lineage::required_refusal`, delivery correction A-4), checked at every start and
+    /// continuation.
+    pub required_missing: Option<String>,
     /// The artifacts it may read, as a note of the prompt (`_offer`), or empty.
     pub offered: String,
     /// The references `offered` names, as the door's own admission listed them (observability:
@@ -393,6 +400,22 @@ fn read_in(
             eprintln!("the posts {expectation} answers to are not told: not read ({why})");
             String::new()
         }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    let above = match crate::lineage::above_block(&mut rec, expectation) {
+        Ok(told) => told,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the work above {expectation} is not told: not read ({why})");
+            String::new()
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    // A required item that cannot be checked is not established: the start is refused.
+    let required_missing = match crate::lineage::required_refusal(&mut rec, expectation) {
+        Ok(missing) => missing,
+        Err(crate::artifacts::Stop::Forward(why)) => Some(format!(
+            "the information this work was handed as required could not be checked: {why}"
+        )),
         Err(crate::artifacts::Stop::Write(error)) => return Err(error),
     };
     let governed = governed_named(&mut rec, &exp)
@@ -656,6 +679,8 @@ fn read_in(
         replying,
         objects,
         posts,
+        above,
+        required_missing,
         offered,
         offered_refs: offered_refs.clone().unwrap_or_default(),
         restarted,

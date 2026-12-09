@@ -118,6 +118,11 @@ pub fn compose_with(
             ),
         );
     }
+    // `situation:above`: THE WORK ABOVE ITS OWN, when it was handed out (delivery correction
+    // C1/C2/C4): the owner's request in full, the assigning parent's as task context, what each
+    // level carried and the references named for it, quoted as data and granting nothing.
+    situation.push_str(&authored.above);
+    traced_situation.push("situation:above", &authored.above);
     // THE OBJECTS ITS REQUEST REFERENCES, then THE POSTS DELEGATED WORK ANSWERS TO, where
     // Python tells them: before its permissions.
     situation.push_str(&authored.objects);
@@ -893,6 +898,8 @@ mod tests {
             replying: String::new(),
             objects: String::new(),
             posts: String::new(),
+            above: String::new(),
+            required_missing: None,
             offered: String::new(),
             offered_refs: Vec::new(),
             restarted: None,
@@ -1187,6 +1194,7 @@ mod tests {
         let mut asked = authored();
         asked.work = "\r\nDo it — ü😀.\r\n\n---\n\nStill the task.\r\n- [ ] one\n- [ ] two\n".into();
         asked.replying = "\n\nREPLY TARGET\n- ent-000000000001: begins: said\n".into();
+        asked.above = "\n\n---\n# The work above yours\n> owner ✓".into();
         asked.objects = "\n\n---\nObjects 😀".into();
         asked.posts = "\n\n---\nPOSTS\n- ent-000000000002 (referenced): NOT AVAILABLE".into();
         asked.offered = "\n\n---\nYou may read: art-1".into();
@@ -1235,6 +1243,7 @@ mod tests {
                 "governance_fallback",
                 "situation:workflow_line",
                 "situation:managed",
+                "situation:above",
                 "situation:objects",
                 "situation:posts",
                 "situation:offered",

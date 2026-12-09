@@ -282,6 +282,44 @@ fn listed(block: &str, via: &str) -> Vec<Py> {
     out
 }
 
+/// The references the "work above" section names (lineage.rs renders each as
+/// `- <id> (<kind>; required|optional; accessible: yes|no|unknown) for ...`), with the
+/// accessibility it was checked to have. Ancestor lines (`- <id> by ...`) are not references.
+fn listed_above(block: &str) -> Vec<Py> {
+    let mut out = Vec::new();
+    for line in block.lines() {
+        let Some(rest) = line.strip_prefix("- ") else {
+            continue;
+        };
+        let Some(at) = rest.find("; accessible: ") else {
+            continue;
+        };
+        let id: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if id.is_empty() {
+            continue;
+        }
+        let said = &rest[at + "; accessible: ".len()..];
+        let accessible = if said.starts_with("yes") {
+            Py::Bool(true)
+        } else if said.starts_with("no") {
+            Py::Bool(false)
+        } else {
+            Py::str("unknown")
+        };
+        out.push(pyjson::dict([
+            ("id", Py::str(id)),
+            ("via", Py::str("above")),
+            ("read", Py::str("resolve")),
+            ("required", Py::Bool(rest[..at].contains("; required"))),
+            ("accessible", accessible),
+        ]));
+    }
+    out
+}
+
 fn note_digest(text: &str) -> Py {
     if text.is_empty() {
         return Py::None;
@@ -359,6 +397,7 @@ pub fn delivery_plan(
         .map(<[Py]>::to_vec)
         .unwrap_or_default();
     references.extend(listed(&authored.replying, "reply_target"));
+    references.extend(listed_above(&authored.above));
     references.extend(listed(&authored.posts, "posts"));
     references.extend(authored.offered_refs.iter().map(|r| {
         pyjson::dict([
@@ -374,6 +413,7 @@ pub fn delivery_plan(
         "notes",
         pyjson::dict([
             ("reply_target", note_digest(&authored.replying)),
+            ("above", note_digest(&authored.above)),
             ("objects", note_digest(&authored.objects)),
             ("posts", note_digest(&authored.posts)),
             ("offered", note_digest(&authored.offered)),
@@ -515,4 +555,33 @@ fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_work_above_lists_its_references_with_their_checked_access_and_not_its_ancestors() {
+        let block = [
+            "",
+            "---",
+            "# The work above yours",
+            "- opr-parent by @planner: build the thing",
+            "- ent-aaaaaaaaaaaa (entry; required; accessible: yes) for opr-parent; read with resolve",
+            "- opr-bbbbbbbbbbbb (work; optional; accessible: no) for opr-parent; read with history",
+            "- ent-cccccccccccc (entry; optional; accessible: unknown) for opr-parent; read with resolve",
+        ]
+        .join("\n");
+        let got = listed_above(&block);
+        assert_eq!(got.len(), 3, "{got:?}");
+        let field = |i: usize, k: &str| got[i].get(k).cloned();
+        assert_eq!(field(0, "id"), Some(Py::str("ent-aaaaaaaaaaaa")));
+        assert_eq!(field(0, "required"), Some(Py::Bool(true)));
+        assert_eq!(field(0, "accessible"), Some(Py::Bool(true)));
+        assert_eq!(field(1, "required"), Some(Py::Bool(false)));
+        assert_eq!(field(1, "accessible"), Some(Py::Bool(false)));
+        assert_eq!(field(2, "accessible"), Some(Py::str("unknown")));
+        assert!(listed_above("").is_empty());
+    }
 }

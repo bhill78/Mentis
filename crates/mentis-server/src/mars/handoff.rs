@@ -392,6 +392,12 @@ pub fn compose_with_objects(
             record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
+    // REQUIRED INFORMATION HOLDS THE START (delivery correction A-4): an item the work was handed
+    // as `required` that its run cannot read refuses this start, recorded and retryable. Asked
+    // at every start and continuation, since admission reads it each time (A-6).
+    if let Some(missing) = authored.required_missing.as_deref() {
+        return Err(refuse_start(writer, &authored, "required-information", missing));
+    }
     // THE CALLER'S WORDS stand for the request's post on a first run only: a resumed or a
     // restarted run is told the record's words for that, and a managed exchange its own
     // question. Admission's facts, and the fence the start re-reads, are untouched.
@@ -518,6 +524,16 @@ pub fn compose_with_objects(
         prompt,
         dispatch,
     })
+}
+
+/// Refuse this start with a recorded reason, before anything is selected or sent: the Work shows
+/// it failed before its run started, and a retry starts it again once the reason is gone.
+// MERGE: use lane F's refusal function (F5's "refuse this start with a recorded reason,
+// retryable" in production.rs) in place of this local hook.
+fn refuse_start(writer: &Writer, authored: &Authored, stage: &str, why: &str) -> String {
+    let because = format!("PermissionError: {why}");
+    let _ = record_before_start_failure(writer, authored, None, stage, &because);
+    because
 }
 
 /// The capabilities the work requires that the chosen runtime is not established to have

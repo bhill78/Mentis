@@ -304,7 +304,11 @@ def test_an_empty_requires_does_not_clear_what_governing_material_requires(
     assert failed and "drive_browser" in failed[-1]["because"]
 
 
-def test_a_picked_up_finding_is_not_told_another_parts_references(world, told):
+def test_a_picked_up_finding_is_told_its_pick_up_parents_references(world, told):
+    """Delivery correction L (A-2): a finding picked up under a request is
+    that request's child from then on, so it is told what the request was
+    handed as the work above it -- as a delegated child of it is -- and its
+    own references as its own. (Before L it was told neither.)"""
     cv = world["cv"]
     from mentis.web import _surface
     from mentis.worker import _operate
@@ -328,7 +332,10 @@ def test_a_picked_up_finding_is_not_told_another_parts_references(world, told):
     assert out.get("picked_up") is True
     block = told[-1]["prompt"].split("POSTS YOUR WORK ANSWERS TO", 1)[1]
     assert request_turn in block and mine in block
-    assert bobs not in block, "a finding was told another part's amendment"
+    above = next(ln for ln in block.splitlines() if bobs in ln)
+    assert "(referenced for the work above yours)" in above
+    own = next(ln for ln in block.splitlines() if mine in ln)
+    assert "(referenced for this work)" in own
     picked = [a for a in cv.history(caused_by=found["expectation"])
               if a["act"] == "expectation-assigned"][-1]
     assert picked["detail"]["references"] == [mine]
