@@ -998,8 +998,10 @@ fn newest_verdict(
     if let Some(index) = verdict_index(rec)? {
         // the same reading, done once for every item at this position
         let mut newest: Option<&Verdict> = None;
-        // A VERDICT WRITTEN LATER may verify this work: every kind's new act is placed by its kind
-        rec.contribute(index.kind.clone());
+        // A VERDICT WRITTEN LATER that could verify this work is placed by it, and one whose work
+        // the record can't say by every work (`verdict_tags`, `KeptItems::act_refs`)
+        rec.depend_on(&verdict_for(&work.id));
+        rec.depend_on(VERDICT_FOR_ANY);
         for held in &index.verdicts {
             // what this verdict's reading read counts for this item only where its answer could
             // be about this work: the work its review is declared of or sits in, review or not
@@ -1075,13 +1077,64 @@ fn newest_verdict(
 /// every one before it keeps the newest for one work, with what each one's reading read.
 ///
 /// PER VERDICT, NOT AS A WHOLE (ops-model-lag review 1): an item that asks depends on the reading
-/// of each verdict whose answer could be about it, and on the kind (a verdict written later), never
+/// of each verdict whose answer could be about it, and on a verdict written later that could verify
+/// it (`verdict-for:<work>`, `verdict-for:*`: [`verdict_tags`]), never
 /// on everything every verdict's reading read -- that made each of TEST's ~1,100 met items depend
 /// on every reviewed work's acts, its runs among them.
 pub(crate) struct VerdictIndex {
     verdicts: Vec<Verdict>,
-    /// A `review-verdict` written later: `kind:review-verdict` (`current_work::item_refs`).
-    kind: std::sync::Arc<crate::artifacts::Contribution>,
+}
+
+/// What a verdict that could verify `work` is placed by.
+fn verdict_for(work: &str) -> String {
+    format!("verdict-for:{work}")
+}
+
+/// What a verdict whose work the record can't say is placed by: every work that asks.
+const VERDICT_FOR_ANY: &str = "verdict-for:*";
+
+/// The work `verdict` would verify were its request a review: the work its request declares it
+/// reviews (`repository.review_of`) and the work it sits in, review or not; `None` where the
+/// record can't say. One computation for the index and for placing a verdict written later.
+fn could_verify(rec: &mut Rec<'_, '_>, verdict: &Act) -> R<Option<Vec<String>>> {
+    let request = verdict
+        .about_first()?
+        .and_then(Py::as_str)
+        .or(verdict.caused_by.as_deref())
+        .map(str::to_owned);
+    let Some(review) = rec.expectation(request.as_deref())? else {
+        return Ok(Some(Vec::new()));
+    };
+    let potential = (|| -> R<Vec<String>> {
+        let declared = review
+            .detail_get("repository")?
+            .and_then(|repo| repo.get("review_of"))
+            .and_then(Py::as_str)
+            .map(str::to_owned);
+        let enclosing = enclosing_work(rec, &review)?;
+        Ok(declared.into_iter().chain(enclosing).collect())
+    })();
+    match potential {
+        Ok(potential) => Ok(Some(potential)),
+        Err(crate::artifacts::Stop::Forward(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+/// What a `review-verdict` written after the kept model's cursor is placed by: each work it could
+/// verify ([`could_verify`]), or every work that asks where the record can't say.
+pub(crate) fn verdict_tags(rec: &mut Rec<'_, '_>, verdict_id: &str) -> R<Vec<String>> {
+    let Some(verdict) = rec.act(Some(verdict_id))? else {
+        return Ok(vec![VERDICT_FOR_ANY.to_owned()]);
+    };
+    if !verdict.is("review-verdict") {
+        return Ok(Vec::new());
+    }
+    Ok(match could_verify(rec, &verdict) {
+        Ok(Some(works)) => works.iter().map(|w| verdict_for(w)).collect(),
+        Ok(None) | Err(crate::artifacts::Stop::Forward(_)) => vec![VERDICT_FOR_ANY.to_owned()],
+        Err(other) => return Err(other),
+    })
 }
 
 struct Verdict {
@@ -1114,28 +1167,15 @@ fn verdict_index(
     for verdict in all {
         // each verdict read on its own, so what it read is its own
         let read = rec.scratch_read(|own| {
+            // the work it would verify were it a review; `None`: the record can't say
+            let potential = could_verify(own, &verdict)?;
             let request = verdict
                 .about_first()?
                 .and_then(Py::as_str)
                 .or(verdict.caused_by.as_deref())
                 .map(str::to_owned);
             let Some(review) = own.expectation(request.as_deref())? else {
-                return Ok((Ok(Vec::new()), Some(Vec::new())));
-            };
-            // the work it would verify were it a review; `None`: the record can't say
-            let potential = (|| -> R<Vec<String>> {
-                let declared = review
-                    .detail_get("repository")?
-                    .and_then(|repo| repo.get("review_of"))
-                    .and_then(Py::as_str)
-                    .map(str::to_owned);
-                let enclosing = enclosing_work(own, &review)?;
-                Ok(declared.into_iter().chain(enclosing).collect())
-            })();
-            let potential = match potential {
-                Ok(potential) => Some(potential),
-                Err(crate::artifacts::Stop::Forward(_)) => None,
-                Err(other) => return Err(other),
+                return Ok((Ok(Vec::new()), potential));
             };
             // what it verifies, as `completion.verdict_index` says (unchanged)
             let targets = (|| -> R<Vec<String>> {
@@ -1167,12 +1207,7 @@ fn verdict_index(
             read: std::sync::Arc::new(read),
         });
     }
-    let mut kind = crate::artifacts::Contribution::default();
-    kind.under.insert("kind:review-verdict".to_owned());
-    let index = std::sync::Arc::new(VerdictIndex {
-        verdicts,
-        kind: std::sync::Arc::new(kind),
-    });
+    let index = std::sync::Arc::new(VerdictIndex { verdicts });
     shared.keep_verdicts(position, index.clone());
     Ok(Some(index))
 }

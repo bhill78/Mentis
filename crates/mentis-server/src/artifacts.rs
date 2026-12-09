@@ -896,6 +896,12 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(got)
     }
 
+    /// This reading depends on `id` though it read nothing by it: a tag a later write is placed by
+    /// (`outcomes::verdict_tags`).
+    pub(crate) fn depend_on(&mut self, id: &str) {
+        self.depends.insert(id.to_owned());
+    }
+
     /// The delegations under `parent` that name `child` (`work-delegated`, `child` in `about`), in
     /// write order: what the Persona `child` wears is read from (`completion.is_review_work`,
     /// `trunk_status._persona`). A NARROW READ: it depends on `child` alone -- a delegation written

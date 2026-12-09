@@ -881,9 +881,9 @@ impl CurrentWork {
 /// What a tail names that an item may have read (`_update`'s placing): each entry by its id and
 /// link ends -- a reply also by every Turn above the one it answers, whose reply counts it
 /// changes; a new version or deletion also by the name it changes -- and each act by its parent,
-/// its id, its Turn, its execution, what it is about, the work its detail names and its kind
-/// (`kind:<act>`: what a reading of every act of a kind depends on, such as the review verdicts'
-/// index); each delivery by its execution.
+/// its id, its Turn, its execution, what it is about, the work its detail names and what the
+/// projector tags it with ([`Projector::act_refs`]: a review verdict, by the work it could
+/// verify); each delivery by its execution.
 fn item_refs(
     projector: &dyn Projector,
     scope: &mut dyn mentis_record::ReadScope,
@@ -913,9 +913,7 @@ fn item_refs(
         }
     }
     for (_, a) in &tail.acts {
-        if let Some(kind) = a.act.as_deref().filter(|k| !k.is_empty()) {
-            out.push(format!("kind:{kind}"));
-        }
+        out.extend(projector.act_refs(scope, a)?);
         push(a.caused_by.as_deref(), &mut out);
         push(Some(&a.id), &mut out);
         push(a.turn.as_deref(), &mut out);

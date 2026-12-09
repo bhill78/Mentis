@@ -142,6 +142,12 @@ pub trait Projector: Send + Sync {
     /// The first entry of `id`'s supersession line: what a name is kept under (`_root_of`).
     fn root_of(&self, scope: &mut dyn ReadScope, id: &str) -> Result<String, OpError>;
 
+    /// What else an act written after the cursor is placed by, beyond its ids: the projector's
+    /// own tags, such as `verdict-for:<work>` for a review verdict (`work_items::kept`).
+    fn act_refs(&self, _scope: &mut dyn ReadScope, _act: &Act) -> Result<Vec<String>, OpError> {
+        Ok(Vec::new())
+    }
+
     /// A pass of projecting ended: what items read in common is let go.
     fn pass_ended(&self) {}
 

@@ -877,11 +877,13 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
     });
     c.end(reviewer, &r);
     // other work, met: each asks the verdicts' index whether a verdict verifies it
+    let mut others = Vec::new();
     for n in 0..3 {
         let other = c.request(&owner, dewey, None, &format!("Other work {n}"));
         let o = c.start(dewey, &other);
         claimed_and_met(&mut c, dewey, &other, &o);
         c.end(dewey, &o);
+        others.push(other);
     }
     step(&c, "reviewed and met work, every run ended", &[], None);
 
@@ -929,9 +931,11 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
     c.end(caretaker, &a3);
     step(&c, "every run ended", &[], None);
 
-    // NEVER UNDER-COUNTED: a verdict written later reaches the work it verifies -- by its kind --
-    // whether its review was delegated under the work or declares the work it reviews from
-    // elsewhere; what is kept stays what a rebuild holds
+    // A VERDICT WRITTEN LATER projects again exactly the work it could verify (`verdict-for:`)
+    // and what its own ids reach -- its review -- never the other met work that asks the verdicts'
+    // index; whether its review was delegated under the work or declares the work it reviews from
+    // elsewhere (never under-counted). Where the record can't say what it could verify, every
+    // work that asks is projected again. What is kept stays what a rebuild holds
     let verdict = |c: &mut Chain, on: &str, run: &(String, String), word: &str| {
         let id = c.id("opr");
         c.act(ActRecord {
@@ -946,7 +950,13 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
         });
     };
     let r2 = c.start(reviewer, &review);
+    step(&c, "a later review run", &[&work, &review], None);
     verdict(&mut c, &review, &r2, "fail");
+    assert_eq!(
+        reprojected(&c),
+        sorted(&[&work, &review]),
+        "a later verdict on the delegated review"
+    );
     c.end(reviewer, &r2);
     step(&c, "a later verdict on the delegated review", &[], None);
     let elsewhere = c.id("opr");
@@ -967,11 +977,69 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
         ),
         ..ActRecord::default()
     });
-    step(&c, "a review declared from elsewhere", &[], None);
     let r3 = c.start(reviewer, &elsewhere);
+    step(&c, "a review declared from elsewhere, running", &[&elsewhere], None);
     verdict(&mut c, &elsewhere, &r3, "pass");
+    assert_eq!(reprojected(&c), sorted(&[&work, &elsewhere]), "its verdict");
     c.end(reviewer, &r3);
     step(&c, "its verdict", &[], None);
+
+    // a request the record can't say what it reviews (its detail isn't an object)
+    let odd = c.id("opr");
+    let turn = c.id("ent-turn");
+    c.act(ActRecord {
+        id: odd.clone(),
+        actor: owner.clone(),
+        act: "expectation-recorded".into(),
+        turn: Some(turn),
+        about: Some(Py::List(vec![Py::str(reviewer)])),
+        detail: Some(Py::List(vec![Py::str("not an object")])),
+        ..ActRecord::default()
+    });
+    let r4 = c.start(reviewer, &odd);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    verdict(&mut c, &odd, &r4, "pass");
+    let mut every: Vec<&String> = vec![&work, &root, &mid, &odd];
+    every.extend(others.iter());
+    assert_eq!(reprojected(&c), sorted(&every), "a verdict whose work the record can't say");
+    c.end(reviewer, &r4);
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    assert_eq!(
+        c.ctx.current_work.reconcile(&*c.ctx.record).unwrap(),
+        Vec::<String>::new(),
+        "after a verdict whose work the record can't say"
+    );
+}
+
+fn sorted(ids: &[&String]) -> Vec<String> {
+    let mut out: Vec<String> = ids.iter().map(|i| (*i).clone()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The items the next refresh projects again: those whose kept projection it replaces.
+fn reprojected(c: &Chain) -> Vec<String> {
+    let kept = &c.ctx.current_work;
+    let before: std::collections::HashMap<String, Arc<mentis_ops::current_work::items::Projected>> =
+        kept.with(|m| {
+            m.expect("built")
+                .items
+                .iter()
+                .map(|(id, p)| (id.clone(), p.clone()))
+                .collect()
+        });
+    kept.refresh(&*c.ctx.record).unwrap();
+    let mut out: Vec<String> = kept.with(|m| {
+        m.expect("built")
+            .items
+            .iter()
+            .filter(|(id, p)| before.get(*id).is_none_or(|was| !Arc::ptr_eq(was, p)))
+            .map(|(id, _)| id.clone())
+            .collect()
+    });
+    out.sort();
+    out
 }
 
 /// `n` pieces of work, each run, delegated for review, met, with the reviewer's verdict.

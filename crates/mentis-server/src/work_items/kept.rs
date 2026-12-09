@@ -456,6 +456,16 @@ impl Projector for KeptItems {
         Ok(out)
     }
 
+    fn act_refs(&self, scope: &mut dyn ReadScope, act: &OpsAct) -> Result<Vec<String>, OpError> {
+        if !act.is("review-verdict") {
+            return Ok(Vec::new());
+        }
+        let mut rec = Rec::reading(scope, &self.root);
+        // where the record can't say just now, every work that asks is projected again
+        Ok(crate::outcomes::verdict_tags(&mut rec, &act.id)
+            .unwrap_or_else(|_| vec!["verdict-for:*".to_owned()]))
+    }
+
     fn root_of(&self, scope: &mut dyn ReadScope, id: &str) -> Result<String, OpError> {
         let mut cur = id.to_owned();
         let mut seen: HashSet<String> = HashSet::from([cur.clone()]);
