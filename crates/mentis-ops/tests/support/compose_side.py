@@ -148,6 +148,18 @@ def seed(root):
     cases["condensed-known"] = dict(conversation=cond, participant=agent, known=[by_about])
     cases["condensed-named"] = dict(conversation=cond, participant=agent,
                                     behavioural=[referenced, by_about])
+    # Declarations nothing reads (delivery-fix F4): by reference, reason stated, and the
+    # composition goes on.
+    odd = conversation("Condensed, odd")
+    say(odd, owner, "Prepare the release notes.", to=[agent])
+    for body in ({"delivery": 3}, {"delivery": "conditional", "when": 5},
+                 {"delivery": "conditional", "when": ""}):
+        direct(rule(f"Odd declaration {body!r}."), odd, {"reason": "x", **body})
+    direct(discipline("Odd long", "short"), odd,
+           {"reason": "x", "delivery": "conditional", "when": "a release, " * 40})
+    place(rule("Placed plainly beside them."), odd)
+    cases["condensed-odd"] = dict(conversation=odd, participant=agent,
+                                  question="Please prepare the release notes for this change.")
 
     # ---- 4. a Persona, what it carries, and what is named ---------------------------------------
     worn = conversation("Worn")

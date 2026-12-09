@@ -466,14 +466,16 @@ def test_the_delivery_record_says_full_or_pointer_and_why(world, door):
     assert by_id[placed]["level"] == "conditional"
     assert by_id[placed]["condition"] == "cutting a release of the parser"
     assert "met_by" not in by_id[placed]
-    # the same placement, met by the request's words, is full -- and says by which
+    # the same placement, met by the request's words, stays conditional (F4:
+    # overlap is evidence, never proof) -- and says by which words
     exp2 = _ask(world, cid, "cutting the parser release",
                 work="cutting the parser release")[
         "expectations"][0]
     _run_sent(world, exp2)
     row = max(world["state"].corpus.deliveries(), key=lambda d: d["at"])
     src = next(s for s in row["behavioural_sources"] if s["source_id"] == placed)
-    assert src["level"] == "full" and set(src["met_by"]) >= {"parser"}
+    assert src["level"] == "conditional" and set(src["met_by"]) >= {"parser"}
+    assert src["level_why"] == "applicability not established"
 
 
 # -- 6: what Fluid reads --------------------------------------------------------

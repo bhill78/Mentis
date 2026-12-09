@@ -11,10 +11,13 @@ pinned, rule by rule:
   3. the Persona being worn is always FULL;
   4. material named for the work, or listed in `known`, is FULL;
   5. a placement declares `delivery`/`when` on its link body; absent means
-     FULL, the condition is the link's `when` else the entry's `about`, and
-     no condition or one over 240 characters means FULL;
-  6. a conditional whose condition the question meets (the knowledge
-     channel's term overlap) is FULL;
+     FULL, the condition is the link's `when` else the entry's `about`; no
+     condition, a level nothing recognises, or a level or condition that is
+     not text means a REFERENCE line stating why (never FULL); a legacy
+     condition over 240 characters stays CONDITIONAL, stated complete;
+  6. a conditional stays CONDITIONAL whatever words the question shares with
+     its condition: the overlap is kept as `met_by`, evidence only, and the
+     line says applicability is not established;
   7. a reference renders only in the closing index line.
 
 Plus the door: `place` validates and stores the declaration, a Workflow
@@ -190,8 +193,10 @@ def test_conditional_renders_the_exact_line(world):
     expected = (f"[governs · discipline · conditional] "
                 f"CLI/MARS development — making a software change through "
                 f"the CLI — applies when: making a software change through "
-                f"the CLI. Read it in full with resolve(\"{d_id}\") before "
-                f"acting under it. (reference: {d_id})")
+                f"the CLI. Whether it applies to this work is not "
+                f"established; if it may, read it in full with "
+                f"resolve(\"{d_id}\") before acting under it. "
+                f"(reference: {d_id})")
     out = render(deliveries)
     assert expected in out
     # AND THE FULL TEXT NEVER APPEARS under a conditional delivery.
@@ -207,25 +212,66 @@ def test_the_link_when_is_the_condition_before_the_entry_about(world):
     assert d.level == CONDITIONAL and d.condition == "tagging a release build"
 
 
-def test_a_conditional_with_no_condition_is_full(world):
+def test_a_conditional_with_no_condition_is_a_reference_saying_why(world):
+    """Changed deliberately (delivery-fix F4): it was FULL. An unreadable
+    declaration is not a declaration of full delivery."""
     rid = rule(world, "Placed conditional with nothing to state.")
     place_link_direct(world, rid, world["conv"],
                       {"reason": "applies here", "delivery": CONDITIONAL})
-    d = delivery_for(condense(world["corpus"], compose(world)), rid)
-    assert d.level == FULL
+    deliveries = condense(world["corpus"], compose(world))
+    d = delivery_for(deliveries, rid)
+    assert d.level == REFERENCE and "records no condition" in d.stated
+    out = render(deliveries)
+    assert "Placed conditional with nothing to state." not in out
+    assert (f"[governs · rule · by reference] {rid}. Delivered by reference "
+            f"because its placement is conditional but records no condition "
+            f"to state: whether it applies to this work is not established; "
+            f"if it may, read it in full with resolve(\"{rid}\") before "
+            f"acting under it. (reference: {rid})") in out
 
 
-def test_a_condition_over_the_limit_is_full(world):
-    d_id = discipline(world, "Long", "x" * (CONDITION_LIMIT + 1))
+@pytest.mark.parametrize("body, said", [
+    ({"delivery": "sometimes"}, "nothing recognises ('sometimes')"),
+    ({"delivery": 3}, "level that is not text"),
+    ({"delivery": CONDITIONAL, "when": 5}, "condition that is not text"),
+])
+def test_an_unreadable_declaration_is_a_reference_and_composition_goes_on(
+        world, body, said):
+    rid = rule(world, "Placed with a declaration nothing reads.")
+    other = rule(world, "Placed as material always was.")
+    place_link_direct(world, rid, world["conv"], {"reason": "x", **body})
+    world["cv"].place(other, world["conv"], by=world["owner"], because="here")
+    deliveries = condense(world["corpus"], compose(world))
+    d = delivery_for(deliveries, rid)
+    assert d.level == REFERENCE and said in d.stated and said in d.why
+    out = render(deliveries)
+    assert "Placed with a declaration nothing reads." not in out
+    assert f"resolve(\"{rid}\")" in out
+    # The rest of the composition is delivered as before.
+    assert delivery_for(deliveries, other).level == FULL
+    assert "Placed as material always was." in out
+
+
+def test_a_legacy_condition_over_the_limit_stays_conditional_and_complete(
+        world):
+    """Changed deliberately (delivery-fix F4): it was FULL. A condition the
+    door would now refuse is stated complete, never cut."""
+    long = "x" * (CONDITION_LIMIT + 60)
+    d_id = discipline(world, "Long", long)
     place_link_direct(world, d_id, world["conv"],
                       {"reason": "applies here", "delivery": CONDITIONAL})
-    d = delivery_for(condense(world["corpus"], compose(world)), d_id)
-    assert d.level == FULL and "shorthand" in d.why
+    deliveries = condense(world["corpus"], compose(world))
+    d = delivery_for(deliveries, d_id)
+    assert d.level == CONDITIONAL and d.condition == long
+    assert f"applies when: {long}. Whether it applies" in render(deliveries)
 
 
-# -- 6. a condition the question meets ----------------------------------------
+# -- 6. a condition the question's words overlap ------------------------------
 
-def test_a_condition_the_question_meets_is_full(world):
+def test_overlap_never_upgrades_a_conditional(world):
+    """Changed deliberately (delivery-fix F4): overlap used to deliver the
+    entry in full as if its condition were known to apply. It stays
+    conditional; the overlap is kept as evidence."""
     d_id = discipline(world, "Installer", "building the Windows installer")
     world["cv"].place(d_id, world["conv"], by=world["owner"],
                       because="applies here", delivery=CONDITIONAL,
@@ -235,13 +281,18 @@ def test_a_condition_the_question_meets_is_full(world):
     met = delivery_for(condense(world["corpus"], comp,
                                 question="build a new Windows installer"),
                        d_id)
-    assert met.level == FULL and met.condition == \
+    assert met.level == CONDITIONAL and met.condition == \
         "building the Windows installer"
+    assert met.why == "applicability not established"
+    assert set(met.met_by) >= {"windows", "installer"}
+    assert "The principles and procedure." not in render(
+        condense(world["corpus"], comp,
+                 question="build a new Windows installer"))
 
     unmet = delivery_for(
         condense(world["corpus"], comp,
                  question="summarise the budget committee minutes"), d_id)
-    assert unmet.level == CONDITIONAL
+    assert unmet.level == CONDITIONAL and unmet.met_by == ()
 
 
 # -- 7. references ------------------------------------------------------------
