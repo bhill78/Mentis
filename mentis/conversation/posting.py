@@ -1451,14 +1451,15 @@ def recorded_persona(cv, expectation) -> str | None:
 
 
 def carried_governed(cv, continued) -> list[str]:
-    """The Workflows and Disciplines the request `continued` names as
-    governing it, for a continuation of it to carry (owner's scope item 6,
-    2026-10-29; delivery correction R4, 2026-12-09, carries Disciplines too).
+    """The Workflows the request `continued` names as governing it, for a
+    continuation of it to carry (owner's scope item 6, 2026-10-29), with its
+    step (delivery correction R4).
 
-    A WORKFLOW IS material whose Kind's `form` declares an `activities` input
-    -- the same test `delegate` uses to refuse handing a Workflow on in
-    `governed`; a DISCIPLINE is material of the `discipline` Kind. Other
-    material named for the earlier request is not assumed for this one. Read
+    ONLY A WORKFLOW IS CARRIED: material whose Kind's `form` declares an
+    `activities` input -- the same test `delegate` uses to refuse handing a
+    Workflow on in `governed`. A Discipline or other material named for the
+    earlier request was the owner's answer for THAT work and is not assumed
+    for this one. Read
     with `governed_named`, so what was named, assigned or itself carried is
     what carries on; nothing is resolved or standing-checked here, because the
     composer asks that at delivery. The Rust twin is
@@ -1469,8 +1470,7 @@ def carried_governed(cv, continued) -> list[str]:
         got = cv.corpus.read([ref]) if ref else []
         kind = (got[0].get("definition") or {}).get("name") if got else None
         if (kind and ref not in out
-                and (kind == "discipline"
-                     or fields_with_input(cv.corpus, kind, ROW_GROUP))):
+                and fields_with_input(cv.corpus, kind, ROW_GROUP)):
             out.append(ref)
     return out
 
@@ -1532,7 +1532,7 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                                       spec["participant"]))
     # WHAT GOVERNS THIS WORK: what the spec names, or -- when it names
     # nothing and this continues a request -- the Workflow that request was
-    # selected with, and the Disciplines it named (`carried_governed`). Absent is "nothing said"; `[]` is
+    # selected with (`carried_governed`). Absent is "nothing said"; `[]` is
     # the owner clearing it, and is respected.
     governed = spec.get("governed")
     governed_from = None

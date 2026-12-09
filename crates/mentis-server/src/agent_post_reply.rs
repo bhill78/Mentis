@@ -372,8 +372,9 @@ pub(crate) fn continued_request(
 
 
 
-/// `posting.carried_governed`: the Workflows and Disciplines the continued request names as
-/// governing it (delivery correction R4: Disciplines are carried too, not only Workflows).
+/// `posting.carried_governed`: the Workflows the continued request names as governing it.
+/// Only a Workflow is carried (owner's scope item 6, 2026-10-29); a Discipline or other material
+/// named for the earlier request is not assumed for this one. Its step is carried with it (R4).
 pub(crate) fn carried_governed(rec: &mut Rec<'_, '_>, continued: &str) -> R<Vec<String>> {
     let Some(request) = rec.act(Some(continued))? else {
         return Ok(Vec::new());
@@ -396,9 +397,7 @@ pub(crate) fn carried_governed(rec: &mut Rec<'_, '_>, continued: &str) -> R<Vec<
         else {
             continue;
         };
-        if kind == "discipline"
-            || !crate::agent_post::fields_with_input(rec, &kind, "activities")?.is_empty()
-        {
+        if !crate::agent_post::fields_with_input(rec, &kind, "activities")?.is_empty() {
             out.push(named);
         }
     }

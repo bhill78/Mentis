@@ -163,7 +163,8 @@ def _returned(world, cid, carrier, request) -> str:
     return turn
 
 
-def test_an_owner_reply_carries_workflows_disciplines_and_the_step(world, told):
+def test_an_owner_reply_carries_the_workflow_and_its_step_not_disciplines(world, told):
+    """R4 with the owner's scope item 6 (2026-10-29): only a Workflow is carried, with its step."""
     cv = world["cv"]
     flow = _workflow(world, "Build", "Build it in steps.")
     disc = _discipline(world, "Targeted tests")
@@ -181,7 +182,7 @@ def test_an_owner_reply_carries_workflows_disciplines_and_the_step(world, told):
     assert "error" not in again, again
     new = again["expectations"][0]
     detail = cv._act(new)["detail"]
-    assert detail["governed"] == [flow, disc] and detail["governed_from"] == "continued"
+    assert detail["governed"] == [flow] and detail["governed_from"] == "continued"
     assert detail["activity"] == f"{flow}#do" and detail["activity_from"] == "continued"
     assert cv.activity_named(new) == f"{flow}#do"
     # what the owner names on the reply wins, and carries no step of what it did not name
