@@ -48,7 +48,14 @@ def seed_refusals(root):
     cv.designate_intake_carrier(other, persona, attributed_to=owner)
     cv.designate_persona(other, persona, by=owner)
     discipline = made("discipline", name="Checks", text="Check.")
-    cv.place(discipline, where=persona, by=owner, because="carried")
+    # Carried at its level (delivery-fix F1): every new version of the Persona keeps it so.
+    cv.place(discipline, where=persona, by=owner, because="carried",
+             delivery="conditional", when="checking the work")
+    levelled = made("rule", text="Measure with a level.")
+    cv.place(levelled, home, by=owner, because="here", delivery="conditional",
+             when="measuring anything")
+    levelled_other = made("rule", text="Measure by reference.")
+    cv.place(levelled_other, home, by=owner, because="here", delivery="reference")
     candidate = corpus.write(
         kind="rule", body={"text": "Maybe."}, attributed_to=other)
     ladder_writes.request(cv, entry=candidate, by=other, because="ready")
@@ -58,7 +65,8 @@ def seed_refusals(root):
         "owner": owner, "other": other, "home": home, "topic": topic,
         "note": note, "rule": rule, "persona": persona,
         "successor": successor, "discipline": discipline,
-        "candidate": candidate, "doomed": doomed}))
+        "candidate": candidate, "doomed": doomed, "levelled": levelled,
+        "levelled_other": levelled_other}))
     corpus.close()
 
 

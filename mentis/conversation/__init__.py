@@ -618,6 +618,145 @@ def placements_now(corpus, eid) -> list[str]:
         if not corpus.stands(x["id"])["superseded_by"]))
 
 
+def placement_declarations(corpus, eid) -> dict:
+    """Where this material is placed NOW, and what the NEWEST live link at
+    each place declares: `{where: {"delivery": ..., "when": ...}}`, a key only
+    where the link holds it, places in first-link order.
+
+    THE SAME LINK `placement_delivery` READS, so a succession carries exactly
+    what condense would deliver. `placements_now` says where; this says how
+    much as well (delivery-fix F1).
+    """
+    out = {}
+    for i, x in enumerate(corpus.links(relation=SCOPED_TO, frm=eid)):
+        if corpus.stands(x["id"])["superseded_by"]:
+            continue
+        to = x["link"]["to"]
+        key = (x.get("recorded_at") or 0, i)
+        if to not in out or key >= out[to][0]:
+            body = x.get("body") or {}
+            out[to] = (key, {k: body[k] for k in ("delivery", "when")
+                             if body.get(k) is not None})
+    return {to: declared for to, (_, declared) in out.items()}
+
+
+def _declaration_key(declared):
+    """What decides delivery: the level (absent is full) and, for a
+    conditional, its condition."""
+    level = declared.get("delivery")
+    if level is None:
+        level = "full"
+    when = (declared.get("when") or None) if level == "conditional" else None
+    return (level, when)
+
+
+def _declaration_words(declared) -> str:
+    level = declared.get("delivery")
+    if level is None:
+        return "full (none declared)"
+    if not isinstance(level, str):
+        return "a level that is not text"
+    if level != "conditional":
+        return level
+    when = declared.get("when")
+    if when is None or when == "":
+        return "conditional, no condition recorded"
+    if not isinstance(when, str):
+        return "conditional, a condition that is not text"
+    return f'conditional when "{when}"'
+
+
+def _disagreement(place, held) -> dict:
+    """Several declarations at one place that do not agree, said so the
+    owner can place explicitly."""
+    parts = "; ".join(f"{e}: {_declaration_words(d)}" for e, d in held)
+    return {"error": f"the material this succeeds is placed at {place} at "
+                     f"different delivery levels or conditions ({parts}), so "
+                     f"the placement cannot be carried; place it explicitly "
+                     f"with the owner's place door at the level wanted, then "
+                     f"try again",
+            "place": place,
+            "placed": [{"entry": e, "delivery": d.get("delivery"),
+                        "when": d.get("when")} for e, d in held]}
+
+
+def succession_placements(corpus, predecessors, successor):
+    """What a successor inherits from its predecessors' placements
+    (delivery-fix F1): `(carried, refusal)`, `carried` a list of
+    `(where, declaration)` to write.
+
+    Per place, the newest live link of each predecessor, and the link the
+    successor already holds there, must declare the same level and
+    condition; any difference is a refusal, and the door that asked raises it
+    so the whole act rolls back. A place the successor already holds keeps
+    its own link. What is carried is checked against the Kind's placeability
+    (`declared_placement_refusal`); a legacy condition is copied intact,
+    whatever its length. Not asked `whole_brain_refusal`: the act that
+    succeeds establishes the successor and carries the placement.
+    """
+    each = [(p, placement_declarations(corpus, p)) for p in predecessors]
+    held = placement_declarations(corpus, successor)
+    places = list(dict.fromkeys(w for _, at in each for w in at))
+    carried = []
+    for place in places:
+        at = [(p, d[place]) for p, d in each if place in d]
+        if place in held:
+            at.append((successor, held[place]))
+        first = _declaration_key(at[0][1])
+        if any(_declaration_key(d) != first for _, d in at):
+            return [], _disagreement(place, at)
+        if place not in held:
+            carried.append((place, at[0][1]))
+    for place, declared in carried:
+        refusal = declared_placement_refusal(
+            corpus, successor, place, delivery=declared.get("delivery"))
+        if refusal:
+            return [], refusal
+    return carried, None
+
+
+def placement_level_refusal(corpus, predecessor, replacement) -> dict | None:
+    """The supersede door's question beyond destinations (delivery-fix F1,
+    W5): the replacement is placed at every predecessor place at the same
+    level and condition."""
+    old = placement_declarations(corpus, predecessor)
+    new = placement_declarations(corpus, replacement)
+    for place, was in old.items():
+        now = new.get(place)
+        if now is not None and _declaration_key(now) != _declaration_key(was):
+            refusal = _disagreement(place, [(predecessor, was),
+                                            (replacement, now)])
+            refusal["error"] = (
+                f"the replacement is placed at {place} at a different "
+                f"delivery level or condition ({predecessor}: "
+                f"{_declaration_words(was)}; {replacement}: "
+                f"{_declaration_words(now)}), so ending this would change "
+                f"how that scope is governed without anybody placing it so; "
+                f"place the replacement explicitly at the level wanted, then "
+                f"try again")
+            refusal["entry"] = predecessor
+            return refusal
+    return None
+
+
+def carried_refusal(corpus, material, was, now, predecessor,
+                    replacement) -> dict | None:
+    """Persona carry (delivery-fix F1, W9): why material placed on an old
+    Persona version cannot be carried to the new one with what it declares,
+    or None."""
+    if now is not None and _declaration_key(now) != _declaration_key(was):
+        return {"error": f"{material} is carried by Persona {predecessor} at "
+                         f"{_declaration_words(was)} and already placed on "
+                         f"its new version {replacement} at "
+                         f"{_declaration_words(now)}, so the carried "
+                         f"placement cannot be decided; place it explicitly "
+                         f"with the owner's place door at the level wanted, "
+                         f"then try again",
+                "entry": material, "where": replacement}
+    return declared_placement_refusal(corpus, material, replacement,
+                                      delivery=was.get("delivery"))
+
+
 def whole_brain_ids(corpus) -> set[str]:
     """Every whole-Brain destination entry. Usually none or one; a link to
     any of them is a whole-Brain placement."""
@@ -2630,10 +2769,32 @@ class Conversations:
             return []
         reason = "carried by the Persona's new version"
         written = []
+        # WHAT EACH CARRIED PLACEMENT DECLARES GOES WITH IT (delivery-fix F1):
+        # the newest live link of that material on the old Persona. Refused,
+        # before anything is written, when the new Persona already holds it
+        # at another level, or its Kind is not placed on a Persona.
+        olds = list(self._links_now(SCOPED_TO, to=predecessor))
+        declared = {}
+        for old in olds:
+            frm = old["link"]["from"]
+            if frm in declared:
+                continue
+            at = placement_declarations(self._c, frm)
+            if predecessor not in at:
+                continue
+            refusal = carried_refusal(self._c, frm, at[predecessor],
+                                      at.get(replacement), predecessor,
+                                      replacement)
+            if refusal:
+                from .versions import Refused
+                raise Refused(refusal)
+            declared[frm] = at[predecessor]
         with self._c.atomic():
-            for old in self._links_now(SCOPED_TO, to=predecessor):
+            for old in olds:
                 link = self._c.write(
-                    body={"reason": reason}, attributed_to=by,
+                    body={"reason": reason,
+                          **declared.get(old["link"]["from"], {})},
+                    attributed_to=by,
                     written_by=written_by,
                     link={"from": old["link"]["from"], "to": replacement,
                           "relation": SCOPED_TO})
@@ -3345,8 +3506,8 @@ class Conversations:
         `placement_delivery`. Validated here so what is stored always parses:
         the level is one of the three, a conditional placement owes its
         condition, and a condition longer than `condense.CONDITION_LIMIT`
-        characters is refused rather than stored, because condense would
-        deliver it in full anyway.
+        characters is refused rather than stored (a legacy one already stored
+        is still delivered complete, never cut).
         """
         if not by:
             raise ValueError("placing material needs somebody who did it")
@@ -3374,10 +3535,11 @@ class Conversations:
                                      "condition it applies under, in `when`")
             elif len(when) > CONDITION_LIMIT:
                 raise ValueError(f"a placement's `when` is at most "
-                                 f"{CONDITION_LIMIT} characters; a longer "
-                                 f"condition cannot be represented safely in "
-                                 f"shorthand, so such material is delivered "
-                                 f"in full")
+                                 f"{CONDITION_LIMIT} characters: a "
+                                 f"conditional delivery states its condition "
+                                 f"complete on one line, so a longer one is "
+                                 f"refused; say it shorter, or place the "
+                                 f"material by reference")
         if whole_brain and where:
             raise ValueError("a placement names one destination: a where, or whole_brain, not both")
         if not whole_brain and (not isinstance(where, str) or not where.strip()):

@@ -279,6 +279,56 @@ pub fn read_with_objects(
         .map_err(|error| format!("native dispatch admission could not be read: {error}"))
 }
 
+/// WHAT THE RUN MAY READ, OFFERED BY REFERENCE: exactly what the door admits, by the same
+/// function, for the request and the governing material it was `delivered`; then THE OBJECTS
+/// THE REQUEST REFERENCES, one each, as the author selected them: a held one is among what is
+/// offered, a Markdown one is told by its source, and one that does not resolve is said to.
+/// Where what was offered is not known, a held one could not be said truly, so the note is left
+/// out rather than told wrong. (offered note, objects note).
+pub(crate) fn told_notes(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    prepared: Option<&crate::objectref::Prepared>,
+    delivered: Vec<String>,
+) -> Result<(String, String), WriteError> {
+    let (offered, offered_refs) = match crate::artifacts::offered(rec, expectation, delivered) {
+        Ok((note, refs)) => (note, Some(refs)),
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("the artifacts {expectation} may read are not listed: {why}");
+            (String::new(), None)
+        }
+        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+    };
+    let objects = match (prepared, offered_refs.as_deref()) {
+        (Some(prepared), offered) if !prepared.refs.is_empty() => {
+            let holds = prepared
+                .refs
+                .iter()
+                .any(|c| c.get("artifact").is_some_and(Py::truthy));
+            match (offered, holds) {
+                (None, true) => {
+                    eprintln!(
+                        "the objects {expectation} references are not told: what it may read was not listed"
+                    );
+                    String::new()
+                }
+                (offered, _) => {
+                    match crate::objectref::context_lines(&prepared.refs, offered.unwrap_or(&[])) {
+                        Ok(note) => note,
+                        Err(crate::artifacts::Stop::Forward(why)) => {
+                            eprintln!("the objects {expectation} references are not told: {why}");
+                            String::new()
+                        }
+                        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+                    }
+                }
+            }
+        }
+        _ => String::new(),
+    };
+    Ok((offered, objects))
+}
+
 /// Whether the admission is read to compose a run (with the notes only the prompt reads), or to
 /// verify its projection at the start.
 #[derive(Clone, Copy)]
@@ -625,48 +675,12 @@ fn read_in(
         .filter(|component| component.governs)
         .map(|component| component.id.clone())
         .collect();
-    // Only the prompt reads them: a start's verification compares the projection alone.
-    let (offered, offered_refs) = match notes {
-        Notes::Verify => (String::new(), None),
-        Notes::Compose(_) => match crate::artifacts::offered(&mut rec, expectation, told) {
-            Ok((note, refs)) => (note, Some(refs)),
-            Err(crate::artifacts::Stop::Forward(why)) => {
-                eprintln!("the artifacts {expectation} may read are not listed: {why}");
-                (String::new(), None)
-            }
-            Err(crate::artifacts::Stop::Write(error)) => return Err(error),
-        },
-    };
-    // THE OBJECTS THE REQUEST REFERENCES, one each, as the author selected them: a held one is
-    // among `offered`, a Markdown one is told by its source, and one that does not resolve is
-    // said to. Where what was offered is not known, a held one could not be said truly, so the
-    // note is left out rather than told wrong.
-    let objects = match (notes, offered_refs.as_deref()) {
-        (Notes::Compose(Some(prepared)), offered) if !prepared.refs.is_empty() => {
-            let holds = prepared
-                .refs
-                .iter()
-                .any(|c| c.get("artifact").is_some_and(Py::truthy));
-            match (offered, holds) {
-                (None, true) => {
-                    eprintln!(
-                        "the objects {expectation} references are not told: what it may read was not listed"
-                    );
-                    String::new()
-                }
-                (offered, _) => {
-                    match crate::objectref::context_lines(&prepared.refs, offered.unwrap_or(&[])) {
-                        Ok(note) => note,
-                        Err(crate::artifacts::Stop::Forward(why)) => {
-                            eprintln!("the objects {expectation} references are not told: {why}");
-                            String::new()
-                        }
-                        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
-                    }
-                }
-            }
-        }
-        _ => String::new(),
+    // Only the prompt reads them: a start's verification compares the projection alone. A
+    // composed run is offered by what its composition delivered (`governance::compose`), which
+    // replaces these; they stand for a prompt composed without one.
+    let (offered, objects) = match notes {
+        Notes::Verify => (String::new(), String::new()),
+        Notes::Compose(prepared) => told_notes(&mut rec, expectation, prepared, told)?,
     };
     Ok(Authored {
         expectation: expectation.to_owned(),

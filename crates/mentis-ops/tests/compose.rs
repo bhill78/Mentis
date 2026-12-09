@@ -171,6 +171,32 @@ fn every_case_composes_as_python_composes_it() {
                 .collect::<Vec<_>>(),
             "rendered": compose::render(&composition, &deliveries).unwrap(),
         });
+        // delivery-fix F6: a step named on an older version of a placed Workflow is delivered from
+        // the current version; that version's placement is cut to a reference beside it, and the
+        // superseded version is never delivered whole.
+        if name == "step-older-version" {
+            let step = composition
+                .components
+                .iter()
+                .position(|c| c.activity.is_some())
+                .expect("the step is delivered");
+            let current = composition.components[step].source_id.clone();
+            for (c, d) in composition.components.iter().zip(&deliveries) {
+                let level = json_of(&compose::recorded(d))["level"].clone();
+                if c.activity.is_some() {
+                    continue;
+                }
+                if c.source_id == current {
+                    assert_eq!(level, "reference", "{name}: the whole Workflow beside its step");
+                } else {
+                    assert_ne!(c.source_kind, "workflow", "{name}: another version delivered");
+                }
+            }
+            assert!(
+                composition.components.iter().any(|c| c.source_id == current && c.activity.is_none()),
+                "{name}: the placement reaches the current version"
+            );
+        }
         let mut want = expected.clone();
         want.as_object_mut().unwrap().remove("args");
         // Python's `about` is whatever the body holds; an absent one is "".

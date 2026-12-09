@@ -11,18 +11,22 @@ nothing says its condition holds -- the condition in one line, or a reference
 to where the full text stands.
 
 WHAT THIS NEVER DOES. The authoritative text is never rewritten, abbreviated
-or summarised. A conditional delivery states the condition and where the
-material is read in full (`resolve`); a reference delivery states that the
-material stands and where it is read; and anything that cannot be represented
-safely in shorthand is delivered in full, exactly as `Composition` renders it.
+or summarised. A conditional delivery states the condition, complete, that
+its applicability to this work is not established, and where the material is
+read in full (`resolve`); a reference delivery states that the material stands
+and where it is read. A placement whose declaration cannot be read (no
+condition, a level nothing recognises, a level or condition that is not text)
+goes by reference with that reason stated on its line -- never full, because
+an unreadable declaration is not a declaration of full delivery.
 Condensation only ever says less WITH A POINTER; it never says something
 different.
 
 AND IT DECIDES NOTHING NEW. Standing and supersession are resolved by
 `compose` before a component reaches this module, so a superseded or
-non-standing item is never condensed -- it is never here. Whether a condition
-is met is the knowledge channel's own term overlap (`knowledge.meets`), asked
-of the condition rather than of the corpus. What the owner declared is read
+non-standing item is never condensed -- it is never here. Nothing here establishes
+that a condition applies: the knowledge channel's term overlap
+(`knowledge.meets`), asked of the condition, is kept as evidence (`met_by`)
+and never upgrades a conditional entry to full. What the owner declared is read
 from the placement link's body, where `Conversations.place` wrote it. Pure:
 no I/O beyond the corpus reads it is given.
 """
@@ -37,10 +41,13 @@ from .knowledge import meets
 
 FULL, CONDITIONAL, REFERENCE = "full", "conditional", "reference"
 
-#: HOW MUCH CONDITION A SHORTHAND LINE CAN CARRY. Longer than this is a
-#: paragraph, and a paragraph cut to a line is a summary -- the one thing this
-#: module never produces. Over the limit the material is delivered in full.
+#: THE LONGEST CONDITION THE OWNER'S PLACE DOOR STORES for a new placement. A
+#: legacy condition over it is still delivered complete -- never cut, because
+#: a cut condition is a summary, the one thing this module never produces.
 CONDITION_LIMIT = 240
+
+#: WHY A CONDITIONAL ENTRY STAYS CONDITIONAL.
+NOT_ESTABLISHED = "applicability not established"
 
 #: A CALLER THAT SAYS NOTHING OF THE WORK'S REPOSITORY. `projects` is then not
 #: asked at all, exactly as before; `None` is a stated answer -- the request
@@ -64,6 +71,8 @@ class Delivery:
     met_by: tuple = ()          # the work's words that met the condition
     projects: tuple = ()        # the projects it is written for, when that
                                 # is why it is delivered by reference
+    stated: str | None = None   # why it goes by reference, said on its line,
+                                # when its placement cannot be read
 
 
 def recorded(delivery) -> dict:
@@ -87,8 +96,10 @@ def condense(corp, composition, *, known=(), question=None,
     stands); what does not govern passes through FULL; the Persona being worn
     is always FULL; material named for the work or listed in `known` is FULL;
     otherwise the placement's declared delivery decides, absent meaning FULL;
-    a conditional whose condition `question` meets is FULL; a reference
-    renders only in the closing index line.
+    a conditional stays CONDITIONAL whatever words `question` shares with its
+    condition (kept as `met_by`, evidence only); an unreadable declaration is
+    a REFERENCE with its reason stated; a plain reference renders only in the
+    closing index line.
 
     `repository` is the request's declared repository (None: it declares
     none). Given, governing material whose own `projects` field does not
@@ -128,7 +139,9 @@ def rendered_pieces(deliveries) -> list[tuple[str, str | None]]:
     composed = Composition(tuple(d.component for d in deliveries), (), ())
     pieces = []
     for d in deliveries:
-        if d.level == REFERENCE and d.projects:
+        if d.level == REFERENCE and d.stated:
+            pieces.append((_stated_line(d), None))
+        elif d.level == REFERENCE and d.projects:
             pieces.append((_projects_line(d), None))
         elif d.level == REFERENCE:
             pieces.append((_index_entry(d), REFERENCE_GROUP))
@@ -225,31 +238,34 @@ def _delivery(corp, c, governs, known, question, repository=UNSTATED) -> Deliver
         # The condition is the link's `when`, else the entry's own
         # applicability field (Discipline/Workflow `about`, "When it
         # applies"), which the component already carries.
-        condition = declared.get("when") or c.about or ""
+        when = declared.get("when")
+        if when and not isinstance(when, str):
+            return _stated(c, "its placement records a condition that is not "
+                              "text")
+        condition = when or c.about or ""
         if not condition.strip():
-            return Delivery(c, FULL, None,
-                            "placed conditional, but no condition is recorded "
-                            "to state, so it is delivered in full")
-        if len(condition) > CONDITION_LIMIT:
-            return Delivery(c, FULL, condition,
-                            f"its condition is longer than {CONDITION_LIMIT} "
-                            f"characters and cannot be represented safely in "
-                            f"shorthand, so it is delivered in full")
-        # 6. A CONDITION KNOWN TO APPLY TO THIS WORK is no condition at all,
-        # for this run.
+            return _stated(c, "its placement is conditional but records no "
+                              "condition to state")
+        # 6. OVERLAP IS EVIDENCE, NEVER PROOF: the condition is stated
+        # complete, applicability stays unestablished, and the words the
+        # work shares with it are kept for the record.
         words = meets(question, condition) if question else []
-        if words:
-            return Delivery(c, FULL, condition,
-                            "the question meets its condition, so the "
-                            "condition is known to apply and it is delivered "
-                            "in full", tuple(words))
-        return Delivery(c, CONDITIONAL, condition,
-                        "placed conditional, and nothing says its condition "
-                        "applies to this work")
-    # A DECLARED LEVEL NOTHING RECOGNISES reads as none: full, never a guess.
-    return Delivery(c, FULL, None,
-                    f"its placement declares a delivery nothing recognises "
-                    f"({level!r}), so it is delivered in full")
+        return Delivery(c, CONDITIONAL, condition, NOT_ESTABLISHED,
+                        tuple(words))
+    # A DECLARED LEVEL NOTHING RECOGNISES is never read as full: by reference,
+    # reason stated.
+    if not isinstance(level, str):
+        return _stated(c, "its placement declares a delivery level that is "
+                          "not text")
+    return _stated(c, f"its placement declares a delivery nothing recognises "
+                      f"({level!r})")
+
+
+def _stated(c, reason) -> Delivery:
+    """By reference, with the reason the run is told on the line."""
+    return Delivery(c, REFERENCE, None,
+                    f"{reason}, so it is delivered by reference with that "
+                    f"stated", stated=reason)
 
 
 def _projects_of(corp, ref) -> tuple:
@@ -298,16 +314,35 @@ def _out_of_projects(corp, c, repository, question) -> Delivery | None:
                     why + ", so it is delivered by reference", (), projects)
 
 
-def _projects_line(d: Delivery) -> str:
-    """The line material written for other projects renders as: its name, its
-    own one-line `about` where that fits a line, the projects, and where to
-    read it. Nothing of its text."""
-    c = d.component
+def _lead(c) -> str:
+    """The name a by-reference line opens with, and its own one-line `about`
+    where that fits a line."""
     about = " ".join((c.about or "").split())
     lead = c.title or str(c.source_id)
     # A Kind with a `form` already titles it "name — about" (`Component.title`).
     if about and len(about) <= CONDITION_LIMIT and about not in lead:
         lead += f" — {about}"
+    return lead
+
+
+def _stated_line(d: Delivery) -> str:
+    """The line material whose placement cannot be read renders as: its name,
+    why it goes by reference, that applicability is not established, and
+    where to read it. Nothing of its text."""
+    c = d.component
+    return (f"[governs · {c.source_kind} · by reference] {_lead(c)}. Delivered "
+            f"by reference because {d.stated}: whether it applies to this work "
+            f"is not established; if it may, read it in full with "
+            f"resolve(\"{c.source_id}\") before acting under it. "
+            f"(reference: {c.source_id})")
+
+
+def _projects_line(d: Delivery) -> str:
+    """The line material written for other projects renders as: its name, its
+    own one-line `about` where that fits a line, the projects, and where to
+    read it. Nothing of its text."""
+    c = d.component
+    lead = _lead(c)
     return (f"[governs · {c.source_kind} · by reference] {lead}. Written for "
             f"{', '.join(d.projects)}, which this work is not shown to be; if "
             f"it is, read it in full with resolve(\"{c.source_id}\") before "
@@ -316,14 +351,16 @@ def _projects_line(d: Delivery) -> str:
 
 def _conditional_line(d: Delivery) -> str:
     """The one line a conditional delivery renders as. The format is fixed:
-    what it is, its condition verbatim, and how to read the full text before
+    what it is, its condition verbatim and complete, that its applicability
+    to this work is not established, and how to read the full text before
     acting under it."""
     c = d.component
     # UNTITLED MATERIAL (a rule) GETS NO TITLE, not one cut from its words: a
     # truncated first line would be a paraphrase of the authoritative text.
     lead = f"{c.title} — applies" if c.title else "Applies"
     return (f"[governs · {c.source_kind} · conditional] {lead} "
-            f"when: {d.condition}. Read it in full with "
+            f"when: {d.condition}. Whether it applies to this work is not "
+            f"established; if it may, read it in full with "
             f"resolve(\"{c.source_id}\") before acting under it. "
             f"(reference: {c.source_id})")
 

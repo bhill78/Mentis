@@ -251,6 +251,14 @@ fn steps(ids: &Value) -> Vec<Value> {
             "at":T0+18.97,
             "ids":["ent-7e9brain00005","opr-7e9brain00006"]
         }),
+        // A new placement's condition is at most 240 characters (delivery-fix F3), as Python's.
+        json!({
+            "path":format!("/api/entries/{established_rule}/place"),
+            "body":{"attributed_to":owner,"whole_brain":true,"delivery":"conditional",
+                    "when":"w".repeat(241),"because":"too long a condition"},
+            "at":T0+18.971,
+            "ids":[]
+        }),
         json!({
             "path":format!("/api/entries/{established_rule}/unplace"),
             "body":{"attributed_to":owner,"whole_brain":true,"because":"end every placement"},
@@ -752,7 +760,34 @@ fn entry_act_refusals_persona_carry_forward_and_topic_edits_are_equal_to_python(
     ] {
         script.push(numbered(script.len(), path, body));
     }
+    // delivery-fix F1: predecessors placed at one place at different levels refuse the revision
+    // whole; one placed conditionally is revised with its level and condition carried.
+    let levelled = ids["levelled"].as_str().unwrap().to_owned();
+    let levelled_other = ids["levelled_other"].as_str().unwrap().to_owned();
+    let clash = script.len();
+    for (path, body) in [
+        (
+            format!("/api/entries/{levelled}/revise"),
+            json!({"attributed_to":owner,"because":"merge them",
+                   "body":{"text":"Measure, merged."},"also_replaces":[levelled_other]}),
+        ),
+        (
+            format!("/api/entries/{levelled}/revise"),
+            json!({"attributed_to":owner,"because":"sharper",
+                   "body":{"text":"Measure with a sharper level."}}),
+        ),
+    ] {
+        script.push(numbered(script.len(), path, body));
+    }
     let answers = compared(&dir, &base, &script);
+    assert!(
+        answers[clash]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("different delivery levels or conditions")),
+        "{}",
+        answers[clash]
+    );
+    assert!(answers[clash + 1]["revision"].is_string(), "{}", answers[clash + 1]);
     let wrote = |path: &str, field: &str| {
         script.iter().zip(&answers).any(|(step, answer)| {
             step["path"].as_str().unwrap().ends_with(path) && !answer[field].is_null()

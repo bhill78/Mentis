@@ -13,10 +13,11 @@ scripted):
      whose Workflow was only NAMED (no placement) carries its step, resumed
      or not.
   7. a resume is matched against the words of the post the request was asked
-     on, not the generated "Resuming the work..." text, so a Workflow that
-     reaches the work only through the whole-Brain conditional placement is
-     delivered in full on the resume as on the first run. A first dispatch
-     is matched against its work text exactly as before.
+     on, not the generated "Resuming the work..." text. Since delivery-fix F4
+     a match never delivers a conditionally placed Workflow in full: it stays
+     a conditional line on the first run and on the resume alike, and the
+     words that overlap its condition are recorded (`met_by`) as evidence. A
+     first dispatch is matched against its work text exactly as before.
 """
 
 from __future__ import annotations
@@ -302,8 +303,19 @@ def test_a_child_delegated_by_activity_from_a_named_workflow_keeps_its_step(
 
 # -- item 7: a resume is matched against the request's own words ---------------
 
-def test_a_resume_of_conditionally_placed_work_gets_the_workflow_in_full(
+def _placed_row(world, wf):
+    """What the newest delivery record says of the placed Workflow."""
+    row = max(world["state"].corpus.deliveries(), key=lambda d: d["at"])
+    return next(x for x in row["behavioural_sources"] if x["source_id"] == wf)
+
+
+def test_a_resume_of_conditionally_placed_work_is_matched_against_the_request(
         world, door):
+    """Changed deliberately (delivery-fix F4): the resume used to get the
+    Workflow in full because the request's words met its condition. It now
+    gets the conditional line on both runs; the request's words, not the
+    resume text, are still what the condition is matched against, and the
+    match is recorded as evidence."""
     from mentis.conversation.knowledge import meets
     cv = world["cv"]
     wf = _workflow(world)
@@ -316,24 +328,30 @@ def test_a_resume_of_conditionally_placed_work_gets_the_workflow_in_full(
     door["calls"].append([{"participant": bob, "work": "a part",
                            "return_to_me": True}])
     _run_sent(world, parent)
-    assert WF_TEXT in door["ran"][-1]["prompt"], "the first run met the condition"
+    first = door["ran"][-1]["prompt"]
+    assert WF_TEXT not in first, "overlap upgraded a conditional Workflow"
+    assert f'resolve("{wf}")' in first and "not established" in first
     (child,) = _children(cv, parent)
     _run_sent(world, child)
     spec, _ = _run_sent(world, parent)
-    # the generic resume text does not meet the condition on its own: before
-    # this was matched against the request's words, this run got a pointer
+    # the generic resume text does not meet the condition on its own
     assert spec["work"].startswith("Resuming the work")
     assert not meets(spec["work"], WHEN)
     prompt = door["ran"][-1]["prompt"]
-    assert WF_TEXT in prompt, "the resumed run dropped the Workflow"
+    assert WF_TEXT not in prompt
     assert spec.get("question") == f"{PARSER} [[hand-on]]"
+    row = _placed_row(world, wf)
+    assert row["level"] == "conditional"
+    assert row["level_why"] == "applicability not established"
+    assert set(row["met_by"]) >= {"parser"}, "matched against the request"
     # the run is still told the resume text, unchanged
     assert spec["work"] in prompt
 
 
 def test_a_first_dispatch_is_matched_against_its_work_as_before(world, door):
     """No `question` on an ordinary first dispatch: what it is told is what
-    it is matched against, whatever the post's own words say."""
+    it is matched against, whatever the post's own words say. Since
+    delivery-fix F4 the match is recorded, never delivered as full text."""
     cv = world["cv"]
     wf = _workflow(world)
     _place_conditionally(world, wf)
@@ -342,10 +360,14 @@ def test_a_first_dispatch_is_matched_against_its_work_as_before(world, door):
     met = _ask(world, cid, "hello there", work=PARSER)["expectations"][0]
     spec, _ = _run_sent(world, met)
     assert "question" not in spec
-    assert WF_TEXT in door["ran"][-1]["prompt"]
+    assert WF_TEXT not in door["ran"][-1]["prompt"]
+    row = _placed_row(world, wf)
+    assert row["level"] == "conditional" and row.get("met_by")
     # the post's words meet the condition; the work does not
     unmet = _ask(world, cid, PARSER, work="say hello")["expectations"][0]
     spec, _ = _run_sent(world, unmet)
     assert "question" not in spec
     assert WF_TEXT not in door["ran"][-1]["prompt"]
+    row = _placed_row(world, wf)
+    assert row["level"] == "conditional" and "met_by" not in row
     assert cv.governed_named(met) == [] and cv.governed_named(unmet) == []

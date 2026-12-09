@@ -331,48 +331,17 @@ fn note_digest(text: &str) -> Py {
 }
 
 /// A run's `delivery_plan`: what it was composed to be given, decided before its session opens.
-/// `composed` is the governance composition (`None`: composition failed and the governing
-/// material was rendered from the admission's own read, `mode: fallback`); `question` the words
-/// governance was composed for (recorded as a digest); `cuts` what prompt assembly shortened.
+/// `composed` is the governance composition (a composition that fails refuses the start, F5, so
+/// there is no other mode); `question` the words governance was composed for (recorded as a
+/// digest); `cuts` what prompt assembly shortened.
 pub fn delivery_plan(
-    composed: Option<&super::governance::Composed>,
+    composed: &super::governance::Composed,
     authored: &Authored,
     question: &str,
     prompt: &super::prompt::Composition,
 ) -> Py {
-    let mut plan = match composed {
-        Some(composed) => composed.plan.clone(),
-        None => pyjson::dict([
-            ("components", Py::List(Vec::new())),
-            ("withheld", Py::List(Vec::new())),
-            ("conflicts", Py::None),
-            ("knowledge_unread", Py::None),
-            ("placement_links", Py::List(Vec::new())),
-            ("cuts", Py::Dict(Vec::new())),
-            ("references", Py::List(Vec::new())),
-        ]),
-    };
-    plan.set(
-        "mode",
-        Py::str(if composed.is_some() {
-            "composed"
-        } else {
-            "fallback"
-        }),
-    );
-    if composed.is_none() {
-        plan.set(
-            "fallback_ids",
-            Py::List(
-                authored
-                    .governing
-                    .iter()
-                    .filter(|c| c.governs)
-                    .map(|c| Py::str(&c.id))
-                    .collect(),
-            ),
-        );
-    }
+    let mut plan = composed.plan.clone();
+    plan.set("mode", Py::str("composed"));
     // The cuts prompt assembly made, beside composition's; those not counted at their source are
     // null (see impl\O\CUT-AUDIT.md).
     let mut cuts = plan.get("cuts").cloned().unwrap_or(Py::Dict(Vec::new()));
