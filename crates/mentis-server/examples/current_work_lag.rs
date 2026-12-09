@@ -1,11 +1,12 @@
 //! MEASUREMENT ONLY: how far the kept current work falls behind the record while agents work, on a
 //! COPY of a Brain (never a live one: it writes).
 //!
-//!     cargo run --release -p mentis-server --example current_work_lag -- --copy-ok <brain copy> [speed] < replay.json
+//!     cargo run --release -p mentis-server --example current_work_lag -- --copy-ok [--scratch-root <dir>] <brain copy> [speed] < replay.json
 //!
-//! It refuses without `--copy-ok`, and always refuses a live environment's Brain: one under an
-//! environment root (`Mentis-env`, `%LOCALAPPDATA%\Mentis`) or one a server has said it serves
-//! (`.mentis.serve.json`). A copy made with the SQLite backup API carries none of these.
+//! It refuses without `--copy-ok`, and writes only a Brain COPY inside the OS temporary directory
+//! or inside the scratch root named (itself under no environment root): every other path is
+//! refused, whatever serves it. It also refuses one under an environment root (`Mentis-env`,
+//! `%LOCALAPPDATA%\Mentis`) or one a server has said it serves (`.mentis.serve.json`).
 //!
 //! It opens no file by path of its own: the Brain only through the record's doors (`Brain::open`,
 //! `Writer::open`), the replay from its standard input.
@@ -105,7 +106,29 @@ fn main() {
         std::process::exit(2);
     }
     args.next();
+    let mut scratch = std::env::temp_dir();
+    if args.peek().map(String::as_str) == Some("--scratch-root") {
+        args.next();
+        scratch = PathBuf::from(args.next().expect("a scratch root"));
+        if let Some(why) = live(&scratch) {
+            eprintln!("refused: the scratch root: {why}");
+            std::process::exit(2);
+        }
+    }
     let root = PathBuf::from(args.next().expect("a Brain COPY's directory"));
+    // ONLY A COPY IN SCRATCH: inside the scratch root, never the root itself
+    let inside = match (std::fs::canonicalize(&scratch), std::fs::canonicalize(&root)) {
+        (Ok(scratch), Ok(full)) => full != scratch && full.starts_with(&scratch),
+        _ => false,
+    };
+    if !inside {
+        eprintln!(
+            "refused: {} is not a Brain copy inside {} (the OS temporary directory, or --scratch-root)",
+            root.display(),
+            scratch.display()
+        );
+        std::process::exit(2);
+    }
     if let Some(why) = live(&root) {
         eprintln!("refused: {why}; only a copy outside every environment is written");
         std::process::exit(2);

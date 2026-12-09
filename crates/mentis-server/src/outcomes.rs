@@ -1022,9 +1022,14 @@ fn newest_verdict(
             {
                 continue;
             }
+            // A VERDICT THE RECORD CAN'T WORD is Python's to word only where it could be about
+            // this work: exactly as wide as what this item depends on (review round 2, R2-F1)
             let targets = match &held.targets {
                 Ok(targets) => targets,
-                Err(why) => return fwd(why),
+                Err(why) if held.potential.as_ref().is_none_or(|p| p.contains(&work.id)) => {
+                    return fwd(why);
+                }
+                Err(_) => continue,
             };
             if !targets.contains(&work.id) {
                 continue;
@@ -1103,7 +1108,16 @@ fn could_verify(rec: &mut Rec<'_, '_>, verdict: &Act) -> R<Option<Vec<String>>> 
         .or(verdict.caused_by.as_deref())
         .map(str::to_owned);
     let Some(review) = rec.expectation(request.as_deref())? else {
-        return Ok(Some(Vec::new()));
+        // A REQUEST NAMED BUT NOT IN THE RECORD (yet: a verdict written before it) can't say what
+        // it reviews; the reading depends on it, so its coming projects again what asked (R2-F2).
+        // One that is in the record and isn't a request never will be
+        return Ok(match request.filter(|r| !r.is_empty()) {
+            Some(r) if rec.act(Some(&r))?.is_none() => {
+                rec.depend_on(&r);
+                None
+            }
+            _ => Some(Vec::new()),
+        });
     };
     let potential = (|| -> R<Vec<String>> {
         let declared = review

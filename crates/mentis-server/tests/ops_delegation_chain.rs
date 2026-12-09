@@ -1011,6 +1011,10 @@ fn a_run_event_projects_again_only_the_items_whose_runs_are_open() {
     );
 }
 
+fn magnet_of() -> &'static str {
+    "ent-magnet"
+}
+
 fn sorted(ids: &[&String]) -> Vec<String> {
     let mut out: Vec<String> = ids.iter().map(|i| (*i).clone()).collect();
     out.sort();
@@ -1094,4 +1098,165 @@ fn a_run_event_projects_the_same_however_much_met_and_reviewed_work_there_is() {
     }
     assert_eq!(counted[0].1, counted[1].1, "projected again per run event, by n: {counted:?}");
     assert!(counted[0].1.iter().all(|k| *k <= 2), "{counted:?}");
+}
+
+/// REVIEW ROUND 2: what kept projects again stays what a rebuild holds when a verdict's review
+/// turns to one the record can't word (R2-F1), when a verdict is recorded before its request
+/// (R2-F2), and when a delegation's `about` isn't a list (R2-F3) -- each re-projecting exactly the
+/// items whose words can change.
+#[test]
+fn unwordable_verdicts_early_verdicts_and_odd_delegations_stay_a_rebuild() {
+    let mut c = Chain::new("round2", true);
+    let owner = c.owner.clone();
+    let (caretaker, reviewer, dewey) = ("ent-caretaker", "ent-reviewer", "ent-dewey");
+    c.ctx.current_work.refresh(&*c.ctx.record).unwrap();
+    let work = c.request(&owner, caretaker, None, "Build the thing");
+    let w = c.start(caretaker, &work);
+    let review = c.delegate(caretaker, reviewer, &work, &w, "Review the thing");
+    claimed_and_met(&mut c, caretaker, &work, &w);
+    c.end(caretaker, &w);
+    let r = c.start(reviewer, &review);
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: reviewer.into(),
+        act: "review-verdict".into(),
+        execution: Some(r.1.clone()),
+        caused_by: Some(review.clone()),
+        about: Some(Py::List(vec![Py::str(&review)])),
+        detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+        ..ActRecord::default()
+    });
+    c.end(reviewer, &r);
+    // for R2-F3 below: met work reviewed by a request delegated under ANOTHER request, which
+    // declares the work it reviews; the work reads that review's Persona through the delegations
+    // under the other request, and nothing else of it
+    let work2 = c.request(&owner, caretaker, None, "Build the other thing");
+    let w2 = c.start(caretaker, &work2);
+    claimed_and_met(&mut c, caretaker, &work2, &w2);
+    c.end(caretaker, &w2);
+    let host = c.request(&owner, magnet_of(), None, "Coordinate the reviews");
+    let h = c.start(magnet_of(), &host);
+    let review2 = c.id("opr");
+    let turn2 = c.id("ent-turn");
+    c.act(ActRecord {
+        id: review2.clone(),
+        actor: magnet_of().into(),
+        act: "expectation-recorded".into(),
+        turn: Some(turn2),
+        caused_by: Some(host.clone()),
+        about: Some(Py::List(vec![Py::str(reviewer)])),
+        detail: Some(
+            pyjson::loads(
+                &json!({"expects": "result", "request": "Review the other thing",
+                        "repository": {"review_of": work2}})
+                .to_string(),
+            )
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    });
+    let rr = c.start(reviewer, &review2);
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: reviewer.into(),
+        act: "review-verdict".into(),
+        execution: Some(rr.1.clone()),
+        caused_by: Some(review2.clone()),
+        about: Some(Py::List(vec![Py::str(&review2)])),
+        detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+        ..ActRecord::default()
+    });
+    c.end(reviewer, &rr);
+    c.end(magnet_of(), &h);
+    let other = c.request(&owner, dewey, None, "Unrelated work");
+    let o = c.start(dewey, &other);
+    claimed_and_met(&mut c, dewey, &other, &o);
+    c.end(dewey, &o);
+    step(&c, "reviewed work and unrelated met work", &[], None);
+
+    // R2-F1: a later delegation names the review with a Persona the record can't word. Only the
+    // work it could verify (and the review) is worded otherwise; the unrelated met work is not
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: caretaker.into(),
+        act: "work-delegated".into(),
+        execution: Some(w.1.clone()),
+        caused_by: Some(work.clone()),
+        about: Some(Py::List(vec![Py::str(&review)])),
+        detail: Some(pyjson::loads(&json!({"persona": {"odd": 1}}).to_string()).unwrap()),
+        ..ActRecord::default()
+    });
+    assert_eq!(reprojected(&c), sorted(&[&work, &review]), "a review the record can't word");
+    step(&c, "a review the record can't word", &[], None);
+
+    // R2-F2: a verdict recorded before its request can't say what it verifies: every work that
+    // asks is projected again, and again when the request is recorded
+    let early = c.id("opr");
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: reviewer.into(),
+        act: "review-verdict".into(),
+        caused_by: Some(early.clone()),
+        about: Some(Py::List(vec![Py::str(&early)])),
+        detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+        ..ActRecord::default()
+    });
+    assert_eq!(
+        reprojected(&c),
+        sorted(&[&work, &work2, &other]),
+        "a verdict before its request"
+    );
+    step(&c, "a verdict before its request", &[], None);
+    let turn = c.id("ent-turn");
+    c.act(ActRecord {
+        id: early.clone(),
+        actor: owner.clone(),
+        act: "expectation-recorded".into(),
+        turn: Some(turn),
+        about: Some(Py::List(vec![Py::str(reviewer)])),
+        detail: Some(
+            pyjson::loads(
+                &json!({"expects": "result", "request": "Review it after all",
+                        "repository": {"review_of": other}})
+                .to_string(),
+            )
+            .unwrap(),
+        ),
+        ..ActRecord::default()
+    });
+    // (the reviewed work is Python's to word since R2-F1's step -- its own review can't be worded
+    // -- so it stops at that verdict and reads no further: nothing of the early one's moves it)
+    assert_eq!(
+        reprojected(&c),
+        sorted(&[&work2, &other, &early]),
+        "its request, recorded after it"
+    );
+    step(&c, "its request, recorded after it", &[], None);
+
+    // R2-F3: a delegation under the other request whose `about` is not a list -- here an object,
+    // which no id can be read from -- is placed by its parent (`about-odd:`) as well as by its
+    // parent's own readers. What reads the delegations under it is worded as a rebuild words it:
+    // the request and its review; the met work is not (a review that declares what it reviews
+    // is a review whatever Persona it wears, so its Persona is not read)
+    let id = c.id("opr");
+    c.act(ActRecord {
+        id,
+        actor: caretaker.into(),
+        act: "work-delegated".into(),
+        execution: Some(h.1.clone()),
+        caused_by: Some(host.clone()),
+        about: Some(pyjson::dict([("child", Py::str(&review2))])),
+        detail: Some(pyjson::dict([("persona", Py::None)])),
+        ..ActRecord::default()
+    });
+    assert_eq!(
+        reprojected(&c),
+        sorted(&[&host, &review2]),
+        "a delegation whose about isn't a list"
+    );
+    step(&c, "a delegation whose about isn't a list", &[], None);
 }

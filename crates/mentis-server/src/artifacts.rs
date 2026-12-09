@@ -908,8 +908,13 @@ impl<'t, 's> Rec<'t, 's> {
     /// later names it -- never on all of `parent`'s acts, which it is handed and which hold
     /// `parent`'s runs. Reading them as children made every item that asked (and, through the
     /// review verdicts' index, every met item) move with `parent`'s runs (ops-model-lag review 1).
+    ///
+    /// A delegation whose `about` is not a list (a single value, anything else) is read as the
+    /// rebuild reads it -- it forwards -- and is placed by its parent as `about-odd:<parent>`
+    /// (`current_work::item_refs`), which this read depends on (review round 2, R2-F3).
     pub(crate) fn delegations_of(&mut self, parent: &str, child: &str) -> R<Vec<Act>> {
         self.depends.insert(child.to_owned());
+        self.depends.insert(format!("about-odd:{parent}"));
         let under = match self.children.get(parent) {
             Some(held) => held.clone(),
             None => self.acts_shared(0, ACTS_CAUSED_BY, parent)?,

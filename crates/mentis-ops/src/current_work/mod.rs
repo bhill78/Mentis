@@ -918,9 +918,28 @@ fn item_refs(
         push(Some(&a.id), &mut out);
         push(a.turn.as_deref(), &mut out);
         push(a.execution.as_deref(), &mut out);
-        if let Some(about) = a.about().ok().and_then(|about| about.items()) {
-            for item in about {
-                push(item.string().ok().flatten().as_deref(), &mut out);
+        match a.about() {
+            Ok(about) => match about.items() {
+                Some(items) => {
+                    for item in items {
+                        push(item.string().ok().flatten().as_deref(), &mut out);
+                    }
+                }
+                // AN `about` THAT ISN'T A LIST: by its value where that is an id, and by its
+                // parent as `about-odd:<parent>`, which what reads its parent's delegations
+                // depends on (`Rec::delegations_of`)
+                None if !about.is_null() => {
+                    push(about.string().ok().flatten().as_deref(), &mut out);
+                    if let Some(parent) = a.caused_by.as_deref().filter(|p| !p.is_empty()) {
+                        out.push(format!("about-odd:{parent}"));
+                    }
+                }
+                None => {}
+            },
+            Err(_) => {
+                if let Some(parent) = a.caused_by.as_deref().filter(|p| !p.is_empty()) {
+                    out.push(format!("about-odd:{parent}"));
+                }
             }
         }
         if let Ok(detail) = a.detail_object() {
