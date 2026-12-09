@@ -691,6 +691,7 @@ def execution_sheet(brain, execution) -> dict:
     """
     corpus = brain.primary
     records = corpus.deliveries(execution=execution)
+    observed = _observed(corpus, execution)
     if not records:
         return {
             "execution": execution, "record": "absent",
@@ -698,8 +699,7 @@ def execution_sheet(brain, execution) -> dict:
             "why": "no delivery record names this execution, so what it "
                    "received is not held. That is absent, not empty.",
             "persona": _persona_answer(records),
-            "rendered_payload": _unknown_payload(),
-            "model": _unknown_model(),
+            **observed,
         }
     groups = {g: [] for g in GROUPS}
     total = 0
@@ -715,6 +715,9 @@ def execution_sheet(brain, execution) -> dict:
                 # THE OTHER PLACEMENT THAT WOULD HAVE CARRIED IT, delivered
                 # once. Absent where there was one reason.
                 **({"also": s["also"]} if s.get("also") else {}),
+                # THE LEVEL IT CROSSED AT, AND WHAT IT RENDERED AS, as the
+                # record stored them (`condense.recorded`, `rendered_record`).
+                **{k: s[k] for k in _STORED_LEVEL if k in s},
                 # Invocation-scoped material has no durable identity, so there
                 # is nothing to open and nothing to quote. Said, not implied.
                 "durable": s.get("source_id") is not None,
@@ -736,9 +739,98 @@ def execution_sheet(brain, execution) -> dict:
                 "execution received none. That is empty, not absent."
                 if total == 0 else None),
         "persona": _persona_answer(records),
-        "rendered_payload": _unknown_payload(),
-        "model": _unknown_model(),
+        **observed,
     }
+
+
+#: What a delivery row stores of its level and rendering, shown as stored.
+_STORED_LEVEL = ("level", "level_why", "condition", "met_by", "rendered_chars",
+                 "rendered_sha256", "group")
+
+#: What a whole-payload digest proves, said wherever one is shown.
+PAYLOAD_PROVES = ("the digest of the exact text handed to the runtime's "
+                  "transport: it proves equality to a separately obtained "
+                  "copy, not that the runtime received, kept or read it")
+
+_RUN_ACTS = ("execution-started", "prompt-sent", "result-returned",
+             "delivery-failed")
+
+
+def _observed(corpus, execution) -> dict:
+    """WHAT THE RECORD SAYS WAS SENT (delivery observability, O1/O2, A-1):
+    from the run's start (`delivery_plan`), its `prompt-sent` receipt and its
+    end act. `sent` is `sent` (a receipt exists), `send-failed` (the end says
+    the transport refused the prompt), `uncertain` (an end and no receipt:
+    the receipt write failed, or recovery ended the run), `planned` (a start
+    only) or `unknown` (no start act names this execution). The payload is
+    known only from a receipt: older runs stay unknown."""
+    acts = [a for a in corpus.operational(execution=execution)
+            if a.get("act") in _RUN_ACTS] if execution else []
+    starts = [a for a in acts if a.get("act") == "execution-started"]
+    if not starts:
+        return {"sent": "unknown", "rendered_payload": _unknown_payload(),
+                "plan": None, "retrieval": None, "model": _unknown_model()}
+    start = starts[-1]
+    mine = [a for a in acts if a.get("caused_by") == start["id"]]
+    receipts = [a for a in mine if a.get("act") == "prompt-sent"]
+    ends = [a for a in mine
+            if a.get("act") in ("result-returned", "delivery-failed")]
+    receipt = receipts[-1] if receipts else None
+    end = ends[-1] if ends else None
+    told = (receipt or {}).get("detail") or {}
+    ended = (end or {}).get("detail") or {}
+    if receipt is not None:
+        sent = "sent"
+    elif end is not None and (ended.get("sent_digest") or {}).get(
+            "transport") == "refused":
+        sent = "send-failed"
+    elif end is not None:
+        sent = "uncertain"
+    else:
+        sent = "planned"
+    if receipt is not None:
+        sections = []
+        for span in told.get("manifest") or ():
+            label = span.get("label") if isinstance(span, dict) else None
+            if label is not None and label not in sections:
+                sections.append(label)
+        payload = {"known": True, "payload": told.get("payload"),
+                   "sha256": told.get("sha256"), "bytes": told.get("bytes"),
+                   "chars": told.get("chars"), "sections": sections,
+                   "manifest_ok": told.get("manifest_ok"),
+                   "receipt": receipt["id"], "proves": PAYLOAD_PROVES}
+    else:
+        payload = _unknown_payload()
+    plan = ((start.get("detail") or {}).get("delivery_plan"))
+    if isinstance(plan, dict):
+        components = plan.get("components") or []
+        levels = {"full": 0, "conditional": 0, "reference": 0}
+        for c in components:
+            level = c.get("level") if isinstance(c, dict) else None
+            if level in levels:
+                levels[level] += 1
+        plan = {"mode": plan.get("mode"), "components": len(components),
+                "levels": levels, "withheld": len(plan.get("withheld") or []),
+                "conflicts": plan.get("conflicts"),
+                "knowledge_unread": plan.get("knowledge_unread"),
+                "cuts": plan.get("cuts")}
+    else:
+        plan = None
+    if end is not None:
+        retrieval = ended.get("retrieval")
+    else:
+        retrieval = {"known": False,
+                     "why": "the run has no end act: what it retrieved is "
+                            "written only at its end, so it is not held"}
+    model = ({"known": True, "model": told["model"], "from": "prompt-sent"}
+             if told.get("model") else _unknown_model())
+    return {"sent": sent, "rendered_payload": payload, "plan": plan,
+            "retrieval": retrieval, "model": model}
+
+
+def _sent_payload(corpus, execution) -> dict:
+    """A delivery row's `rendered_payload`: known from its run's receipt."""
+    return _observed(corpus, execution)["rendered_payload"]
 
 
 def _unknown_payload() -> dict:
@@ -887,6 +979,10 @@ def deliveries_naming(brain, entry_ids, *, conversation=None, limit=50) -> dict:
         }
 
     returned = matched[:limit]
+    # WHAT WAS SENT, from each returned row's run receipt (`_observed`): only
+    # for the rows handed back, so a much-delivered item costs no more.
+    for r in returned:
+        r["rendered_payload"] = _sent_payload(corpus, r["execution"])
     return {
         "question": "which deliveries name these items",
         "entries": asked,

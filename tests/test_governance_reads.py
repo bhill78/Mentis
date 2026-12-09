@@ -676,3 +676,75 @@ def test_the_change_feed_advertises_only_acts_it_selects(world):
     got = get(world, "/api/governance/since", {"participant": world["owner"]})
     assert "supersession-proposed" in got["changed"]["vocabulary"]
     assert set(got["changed"]["vocabulary"]) == set(gov.GOVERNANCE_ACTS)
+
+
+# -- delivery observability (O2, A-1): what the record says was sent ----------
+
+def _run_acts(world, *, receipt=False, end=None, plan=None):
+    """One execution with a start, and optionally its `prompt-sent` and end."""
+    cv = world["cv"]
+    ex = cv.begin_execution(participant=world["agent"],
+                            conversation=world["conv"], runtime="claude")
+    start = cv.record_act(actor=world["agent"], act="execution-started",
+                          conversation=world["conv"], execution=ex.reference,
+                          runtime="claude",
+                          detail={"delivery_plan": plan} if plan else None)
+    if receipt:
+        cv.record_act(actor="mentis", act="prompt-sent",
+                      conversation=world["conv"], execution=ex.reference,
+                      runtime="claude", caused_by=start, about=[start],
+                      detail={"payload": "full", "sha256": "a" * 64,
+                              "bytes": 12, "chars": 11, "manifest_ok": True,
+                              "model": "m-1",
+                              "manifest": [{"label": "task"},
+                                           {"label": "split"},
+                                           {"label": "closing"}]})
+    if end is not None:
+        cv.record_act(actor=world["agent"], act=end[0],
+                      conversation=world["conv"], execution=ex.reference,
+                      runtime="claude", caused_by=start, detail=end[1])
+    comp = cv.compose(conversation=world["conv"], participant=world["agent"],
+                      request="do the thing")
+    cv.record_delivery(ex, comp, mechanism="stub")
+    cv.end_execution(ex.reference)
+    return ex.reference
+
+
+def test_a_receipt_makes_the_payload_known_by_its_digest_and_sections(world):
+    plan = {"mode": "composed",
+            "components": [{"level": "full"}, {"level": "reference"}],
+            "withheld": [{"reason": "x"}], "conflicts": 0,
+            "knowledge_unread": False, "cuts": {"closing_checklist": 2}}
+    ref = _run_acts(world, receipt=True, plan=plan,
+                    end=("result-returned", {"retrieval": {"calls": 2}}))
+    got = get(world, "/api/governance/execution", {"execution": ref})
+    assert got["sent"] == "sent"
+    payload = got["rendered_payload"]
+    assert payload["known"] is True and payload["sha256"] == "a" * 64
+    assert payload["sections"] == ["task", "split", "closing"]
+    assert payload["manifest_ok"] is True and "not that the runtime" in payload["proves"]
+    assert got["model"] == {"known": True, "model": "m-1", "from": "prompt-sent"}
+    assert got["plan"]["levels"] == {"full": 1, "conditional": 0, "reference": 1}
+    assert got["plan"]["withheld"] == 1 and got["plan"]["cuts"] == {"closing_checklist": 2}
+    assert got["retrieval"] == {"calls": 2}
+    # No prompt text anywhere in the answer.
+    assert "do the thing" not in str(got)
+
+
+def test_an_end_without_a_receipt_is_uncertain_and_a_refused_send_is_send_failed(world):
+    uncertain = _run_acts(world, end=("delivery-failed", {"terminal": "interrupted"}))
+    got = get(world, "/api/governance/execution", {"execution": uncertain})
+    assert got["sent"] == "uncertain" and got["rendered_payload"]["known"] is False
+    refused = _run_acts(world, end=("delivery-failed",
+                                    {"sent_digest": {"transport": "refused"}}))
+    assert get(world, "/api/governance/execution",
+               {"execution": refused})["sent"] == "send-failed"
+
+
+def test_a_start_alone_is_planned_and_no_start_is_unknown(world):
+    planned = _run_acts(world)
+    got = get(world, "/api/governance/execution", {"execution": planned})
+    assert got["sent"] == "planned"
+    assert got["retrieval"]["known"] is False
+    old = deliver(world)
+    assert get(world, "/api/governance/execution", {"execution": old})["sent"] == "unknown"
