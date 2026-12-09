@@ -8235,7 +8235,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get(CAPABILITY_HEADER):
             return self._artifact_send(
                 403, {"error": "a worker grant authorises /api/worker and "
-                               "nothing else"})
+                               "nothing else; what only the owner does is listed by `orient` as owner_only"})
         if describe:
             d = _artifacts.public(_artifacts.pictured(_artifacts.describe(
                 self.state.corpus, urllib.parse.unquote(ref))))
@@ -8288,7 +8288,7 @@ class _Handler(BaseHTTPRequestHandler):
         send = self._artifact_send
         if self.headers.get(CAPABILITY_HEADER):
             return send(403, {"error": "a worker grant authorises /api/worker "
-                                       "and nothing else"})
+                                       "and nothing else; what only the owner does is listed by `orient` as owner_only"})
         if self.headers.get("X-Mentis-Upload") != "1":
             return send(400, {"error": "missing X-Mentis-Upload"})
         raw = self.headers.get("Content-Length")
@@ -8316,7 +8316,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get(CAPABILITY_HEADER):
             return self._artifact_send(
                 403, {"error": "a worker grant authorises /api/worker and "
-                               "nothing else"})
+                               "nothing else; what only the owner does is listed by `orient` as owner_only"})
         got = _presentation.picture(self.state.corpus.root, sha)
         if got is None:
             return self._artifact_send(404, {"error": "no such picture"})
@@ -8345,7 +8345,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get(CAPABILITY_HEADER):
             return self._send(
                 403, {"error": "a worker grant authorises /api/worker and "
-                             "nothing else",
+                             "nothing else; what only the owner does is listed by `orient` as owner_only",
                       "kind": "PermissionError",
                       "asked_for": f"/api/{kind}s/{eid}/export"})
 
@@ -8499,7 +8499,7 @@ class _Handler(BaseHTTPRequestHandler):
         if presented and parsed.path != "/api/worker":
             return self._send(403, {
                 "error": "a worker grant authorises the four reads at "
-                         "/api/worker and nothing else",
+                         "/api/worker and nothing else; what only the owner does is listed by `orient` as owner_only",
                 "kind": "PermissionError", "asked_for": parsed.path})
 
         if (parsed.path == "/api/suitability" or parsed.path.startswith("/api/suitability/")

@@ -6,7 +6,10 @@ use sha2::{Digest, Sha256};
 use super::admission::{Authored, PreviousReply, Restarted};
 use super::managed::canonical;
 use super::manifest::{Manifest, Traced};
-use super::prompt_text::{CLOSING_INSTRUCTION, RENDERER_BRIEF, RESUME_NOTICE};
+use super::prompt_text::{
+    AUTHORITY_HEADING, CLOSING_INSTRUCTION, GOVERNS_NOW, NOTHING_GOVERNS, REESTABLISHED,
+    RENDERER_BRIEF, RESUME_NOTICE,
+};
 
 const SPLIT: &str = "\n\n---\n\n";
 /// The renderer brief's own heading, so "# Your task" is the only task heading.
@@ -143,12 +146,17 @@ pub fn compose_with(
         governance.push(changed.clone());
         traced_governance.push(one("situation:workflow_line", changed));
     }
-    let notes = unruled(&format!("{}{situation}", governance.join("\n\n")));
-    let mut traced_notes = Traced::joined(&traced_governance, "\n\n", "joint");
+    let governed_text = governance.join("\n\n");
+    let notes = unruled(&format!("{governed_text}{situation}"));
+    let traced_governed = Traced::joined(&traced_governance, "\n\n", "joint");
+    let mut traced_notes = traced_governed.clone();
     traced_notes.append(&traced_situation);
     let (lo, hi) = unruled_window(&traced_notes.text);
     let traced_notes = traced_notes.window(lo, hi);
     let closing = closing_block(work, done_when);
+    // WHAT THIS RUN MAY DO, in every prompt (delivery correction A1): its authority, where it
+    // runs and reaches Mentis, what it can read, and what only the owner does -- kept apart.
+    let authority = authority_section(&authored.authority, &authored.runs_on);
     let mut sections = vec![task.clone()];
     let mut traced_sections = vec![traced_task.clone()];
     let restored = authored.resumed_from.is_some() || authored.restarted.is_some();
@@ -160,6 +168,8 @@ pub fn compose_with(
         ));
         traced_sections.push(one("restoration", sections.last().map(String::as_str).unwrap_or_default()));
     }
+    sections.push(authority.clone());
+    traced_sections.push(one("authority", &authority));
     if !notes.is_empty() {
         sections.push(notes);
         traced_sections.push(traced_notes);
@@ -176,14 +186,11 @@ pub fn compose_with(
             Some(pointer) => format!("{RESUME_NOTICE}\n\n{pointer}"),
             None => RESUME_NOTICE.to_owned(),
         };
-        let mut current = vec![
-            notice,
-            task.clone(),
-            match authored.workflow_line.as_deref() {
-                Some(changed) => format!("{}\n\n{changed}", authority_text(&authored.authority)),
-                None => authority_text(&authored.authority),
-            },
-        ];
+        // RE-ESTABLISHED, NOT ASSUMED (delivery correction R1): what governs the work now --
+        // the same composition a fresh run is given, its step and a changed Workflow's line
+        // included -- after what the run may do, and then its situation, the work above its own
+        // among it.
+        let mut current = vec![notice, task.clone(), authority.clone(), governs_now(&governed_text)];
         let told = unruled(&situation);
         if !told.trim().is_empty() {
             current.push(told.trim().to_owned());
@@ -197,12 +204,20 @@ pub fn compose_with(
             notice.push("joint", "\n\n");
             notice.push("request_pointer", &pointer);
         }
-        let mut authority = one("authority", &authority_text(&authored.authority));
-        if let Some(changed) = authored.workflow_line.as_deref() {
-            authority.push("joint", "\n\n");
-            authority.push("situation:workflow_line", changed);
-        }
-        let mut current = vec![notice, traced_task.clone(), authority];
+        let (lo, hi) = newline_window(&traced_governed.text);
+        let governed = traced_governed.window(lo, hi);
+        let mut governs = if governed.text.is_empty() {
+            one("governs_now", &format!("{GOVERNS_NOW}\n\n{NOTHING_GOVERNS}"))
+        } else {
+            one("governs_now", &format!("{GOVERNS_NOW}\n\n{REESTABLISHED}\n\n"))
+        };
+        governs.append(&governed);
+        let mut current = vec![
+            notice,
+            traced_task.clone(),
+            one("authority", &authority),
+            governs,
+        ];
         let (lo, hi) = unruled_window(&traced_situation.text);
         let told = traced_situation.window(lo, hi);
         let (lo, hi) = trim_window(&told.text);
@@ -617,27 +632,91 @@ fn render_resume(detail: &Py) -> Result<String, String> {
     Ok(lines.join("\n\n"))
 }
 
-/// What this run may do now (`continuity.continuation_prompt`).
-fn authority_text(authority: &Py) -> String {
-    let scope = authority
-        .get("scope")
-        .and_then(Py::as_str)
-        .filter(|scope| !scope.is_empty())
-        .unwrap_or("worker");
-    let organising = authority
+/// A continuation's governance section (delivery correction R1, `continuity.governs_now`): the
+/// governing material composed now, under a heading that says it re-establishes what governs,
+/// or that nothing does.
+fn governs_now(governed: &str) -> String {
+    let governed = governed.trim_matches('\n');
+    if governed.is_empty() {
+        format!("{GOVERNS_NOW}\n\n{NOTHING_GOVERNS}")
+    } else {
+        format!("{GOVERNS_NOW}\n\n{REESTABLISHED}\n\n{governed}")
+    }
+}
+
+/// Where `str.strip("\n")` keeps `text`.
+fn newline_window(text: &str) -> (usize, usize) {
+    let lo = text.len() - text.trim_start_matches('\n').len();
+    let hi = text.trim_end_matches('\n').len();
+    if lo >= hi { (0, 0) } else { (lo, hi) }
+}
+
+/// WHERE A RUN EXECUTES AND HOW IT REACHES MENTIS (delivery correction A1/R2,
+/// `continuity.runs_on`): capability, said apart from authority. `via` is the address the run's
+/// `mentis` tools are given on this machine; a run on another node reaches the server over that
+/// node's own link, so it is not told this machine's address.
+pub fn runs_on(node: Option<&str>, via: &str) -> String {
+    match node.filter(|node| !node.is_empty() && *node != super::LOCAL) {
+        None if via.is_empty() => "Runs on: this machine, the one that serves Mentis; Mentis: through your `mentis` tools.".to_owned(),
+        None => format!(
+            "Runs on: this machine, the one that serves Mentis; Mentis: {via}, which your `mentis` tools reach."
+        ),
+        Some(node) => format!(
+            "Runs on: node {node}, not the machine that serves Mentis; Mentis: through your `mentis` tools, which reach it from {node} over that node's link to the server (the server's own local address does not reach it from there)."
+        ),
+    }
+}
+
+/// WHAT THIS RUN MAY DO (delivery correction A1, `continuity.authority_section`), in every
+/// prompt: its authority -- organising operations, and governed ones said as governed, inherited
+/// from the work above where they were handed down -- then, apart from it, where it runs
+/// (capability), what it can read (accessibility) and what only the owner does (a signpost).
+/// Said from the authority the run's grant is minted with; it grants nothing.
+pub(super) fn authority_section(authority: &Py, runs_on: &str) -> String {
+    let governed: Vec<&str> = mentis_ops::rules::permitted::governed()
+        .into_iter()
+        .map(|(op, _, _)| op)
+        .collect();
+    let held = authority
         .get("organising")
         .and_then(Py::as_list)
         .unwrap_or_default()
         .iter()
         .filter_map(Py::as_str)
         .collect::<Vec<_>>();
-    let organising = if organising.is_empty() {
-        "no organising operations".to_owned()
+    let (gov, plain): (Vec<&str>, Vec<&str>) = held.iter().partition(|op| governed.contains(op));
+    let text = |key: &str| {
+        authority
+            .get(key)
+            .and_then(Py::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let whence = if text("source") == Some("delegated") {
+        format!(
+            "inherited from {}; narrowed by the owner's words",
+            text("origin").unwrap_or("the work above yours")
+        )
     } else {
-        format!("organising operations: {}", organising.join(", "))
+        "granted for this work by the owner".to_owned()
+    };
+    let ops = match (plain.is_empty(), gov.is_empty()) {
+        (true, true) => "no organising operations: a worker's operations only".to_owned(),
+        (false, true) => format!("organising operations: {}", plain.join(", ")),
+        (true, false) => format!("governed operations only: {} ({whence})", gov.join(", ")),
+        (false, false) => format!(
+            "organising operations: {}; governed operations: {} ({whence})",
+            plain.join(", "),
+            gov.join(", ")
+        ),
+    };
+    let runs_on = if runs_on.is_empty() {
+        "Runs on: not known when this was composed; Mentis: through your `mentis` tools."
+    } else {
+        runs_on
     };
     format!(
-        "What this run may do now: scope {scope}; {organising}. Mentis checks every operation against this. Whatever it may organise, this run can still hand on parts of the work it carries with `delegate` -- an independent review, or a re-review of what was corrected, included -- and hand the owner's follow-up about work it carries to that work with `attach_follow_up`; only taking on work it does not carry needs `coordinate`."
+        "{AUTHORITY_HEADING}\n\nAuthority (what Mentis permits this run; it checks every operation against this): {ops}. Whatever it may organise, this run can still hand on parts of the work it carries with `delegate` -- an independent review, or a re-review of what was corrected, included -- and hand the owner's follow-up about work it carries to that work with `attach_follow_up`; only taking on work it does not carry needs `coordinate`.\nCapability (where this run executes): {runs_on}\nAccessibility (what this run can read): the record through your `mentis` tools, as far as your grant reaches; each reference named in this prompt says whether you can read it, and offered artifacts are read with `read_artifact`.\nOwner-only (a signpost, not a permission: the owner does these, a run does not): {}",
+        mentis_ops::rules::permitted::owner_only_line()
     )
 }
 
@@ -778,7 +857,8 @@ fn consent_insertion(prompt: &str) -> (usize, bool) {
     let bare = [
         "# Your task\n",
         "# The work as it began",
-        "What this run may do now:",
+        AUTHORITY_HEADING,
+        GOVERNS_NOW,
     ]
     .iter()
     .any(|opening| section.starts_with(opening));
@@ -900,6 +980,7 @@ mod tests {
             posts: String::new(),
             above: String::new(),
             required_missing: None,
+            runs_on: String::new(),
             offered: String::new(),
             offered_refs: Vec::new(),
             restarted: None,
@@ -1097,9 +1178,165 @@ mod tests {
     fn the_first_note_opens_its_own_section() {
         let mut prompt = compose(&authored()).unwrap().full;
         add_consent(&mut prompt, "\n\n---\nRun consent");
-        assert!(
-            prompt.contains("Do the exact work.\n\n---\n\nRun consent\n\n---\n\n# How to write")
+        assert!(prompt.contains("Do the exact work.\n\n---\n\n# What this run may do\n\n"));
+        assert!(prompt.contains("`request_decision`.\n\n---\n\nRun consent\n\n---\n\n# How to write"));
+    }
+
+    // -- DELIVERY CORRECTION R1/R2/R3/A1/A2 -----------------------------------------------------
+
+    fn governed_now(rendered: &str, delivered: &[&str]) -> super::super::governance::Composed {
+        super::super::governance::Composed {
+            rendered: rendered.into(),
+            delivered: delivered.iter().map(|d| (*d).to_owned()).collect(),
+            sources: Py::List(Vec::new()),
+            done_when: Some("the step is done".into()),
+            knowledge_unread: None,
+            plan: Py::None,
+        }
+    }
+
+    fn resumed() -> Authored {
+        let mut asked = authored();
+        asked.resumed_from = Some("opr-resumed".into());
+        asked.resume_detail = Some(pyjson::dict([("resume_text", Py::str("Again."))]));
+        asked.above = "\n\n---\n# The work above yours\n\n> the owner's own words".into();
+        asked.runs_on = runs_on(None, "http://127.0.0.1:8760");
+        asked
+    }
+
+    /// R1: a resumed session is sent what governs the work NOW -- the same rendering a fresh run
+    /// is given, the step and a changed Workflow's line included -- under a heading saying it
+    /// re-establishes it, beside what the run may do and the work above its own.
+    #[test]
+    fn a_continuation_re_establishes_governance_step_above_and_authority() {
+        let mut asked = resumed();
+        asked.workflow_line = Some("The Workflow changed to Bug repair; nothing it may do changed.".into());
+        let now = governed_now("[governs · rule] Keep it small.\n\nYour step in this Workflow (fix): fix it", &["ent-rule", "ent-wf"]);
+        let composed = compose_with(&asked, Some(&now)).unwrap();
+        let continuation = composed.continuation.as_ref().unwrap();
+        let governs = continuation.find(GOVERNS_NOW).expect("the governance section");
+        let authority = continuation.find(AUTHORITY_HEADING).expect("the authority section");
+        let above = continuation.find("# The work above yours").expect("the work above");
+        assert!(authority < governs && governs < above, "{continuation}");
+        assert!(continuation.contains(&format!(
+            "{GOVERNS_NOW}\n\n{REESTABLISHED}\n\n[governs · rule] Keep it small.\n\nYour step in this Workflow (fix): fix it\n\nThe Workflow changed to Bug repair"
+        )), "{continuation}");
+        assert!(!continuation.contains("still stand unchanged"));
+        assert!(continuation.contains("Done when: the step is done"));
+        // The same governance the full prompt carries, and the same ids the grant is minted with.
+        assert!(composed.full.contains("[governs · rule] Keep it small."));
+        assert_eq!(composed.delivered, vec!["ent-rule".to_owned(), "ent-wf".into()]);
+        let manifest = composed.continuation_manifest.as_ref().unwrap();
+        assert!(manifest.tiles(continuation), "{manifest:?}");
+        assert!(manifest.labels().contains(&"governance"));
+        // Governance that changed since is what is sent: composed again, never remembered.
+        let later = governed_now("[governs · rule] Keep it smaller still.", &["ent-rule-2"]);
+        let again = compose_with(&asked, Some(&later)).unwrap();
+        let continuation = again.continuation.unwrap();
+        assert!(continuation.contains("Keep it smaller still.") && !continuation.contains("Keep it small."));
+        assert_eq!(again.delivered, vec!["ent-rule-2".to_owned()]);
+        // Nothing governing now is said, not left to what the session was told before.
+        let mut bare = resumed();
+        bare.governing.clear();
+        let composed = compose_with(&bare, Some(&governed_now("", &[]))).unwrap();
+        let continuation = composed.continuation.unwrap();
+        assert!(continuation.contains(&format!("{GOVERNS_NOW}\n\n{NOTHING_GOVERNS}")), "{continuation}");
+        assert!(composed.continuation_manifest.unwrap().tiles(&continuation));
+    }
+
+    /// The consent notes still land where Python appends them in both payloads, the governance
+    /// and authority sections in place.
+    #[test]
+    fn consent_lands_after_the_situation_in_a_continuation_and_before_the_reply_in_full() {
+        let mut bare = resumed();
+        bare.above = String::new();
+        let composed = compose_with(&bare, Some(&governed_now("[rule] R.", &["ent-r"]))).unwrap();
+        let mut continuation = composed.continuation.unwrap();
+        add_consent(&mut continuation, "\n\n---\nRun consent");
+        assert!(continuation.contains("[rule] R.\n\n---\n\nRun consent\n\n---\n\n# Before you return"), "{continuation}");
+        let mut full = composed.full;
+        add_consent(&mut full, "\n\n---\nRun consent");
+        assert!(full.contains("[rule] R.\n\n---\nRun consent\n\n---\n\n# How to write"), "{full}");
+        assert!(full.find(AUTHORITY_HEADING).unwrap() < full.find("[rule] R.").unwrap());
+    }
+
+    fn authority_of(organising: &[&str], source: Option<&str>, origin: Option<&str>) -> Py {
+        pyjson::dict([
+            ("scope", Py::str(if organising.is_empty() { "worker" } else { "organising" })),
+            ("organising", Py::List(organising.iter().map(|op| Py::str(*op)).collect())),
+            ("source", Py::opt_str(source)),
+            ("origin", Py::opt_str(origin)),
+        ])
+    }
+
+    /// The authority line of a section, split into the operations it names.
+    fn named_operations(section: &str) -> Vec<String> {
+        let line = section.lines().find(|line| line.starts_with("Authority (")).unwrap();
+        let said = line.split("): ").nth(1).unwrap().split(". Whatever").next().unwrap();
+        let known: Vec<String> = mentis_ops::rules::permitted::authority()
+            .into_iter()
+            .chain(mentis_ops::rules::permitted::governed().into_iter().map(|(op, _, _)| op.to_owned()))
+            .collect();
+        known.into_iter().filter(|op| said.contains(op.as_str())).collect()
+    }
+
+    /// A1: every prompt says what the run may do, its governed operations as governed (inherited
+    /// where handed down), and never an operation its grant lacks; capability, accessibility and
+    /// the owner's own acts are said apart from it.
+    #[test]
+    fn the_authority_section_names_exactly_what_the_grant_holds_and_keeps_the_rest_apart() {
+        for (held, source, origin, words) in [
+            (vec![], None, None, "no organising operations: a worker's operations only"),
+            (vec!["coordinate"], Some("explicit"), None, "organising operations: coordinate"),
+            (
+                vec!["submit_job"],
+                Some("delegated"),
+                Some("opr-parent"),
+                "governed operations only: submit_job (inherited from opr-parent; narrowed by the owner's words)",
+            ),
+            (
+                vec!["respond", "coordinate", "initiate_release"],
+                Some("explicit"),
+                None,
+                "organising operations: respond, coordinate; governed operations: initiate_release (granted for this work by the owner)",
+            ),
+        ] {
+            let section = authority_section(&authority_of(&held, source, origin), "Runs on: here.");
+            assert!(section.starts_with("# What this run may do\n\nAuthority (what Mentis permits this run; it checks every operation against this): "));
+            assert!(section.contains(words), "{section}");
+            assert!(!section.contains("scope organising"));
+            let mut named = named_operations(&section);
+            named.sort();
+            let mut held: Vec<String> = held.iter().map(|op| (*op).to_owned()).collect();
+            held.sort();
+            assert_eq!(named, held, "{section}");
+            let lines: Vec<&str> = section.lines().collect();
+            assert!(lines.iter().any(|l| *l == "Capability (where this run executes): Runs on: here."));
+            assert!(lines.iter().any(|l| l.starts_with("Accessibility (what this run can read): ")));
+            let owner = lines.iter().find(|l| l.starts_with("Owner-only (a signpost, not a permission")).unwrap();
+            assert!(owner.ends_with(&mentis_ops::rules::permitted::owner_only_line()));
+        }
+        // In the fresh prompt, after the task and before the governance.
+        let mut asked = authored();
+        asked.runs_on = runs_on(Some("legion"), "http://127.0.0.1:8760");
+        let full = compose(&asked).unwrap().full;
+        assert!(full.contains("\n\n---\n\n# What this run may do\n\n"), "{full}");
+        assert!(full.contains("Runs on: node legion, not the machine that serves Mentis"));
+        assert!(!full.contains("127.0.0.1"), "a node is not told the server's local address");
+    }
+
+    /// R2/A1: where the run executes and how it reaches Mentis.
+    #[test]
+    fn the_runs_on_line_says_the_node_and_the_way_to_mentis() {
+        assert_eq!(
+            runs_on(Some("local"), "http://127.0.0.1:8760"),
+            "Runs on: this machine, the one that serves Mentis; Mentis: http://127.0.0.1:8760, which your `mentis` tools reach."
         );
+        assert_eq!(runs_on(None, "http://x:1"), runs_on(Some(""), "http://x:1"));
+        let there = runs_on(Some("r7"), "http://127.0.0.1:8760");
+        assert!(there.starts_with("Runs on: node r7, not the machine that serves Mentis; Mentis: through your `mentis` tools, which reach it from r7"));
+        assert!(!there.contains("8760"));
+        assert!(authority_section(&Py::None, "").contains("Runs on: not known when this was composed"));
     }
 
     /// INSTRUCTION INTEGRITY (a): every run's start can say what "# Your task" held, so
@@ -1248,6 +1485,7 @@ mod tests {
                 "situation:posts",
                 "situation:offered",
                 "situation:follow_up",
+                "authority",
                 "reply_brief",
                 "closing",
             ] {
@@ -1259,10 +1497,21 @@ mod tests {
                     let manifest = composed.continuation_manifest.as_ref().unwrap();
                     assert!(manifest.tiles(continuation), "{manifest:?}");
                     let shown = labels(manifest);
-                    for label in ["resume_notice", "request_pointer", "task", "authority", "closing"] {
+                    // Re-established, not assumed (R1): the governance section, its changed
+                    // Workflow's line and the work above are in the continuation too.
+                    for label in [
+                        "resume_notice",
+                        "request_pointer",
+                        "task",
+                        "authority",
+                        "governs_now",
+                        "governance_fallback",
+                        "situation:workflow_line",
+                        "situation:above",
+                        "closing",
+                    ] {
                         assert!(shown.contains(&label), "{label} in {shown:?}");
                     }
-                    assert!(!shown.contains(&"governance_fallback"));
                 }
                 (false, None) => assert!(composed.continuation_manifest.is_none()),
                 other => panic!("{other:?}"),

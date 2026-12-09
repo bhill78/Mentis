@@ -188,11 +188,99 @@ def decide(cv, *, expectation, participant, resumed_from, now: dict,
 RESUME_NOTICE = (
     "# Continuing your session\n\n"
     "This is the same session as your previous run of this work, in the same "
-    "workspace. The governing material and the reply format you were told "
-    "then still stand unchanged. Everything else below is as it stands NOW "
-    "and replaces what you were told before: what is new since that run, "
+    "workspace. The reply format you were told then still stands. Everything "
+    "else below is as it stands NOW and replaces what you were told before: "
+    "what is new since that run, what this run may do, what governs the work "
+    "(sent again in full, because it may have changed), the work above yours, "
     "the objects, posts and artifacts you may read, other work's leases in "
-    "this workspace, the consent, and what this run may do.")
+    "this workspace, and the consent.")
+
+#: A continuation's governance section (delivery correction R1; the Rust twin
+#: is `mars::prompt_text`): its heading and what it says of itself.
+GOVERNS_NOW = "# What governs this work now"
+REESTABLISHED = (
+    "This re-establishes what governs this work now, composed from the record "
+    "as a fresh run of it is given it. It replaces the governing material given "
+    "earlier in this session, and differs from it wherever governance, the "
+    "Workflow or your step changed since.")
+NOTHING_GOVERNS = (
+    "No governing material applies to this work now; none given earlier in "
+    "this session still governs it.")
+#: A run's authority section (delivery correction A1).
+AUTHORITY_HEADING = "# What this run may do"
+
+
+def governs_now(governed: str) -> str:
+    """A continuation's governance section (R1; `mars::prompt::governs_now`):
+    the governing material composed now, under a heading that says it
+    re-establishes what governs, or that nothing does."""
+    governed = (governed or "").strip("\n")
+    if not governed:
+        return f"{GOVERNS_NOW}\n\n{NOTHING_GOVERNS}"
+    return f"{GOVERNS_NOW}\n\n{REESTABLISHED}\n\n{governed}"
+
+
+def runs_on(node: str | None, via: str | None) -> str:
+    """WHERE A RUN EXECUTES AND HOW IT REACHES MENTIS (A1/R2;
+    `mars::prompt::runs_on`): capability, said apart from authority. A run on
+    another node reaches the server over that node's own link, so it is not
+    told this machine's address."""
+    if node in (None, "", "local"):
+        if not via:
+            return ("Runs on: this machine, the one that serves Mentis; Mentis: "
+                    "through your `mentis` tools.")
+        return ("Runs on: this machine, the one that serves Mentis; Mentis: "
+                f"{via}, which your `mentis` tools reach.")
+    return (f"Runs on: node {node}, not the machine that serves Mentis; Mentis: "
+            f"through your `mentis` tools, which reach it from {node} over that "
+            "node's link to the server (the server's own local address does not "
+            "reach it from there).")
+
+
+def authority_section(authority: dict | None, where: str | None) -> str:
+    """WHAT THIS RUN MAY DO (delivery correction A1;
+    `mars::prompt::authority_section`), in every prompt: its authority --
+    organising operations, and governed ones said as governed, inherited from
+    the work above where they were handed down -- then, apart from it, where it
+    runs (capability), what it can read (accessibility) and what only the owner
+    does (a signpost). Said from the authority the run's grant is minted with;
+    it grants nothing."""
+    from mentis.worker import GOVERNED, owner_only_line
+    a = authority or {}
+    held = [o for o in (a.get("organising") or []) if isinstance(o, str)]
+    gov = [o for o in held if o in GOVERNED]
+    plain = [o for o in held if o not in GOVERNED]
+    if a.get("source") == "delegated":
+        whence = (f"inherited from {a.get('origin') or 'the work above yours'}; "
+                  "narrowed by the owner's words")
+    else:
+        whence = "granted for this work by the owner"
+    if not plain and not gov:
+        ops = "no organising operations: a worker's operations only"
+    elif not gov:
+        ops = f"organising operations: {', '.join(plain)}"
+    elif not plain:
+        ops = f"governed operations only: {', '.join(gov)} ({whence})"
+    else:
+        ops = (f"organising operations: {', '.join(plain)}; governed "
+               f"operations: {', '.join(gov)} ({whence})")
+    where = where or ("Runs on: not known when this was composed; Mentis: "
+                      "through your `mentis` tools.")
+    return (f"{AUTHORITY_HEADING}\n\n"
+            "Authority (what Mentis permits this run; it checks every operation "
+            f"against this): {ops}. Whatever it may organise, this run can still "
+            "hand on parts of the work it carries with `delegate` -- an "
+            "independent review, or a re-review of what was corrected, included "
+            "-- and hand the owner's follow-up about work it carries to that work "
+            "with `attach_follow_up`; only taking on work it does not carry needs "
+            "`coordinate`.\n"
+            f"Capability (where this run executes): {where}\n"
+            "Accessibility (what this run can read): the record through your "
+            "`mentis` tools, as far as your grant reaches; each reference named "
+            "in this prompt says whether you can read it, and offered artifacts "
+            "are read with `read_artifact`.\n"
+            "Owner-only (a signpost, not a permission: the owner does these, a "
+            f"run does not): {owner_only_line()}")
 
 
 def request_pointer(turn: str | None, request: str) -> str | None:
@@ -279,30 +367,24 @@ def fit_prompt(prompt: str, window, model: str | None, turn: str | None,
 
 
 def continuation_prompt(*, task: str, authority: dict | None,
-                        authority_line: str | None, consent_text: str,
+                        governance: str, consent_text: str,
                         closing: str, split: str,
-                        pointer: str | None = None) -> str:
+                        pointer: str | None = None,
+                        where: str | None = None) -> str:
     """What a resumed session is sent. `task` is the opening task block (the
     resume text, with the owner's follow-ups and what returned), `closing`
-    the closing block, which stays last. `consent_text` is everything about
-    the run's situation the full payload tells it apart from the governance:
-    referenced objects and posts, offered artifacts, the unconfirmed
-    capability note, follow-up permission, consent and research, leases, an
-    owed render check -- each current, since any of them may have changed."""
-    a = authority or {}
-    may = (f"What this run may do now: scope {a.get('scope') or 'worker'}; "
-           + ("organising operations: " + ", ".join(a["organising"])
-              if a.get("organising") else "no organising operations")
-           + ". Mentis checks every operation against this. Whatever it "
-             "may organise, this run can still hand on parts of the work it "
-             "carries with `delegate` -- an independent review, or a "
-             "re-review of what was corrected, included -- and hand the "
-             "owner's follow-up about work it carries to that work with "
-             "`attach_follow_up`; only taking on work it does not carry "
-             "needs `coordinate`.")
-    if authority_line:
-        may += "\n\n" + authority_line
-    parts = [RESUME_NOTICE + ("\n\n" + pointer if pointer else ""), task, may]
+    the closing block, which stays last. RE-ESTABLISHED, NOT ASSUMED
+    (delivery correction R1): what this run may do (`authority_section`, with
+    `where` it runs), then `governance` -- the governing material composed now,
+    exactly as the full payload carries it, its step and a changed Workflow's
+    line included -- under `governs_now`'s heading. `consent_text` is
+    everything about the run's situation the full payload tells it apart from
+    the governance: the work above its own, referenced objects and posts,
+    offered artifacts, the unconfirmed capability note, follow-up permission,
+    consent and research, leases, an owed render check -- each current, since
+    any of them may have changed."""
+    parts = [RESUME_NOTICE + ("\n\n" + pointer if pointer else ""), task,
+             authority_section(authority, where), governs_now(governance)]
     if consent_text.strip():
         parts.append(consent_text.strip())
     parts.append(closing)

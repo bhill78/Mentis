@@ -418,7 +418,10 @@ def test_a_resumed_run_is_sent_the_continuation_with_the_follow_up(world, team):
     assert sent == spec.continuation and sent != spec.prompt
     assert sent.startswith(C.RESUME_NOTICE)
     assert WRAP_UP in sent and "The owner gave a follow-up on this work" in sent
-    assert "What this run may do now: scope organising" in sent
+    # R1/A1: what the run may do, and what governs the work now, sent again
+    assert "# What this run may do\n\nAuthority (" in sent
+    assert "organising operations: " in sent and "scope organising" not in sent
+    assert C.GOVERNS_NOW + "\n\n" + C.REESTABLISHED in sent
     assert sent.rstrip().splitlines()[0] == "# Continuing your session"
     assert "\n# Before you return" in sent
     assert sent.rfind("# Before you return") > sent.rfind(WRAP_UP)

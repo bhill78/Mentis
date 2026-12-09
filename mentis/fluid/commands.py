@@ -2688,7 +2688,7 @@ def _door_refused(handler, parsed, has_body) -> bool:
         return True
     if handler.headers.get(CAPABILITY_HEADER):
         handler._send(403, {"error": "a worker grant authorises "
-                                     "/api/worker and nothing else",
+                                     "/api/worker and nothing else; what only the owner does is listed by `orient` as owner_only",
                             "kind": "PermissionError",
                             "asked_for": parsed.path})
         return True

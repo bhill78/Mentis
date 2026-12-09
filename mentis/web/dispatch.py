@@ -3965,6 +3965,15 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                 payload += "\n\n---\n" + owed
 
         situation = payload[situation_from:]
+        # WHAT GOVERNS THE RUN, as composed now: sent again to a resumed
+        # session under its own heading (delivery correction R1).
+        governed_now = payload[:situation_from]
+        # WHAT THIS RUN MAY DO, in every prompt (delivery correction A1): its
+        # authority, where it runs and reaches Mentis, what it can read and
+        # what only the owner does -- kept apart.
+        where = _continuity.runs_on(getattr(instance, "node", None),
+                                    getattr(svc, "_answers_at", None))
+        may_do = _continuity.authority_section(authority, where)
         # The notes above each open with their own rule; the reply format
         # follows them under its own heading, and the closing block is last.
         notes = payload.strip("\n")
@@ -3993,6 +4002,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         payload = SPLIT.join([_task_block(work, done_when, replying)]
                              + ([restored] if restored else [])
                              + ([continued_notice] if continued_notice else [])
+                             + [may_do]
                              + ([notes] if notes else [])
                              + [reply, _closing_block(work, done_when)])
         # THE PROMPT AGAINST THE MODEL'S WINDOW (`continuity.fit_prompt`):
@@ -4031,7 +4041,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                           if expectation else None)
             continuation = _continuity.continuation_prompt(
                 task=_task_block(work, done_when, replying),
-                authority=authority, authority_line=wf_line,
+                authority=authority, governance=governed_now, where=where,
                 consent_text=told_now,
                 closing=_closing_block(work, done_when), split=SPLIT,
                 pointer=_continuity.request_pointer(

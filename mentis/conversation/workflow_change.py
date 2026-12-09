@@ -4,7 +4,7 @@ WHY THIS EXISTS. A request is named with a Workflow when it is asked
 (`posting.owe`, `governed`), and the work then learns things: a bug turns out to
 be a gap in the requirements, research turns into an approved build. The
 Workflow it was asked with stops describing the work. Until now the only way
-to say so was a NEW request continuing the old one (`carried_workflows`); the
+to say so was a NEW request continuing the old one (`carried_governed`); the
 active request itself kept the Workflow it started with.
 
 HOW, WITH WHAT ALREADY EXISTS. A change is one more `expectation-assigned` act

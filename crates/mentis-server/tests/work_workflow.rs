@@ -835,7 +835,7 @@ async fn owner_work_workflow_no_python_end_to_end_and_security() {
     assert_eq!(status, 403, "expected 403 for worker grant: {body}");
     assert_eq!(
         body["error"].as_str(),
-        Some("a worker grant authorises /api/worker and nothing else")
+        Some("a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
     );
 
     let (status, body) = http_call(

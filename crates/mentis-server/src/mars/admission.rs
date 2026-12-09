@@ -178,6 +178,10 @@ pub struct Authored {
     /// (`lineage::required_refusal`, delivery correction A-4), checked at every start and
     /// continuation.
     pub required_missing: Option<String>,
+    /// Where the run executes and how it reaches Mentis (delivery correction A1/R2), as its
+    /// "# What this run may do" says: set by the hand-off once the node is selected, empty until
+    /// then (the authority section then says the place is not known).
+    pub runs_on: String,
     /// The artifacts it may read, as a note of the prompt (`_offer`), or empty.
     pub offered: String,
     /// The references `offered` names, as the door's own admission listed them (observability:
@@ -680,6 +684,7 @@ fn read_in(
         objects,
         posts,
         above,
+        runs_on: String::new(),
         required_missing,
         offered,
         offered_refs: offered_refs.clone().unwrap_or_default(),

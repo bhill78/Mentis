@@ -347,12 +347,12 @@ impl Door {
     pub const fn grant_wording(self) -> Option<&'static str> {
         match self {
             Door::Static | Door::Worker => None,
-            Door::Export => Some("a worker grant authorises /api/worker and nothing else"),
+            Door::Export => Some("a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only"),
             Door::Api => {
-                Some("a worker grant authorises the four reads at /api/worker and nothing else")
+                Some("a worker grant authorises the four reads at /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
             }
             Door::FluidGet | Door::FluidPost | Door::Document | Door::Artifact | Door::PresentationPicture => {
-                Some("a worker grant authorises /api/worker and nothing else")
+                Some("a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
             }
         }
     }
@@ -475,7 +475,7 @@ mod tests {
             assert!(!route.door.checks_client());
             assert_eq!(
                 route.door.grant_wording(),
-                Some("a worker grant authorises /api/worker and nothing else")
+                Some("a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
             );
         }
     }
@@ -491,7 +491,7 @@ mod tests {
         assert!(!picture.door.checks_client());
         assert_eq!(
             picture.door.grant_wording(),
-            Some("a worker grant authorises /api/worker and nothing else")
+            Some("a worker grant authorises /api/worker and nothing else; what only the owner does is listed by `orient` as owner_only")
         );
     }
 }
