@@ -292,6 +292,27 @@ def test_the_configuration_is_one_production_and_disjoint(tmp_path, monkeypatch)
             _cfg(tmp_path, monkeypatch, doc=doc)
 
 
+def test_protected_paths_may_list_several_paths_each_checked(tmp_path, monkeypatch):
+    """MENTIS_PROTECTED_PATHS is a `;`-joined list on Windows (the server splits it): several
+    absolute paths are accepted, each one is checked, and any other setting keeps the old rule."""
+    root = tmp_path / "env"
+    a, b = str(root / "test" / "brain"), str(tmp_path / "other" / "brain")
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"MENTIS_PROTECTED_PATHS": a + ";" + b}
+    doc["environments"]["prod"]["env"] = {"MENTIS_PROTECTED_PATHS":
+                                          doc["environments"]["prod"]["brain"] + ";" + b}
+    _cfg(tmp_path, monkeypatch, doc=doc)
+    for bad in (a + r";C:\a&b", a + ";", a + r";relative\path", a + r";C:\a%PATH%"):
+        doc = _doc(root)
+        doc["environments"]["test"]["env"] = {"MENTIS_PROTECTED_PATHS": bad}
+        with pytest.raises(me.Refused, match="list of paths"):
+            _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"OTHER_PATH": a + ";" + b}
+    with pytest.raises(me.Refused, match="not safe in a generated command line"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+
+
 # -- releases ------------------------------------------------------------------------
 
 def test_a_changed_release_folder_or_manifest_is_not_intact(tmp_path, monkeypatch):

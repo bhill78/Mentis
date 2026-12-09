@@ -383,6 +383,23 @@ def children(pid: int) -> list[dict]:
 PRODUCTION_PORTS = (8760, 18760)
 #: characters that would change the meaning of a generated cmd or PowerShell line
 UNSAFE_IN_PATH = set('%"\'&^`$;|<>\n\r')
+#: env settings that hold SEVERAL absolute paths joined by `;` (Windows) -- the server splits them
+#: (`consent.rs` protected roots). Each path is checked like any other; the joining `;` sits inside
+#: the generated `set "NAME=..."` line's quotes, where it changes nothing.
+PATH_LIST_SETTINGS = ("MENTIS_PROTECTED_PATHS",)
+
+
+def path_list_problem(value: str) -> str | None:
+    """Why a `;`-joined path list is not safe or not a list of absolute paths, or None."""
+    parts = value.split(";")
+    if any(not p for p in parts):
+        return "an empty entry"
+    for p in parts:
+        if UNSAFE_IN_PATH & set(p):
+            return f"{p!r} holds a character that is not safe in a generated command line"
+        if not os.path.isabs(p) or any(c.isspace() for c in p):
+            return f"{p!r} is not one absolute path without spaces"
+    return None
 
 
 def production_roots() -> list[str]:
@@ -460,8 +477,15 @@ class Config:
             # ("rust"), lists and command lines are settings two environments may share
             # (owner-approved 2026-12-03: DAY-TO-DAY needs the same cutover flags TEST accepted
             # the release with). The comparison of launch settings names its local paths instead.
+            for k in PATH_LIST_SETTINGS:
+                v = (e.get("env") or {}).get(k)
+                if isinstance(v, str) and ";" in v:
+                    why = path_list_problem(v)
+                    if why:
+                        raise Refused(f"{self.path}: {name}.env.{k} is a ';'-joined list of paths: {why}")
             paths.update({f"env.{k}": v for k, v in (e.get("env") or {}).items()
-                          if isinstance(v, str) and os.path.isabs(v) and not any(c.isspace() for c in v)})
+                          if isinstance(v, str) and os.path.isabs(v) and not any(c.isspace() for c in v)
+                          and not (k in PATH_LIST_SETTINGS and ";" in v)})
             paths["its state folder"] = str(self.state(name))
             for key, value in paths.items():
                 if value and UNSAFE_IN_PATH & set(str(value)):
