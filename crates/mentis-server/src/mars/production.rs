@@ -116,6 +116,8 @@ pub struct PreparedDispatch {
     replacement_allowed: bool,
     /// What "# Your task" holds (`prompt::task_record`), recorded on the start.
     task: Option<Py>,
+    /// What assembly knew of the prompt (delivery observability): its spans and the run's plan.
+    observed: super::observe::Observed,
     /// The model the run is sent to and its context window as the runtime's catalogue records
     /// it, which the prompt is judged against (`prompt::fit_prompt`).
     window: (Option<String>, Option<(u64, &'static str)>),
@@ -134,6 +136,10 @@ pub struct PreparedLifecycle {
     replacement_allowed: bool,
     /// Set for a run whose session is sent rules a narrowed consent would leave stale.
     watch: Option<(LivePolicy, super::stale::Compiled)>,
+    /// The spans of both payloads as the lifecycle left them, for the sent receipt.
+    observed: super::observe::Observed,
+    /// The model the prompt is sent to, for the sent receipt.
+    model: Option<String>,
     /// The server's Window, whose render engine checks the reply the run's end writes.
     window: Option<std::sync::Arc<mentis_ops::window::Window>>,
     said_work: Option<String>,
@@ -254,14 +260,19 @@ impl PreparedLifecycle {
                     .unwrap_or(false);
                 let mut prompt = self.prompt;
                 let mut session = session;
-                if resumed {
+                // WHICH PAYLOAD GOES, and its spans with it (delivery observability).
+                let mut observed = self.observed;
+                let (payload, mut manifest) = if resumed {
                     let Some(continuation) = self.continuation_prompt else {
                         let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
                         let outcome = session.refuse(error.clone(), None).await;
                         return before_start_outcome(writer, &start, outcome, error, false);
                     };
                     prompt.prompt = continuation;
-                }
+                    ("continuation", observed.continuation.take())
+                } else {
+                    ("full", observed.full.take())
+                };
                 // THE RUN'S TOOLING, now that MARS has said what the session can reach: told
                 // once, after the shared prompt, and recorded.
                 let (facts, mut options) = self.tooling;
@@ -311,11 +322,21 @@ impl PreparedLifecycle {
                     permission(&request)
                 });
                 let effective = super::tooling::effective(reported.as_ref(), &facts, &options);
-                prompt.prompt = super::tooling::with_tooling(
+                prompt.prompt = super::tooling::with_tooling_traced(
                     &prompt.prompt,
                     &super::tooling::render(&effective, &facts),
+                    manifest.as_mut(),
                 );
                 session.set_tooling(effective);
+                // THE SENT RECEIPT, appended once the prompt is handed to the transport.
+                session.set_on_sent(super::observe::receipt_hook(
+                    writer.clone(),
+                    &start,
+                    payload,
+                    manifest,
+                    self.model.clone(),
+                    session.evidence().placement.node.clone(),
+                ));
                 let end = match super::completion::end_builder_after(
                     writer.clone(),
                     &start,
@@ -608,6 +629,13 @@ impl PreparedDispatch {
         self
     }
 
+    /// What assembly knew of the prompt: its spans, and the `delivery_plan` recorded on the
+    /// start (delivery observability; the prompt's bytes do not depend on it).
+    pub fn with_observed(mut self, observed: super::observe::Observed) -> Self {
+        self.observed = observed;
+        self
+    }
+
     /// The caller's words for the task, kept on a held start for its release.
     pub fn with_said_work(mut self, work: Option<String>) -> Self {
         self.said_work = work;
@@ -726,30 +754,57 @@ impl PreparedDispatch {
         {
             options.extend(consent_options.options.clone());
         }
-        let mut notes = super::prompt::consent_notes(&consent_said, facts.unasked());
+        let consent_note = super::prompt::consent_notes(&consent_said, facts.unasked());
         // OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE: told, never a reason to refuse
         // the run, and told after its consent as Python tells them.
-        match crate::leases::prompt_note(
+        let leases_note = match crate::leases::prompt_note(
             &writer,
             &self.workspace,
             &self.placement.node,
             &self.start.execution.clone().unwrap_or_default(),
             super::now(),
         ) {
-            Ok(leases) => notes.push_str(&leases),
-            Err(error) => eprintln!("the run is told of no leases: {error}"),
-        }
+            Ok(leases) => leases,
+            Err(error) => {
+                eprintln!("the run is told of no leases: {error}");
+                String::new()
+            }
+        };
         // WHAT THIS PARTICIPANT'S LAST REPLY HERE WILL NOT RENDER, where nobody has been told.
-        notes.push_str(&super::owed::note(
+        let owed_note = super::owed::note(
             &writer,
             &root,
             &self.start.actor,
             self.start.conversation.as_deref().unwrap_or_default(),
             &self.start.id,
-        ));
-        super::prompt::add_consent(&mut request.prompt, &notes);
+        );
+        // The notes in order, each labelled for the prompt's spans; the prompt gets them exactly
+        // as one string, as before.
+        let notes = [
+            ("consent", consent_note.as_str()),
+            ("leases", leases_note.as_str()),
+            ("owed", owed_note.as_str()),
+        ];
+        let mut observed = std::mem::take(&mut self.observed);
+        match observed.full.as_mut() {
+            Some(manifest) => {
+                super::prompt::add_consent_traced(&mut request.prompt, manifest, &notes)
+            }
+            None => super::prompt::add_consent(
+                &mut request.prompt,
+                &notes.iter().map(|(_, note)| *note).collect::<String>(),
+            ),
+        }
         if let Some(continuation) = request.continuation.as_mut() {
-            super::prompt::add_consent(continuation, &notes);
+            match observed.continuation.as_mut() {
+                Some(manifest) => {
+                    super::prompt::add_consent_traced(continuation, manifest, &notes)
+                }
+                None => super::prompt::add_consent(
+                    continuation,
+                    &notes.iter().map(|(_, note)| *note).collect::<String>(),
+                ),
+            }
         }
         if let Some(asked) = consent_options.node_deny.as_ref() {
             self.run
@@ -759,13 +814,23 @@ impl PreparedDispatch {
         // THE PROMPT AGAINST THE MODEL'S WINDOW, once it is whole: never cut here, and never
         // sent past the window unmarked (`prompt::fit_prompt`).
         let turn = self.start.turn.clone().unwrap_or_default();
-        let fit = super::prompt::fit_prompt(
-            &mut request.prompt,
-            self.window.1,
-            self.window.0.as_deref(),
-            &turn,
-        );
-        if self.task.is_some() || fit.is_some() {
+        let fit = match observed.full.as_mut() {
+            Some(manifest) => super::prompt::fit_prompt_traced(
+                &mut request.prompt,
+                manifest,
+                self.window.1,
+                self.window.0.as_deref(),
+                &turn,
+            ),
+            None => super::prompt::fit_prompt(
+                &mut request.prompt,
+                self.window.1,
+                self.window.0.as_deref(),
+                &turn,
+            ),
+        };
+        let plan = observed.plan.take();
+        if self.task.is_some() || fit.is_some() || plan.is_some() {
             let detail = self
                 .start
                 .detail
@@ -775,6 +840,10 @@ impl PreparedDispatch {
             }
             if let Some(fit) = fit {
                 detail.set("context_fit", fit);
+            }
+            // THE RUN'S DELIVERY PLAN, before its session opens (delivery observability, O1.1).
+            if let Some(plan) = plan {
+                detail.set("delivery_plan", plan);
             }
         }
         let prepared_payloads =
@@ -874,6 +943,8 @@ impl PreparedDispatch {
             tooling: (facts, consent_options),
             replacement_allowed: self.replacement_allowed,
             watch,
+            observed,
+            model: self.window.0.clone(),
             window: None,
         })
     }
@@ -1207,6 +1278,7 @@ pub fn compose_decided(
     );
     Ok(PreparedDispatch {
         task: None,
+        observed: super::observe::Observed::default(),
         window,
         charge,
         said_work: None,

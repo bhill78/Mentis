@@ -991,7 +991,7 @@ impl ReadOp for Changes {
         convs.retain(|c| !renames.contains(c));
         let mut returned = HashSet::new();
         for a in &acts {
-            if a.is("operation-answered") || a.is("consent-set") {
+            if a.is("operation-answered") || a.is("consent-set") || a.is("prompt-sent") {
                 if let Some(x) = a.execution.as_ref().filter(|x| !x.is_empty()) {
                     work.insert(x.clone());
                 }

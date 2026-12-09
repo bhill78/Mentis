@@ -1400,6 +1400,7 @@ mod replacement_tests {
             retention_truncated: 0,
             clock: OutcomeClock::default(),
             tooling: None,
+            sent: None,
         }
     }
 

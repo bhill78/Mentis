@@ -23,6 +23,21 @@ from acp.schema import PromptResponse  # noqa: E402
 from mars_acp_agent import ScriptedAgent  # noqa: E402
 
 
+def _capture_prompt(prompt) -> None:
+    """TEST-ONLY: the exact text received, written to `MENTIS_PROMPT_CAPTURE` when it is set
+    (one file per prompt, named by arrival), for comparing what runtimes receive across commits."""
+    import os as _os
+    import pathlib as _pathlib
+    import time as _time
+    folder = _os.environ.get("MENTIS_PROMPT_CAPTURE")
+    if not folder:
+        return
+    text = "".join(getattr(block, "text", "") or "" for block in prompt)
+    _pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+    name = f"{_time.time_ns():020d}-{_os.getpid()}.txt"
+    (_pathlib.Path(folder) / name).write_bytes(text.encode("utf-8"))
+
+
 class RestartAgent(ScriptedAgent):
     def __init__(self, prompts: pathlib.Path) -> None:
         super().__init__()
@@ -60,6 +75,7 @@ class RestartAgent(ScriptedAgent):
         raise acp.RequestError.method_not_found(f"_{method}")
 
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
+        _capture_prompt(prompt)
         session = self.sessions[session_id]
         text = "".join(getattr(block, "text", "") for block in prompt)
         with self.prompts.open("a", encoding="utf-8") as held:

@@ -653,3 +653,70 @@ fn a_relaunched_lost_continuation_is_not_told_a_run_was_interrupted() {
     drop(writer);
     task.join();
 }
+
+/// Delivery observability (A-1): an abandoned run's end says whether its prompt was handed to MARS.
+/// Only a `prompt-sent` receipt under its start says `sent`; without one it is `uncertain` (a crash
+/// between the start and the send leaves no receipt), and the run's retrieval is said to be lost.
+/// Two seeds: one where every going run has a receipt, one where none has.
+#[test]
+fn an_abandoned_runs_end_says_whether_its_prompt_was_sent() {
+    for (name, receipts) in [("sent-yes", true), ("sent-no", false)] {
+        let (base, _) = seeded(name);
+        let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+        let now = 1_700_000_000.0 + 10_000.0;
+        let open: Vec<(String, String)> = writer
+            .run(|tx| {
+                let mut got = Vec::new();
+                tx.query(
+                    "SELECT s.id, COALESCE(s.execution, '') FROM operational s \
+                     WHERE s.act = 'execution-started' AND NOT EXISTS (SELECT 1 FROM operational e \
+                       WHERE e.caused_by = s.id AND e.act IN ('result-returned', 'delivery-failed')) \
+                     ORDER BY s.seq",
+                    &[],
+                    &mut |row| {
+                        got.push((
+                            row.value(0)?.text().unwrap_or("").to_owned(),
+                            row.value(1)?.text().unwrap_or("").to_owned(),
+                        ));
+                        Ok(Flow::Continue)
+                    },
+                )?;
+                Ok(got)
+            })
+            .unwrap();
+        assert!(!open.is_empty(), "the seed has going runs");
+        if receipts {
+            for (n, (start, exe)) in open.iter().enumerate() {
+                append(&writer, &format!("opr-receipt-{n}"), now - 5.0, "prompt-sent", exe, start,
+                    serde_json::json!({"payload": "full", "sha256": "0".repeat(64), "bytes": 1,
+                                       "manifest_ok": true}));
+            }
+        }
+        supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+        let ends: Vec<(String, String)> = writer
+            .run(|tx| {
+                let mut got = Vec::new();
+                tx.query(
+                    "SELECT json_extract(detail, '$.sent'), \
+                     CAST(json_extract(detail, '$.retrieval.lost') AS TEXT) FROM operational \
+                     WHERE act = 'delivery-failed' AND json_extract(detail, '$.supervisor') = 1",
+                    &[],
+                    &mut |row| {
+                        got.push((
+                            row.value(0)?.text().unwrap_or("").to_owned(),
+                            row.value(1)?.text().unwrap_or("").to_owned(),
+                        ));
+                        Ok(Flow::Continue)
+                    },
+                )?;
+                Ok(got)
+            })
+            .unwrap();
+        assert!(!ends.is_empty(), "{name}: the seed has abandoned runs");
+        let said = if receipts { "sent" } else { "uncertain" };
+        assert!(ends.iter().all(|(sent, _)| sent == said), "{name}: {ends:?}");
+        assert!(ends.iter().all(|(_, lost)| lost == "1"), "{name}: retrieval said lost: {ends:?}");
+        drop(writer);
+        task.join();
+    }
+}

@@ -151,6 +151,23 @@ async fn a_child_s_native_run_ending_resumes_its_parent_once() {
         starts[1].1
     );
 
+    // THE RESUMED RUN WAS HANDED ITS PROMPT, AND SAYS SO (delivery observability, A-1): one
+    // `prompt-sent` under its start, whose spans tile the prompt, and whose digest its end keeps.
+    let receipts = caused(reader.as_ref(), "prompt-sent", &starts[1].0);
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    assert_eq!(receipts[0].1["manifest_ok"], true, "{:?}", receipts[0].1);
+    assert_eq!(receipts[0].1["run"], starts[1].0.as_str());
+    // The child's fresh run, likewise.
+    let child_start = &caused(reader.as_ref(), "execution-started", &child)[0].0;
+    let child_receipts = caused(reader.as_ref(), "prompt-sent", child_start);
+    assert_eq!(child_receipts.len(), 1, "{child_receipts:?}");
+    assert_eq!(child_receipts[0].1["manifest_ok"], true);
+    let child_end = caused(reader.as_ref(), "result-returned", child_start);
+    assert_eq!(
+        child_end[0].1["sent_digest"]["sha256"],
+        child_receipts[0].1["sha256"]
+    );
+
     // The parent's own run ending asks again and finds nothing new.
     tokio::time::sleep(Duration::from_millis(750)).await;
     assert_eq!(caused(reader.as_ref(), "work-resumed", &parent).len(), 1);

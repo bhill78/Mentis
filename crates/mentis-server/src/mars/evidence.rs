@@ -258,6 +258,7 @@ impl EndIdentity {
         detail.set("reasoning_items", Py::int(measured.reasoning_items));
         detail.set("tool_calls", Py::List(measured.tool_calls.clone()));
         detail.set("tool_calls_observable", Py::Bool(started));
+        observed_facts(&self.instance, outcome, &mut detail);
         if let Some(audit) = audit_facts(outcome) {
             detail.set("audit", audit);
         }
@@ -502,6 +503,7 @@ impl EndIdentity {
         if !measured.tool_calls.is_empty() {
             detail.set("tool_calls", Py::List(measured.tool_calls.clone()));
         }
+        observed_facts(&self.instance, outcome, &mut detail);
         apply_usage_facts(&mut detail, &usage, &measured);
         detail.set(
             "timing",
@@ -733,6 +735,16 @@ fn extract_field_sources(detail: &[(String, Py)]) -> Py {
 }
 
 /// Python's `RunResult.started`: an agent session opened for this run.
+/// DELIVERY OBSERVABILITY on the run's end (A-1, O3): the digest of the prompt handed to MARS,
+/// kept in memory beside its `prompt-sent` receipt (so a failed receipt write still shows what
+/// was sent), and what the run retrieved through Mentis's tools, as the worker door answered it.
+fn observed_facts(execution: &str, outcome: &NativeOutcome, detail: &mut Py) {
+    if let Some(sent) = outcome.sent.as_ref() {
+        detail.set("sent_digest", json_to_py(sent));
+    }
+    detail.set("retrieval", crate::retrieval::take(execution));
+}
+
 pub(crate) fn is_started(outcome: &NativeOutcome) -> bool {
     outcome.opened.is_some()
         || outcome.session.as_deref().is_some_and(|s| !s.is_empty())
@@ -2276,6 +2288,7 @@ mod tests {
             channel_truncated: 0,
             retention_truncated: 0,
             tooling: None,
+            sent: None,
             clock: Default::default(),
         }
     }

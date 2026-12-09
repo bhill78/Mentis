@@ -31,6 +31,9 @@ pub struct Composed {
     /// Why the knowledge channel is not in `rendered`, where the question's material is not
     /// ranked natively yet. Said to whoever reads the run's record; never passed off as nothing.
     pub knowledge_unread: Option<String>,
+    /// The composition part of the run's `delivery_plan` (`observe::plan_components`): digests,
+    /// sizes, ids, levels and reason codes, no text.
+    pub plan: Py,
 }
 
 /// `Conversations.activity_named`: the newest assigning act that says, else the request's own.
@@ -108,15 +111,32 @@ fn composed_in(
         Repository::Declared(authored.repository.as_ref()),
     )?;
     let rendered = compose::render(&composition, &deliveries)?;
-    // `record_delivery`: each row with the request it was composed for, then its level. Python
-    // keys the levels by (source, scope), so the last delivery of a pair is the one recorded.
+    let pieces = compose::render_pieces(&composition, &deliveries)?;
+    // `record_delivery`: each row with the request it was composed for, then its level and what
+    // it rendered as (`condense.rendered_record`: characters and digest, never the text). Python
+    // keys them by (source, scope), so the last delivery of a pair is the one recorded.
     let mut levels: HashMap<(Option<String>, String), Py> = HashMap::new();
-    for (component, delivery) in composition.components.iter().zip(&deliveries) {
+    for ((component, delivery), piece) in composition
+        .components
+        .iter()
+        .zip(&deliveries)
+        .zip(&pieces)
+    {
+        let mut row = compose::recorded(delivery);
+        row.set("rendered_chars", Py::int(piece.text.chars().count() as i64));
+        row.set(
+            "rendered_sha256",
+            Py::str(super::manifest::sha256_hex(&piece.text)),
+        );
+        if let Some(group) = piece.group {
+            row.set("group", Py::str(group));
+        }
         levels.insert(
             (component.source_id.clone(), component.scope.clone()),
-            compose::recorded(delivery),
+            row,
         );
     }
+    let plan = super::observe::plan_components(&composition, &deliveries, &pieces);
     let mut sources = Vec::new();
     for (component, mut row) in composition.components.iter().zip(composition.sources()) {
         row.set("for_expectation", Py::str(&authored.expectation));
@@ -145,6 +165,7 @@ fn composed_in(
         sources: Py::List(sources),
         done_when,
         knowledge_unread: composition.knowledge_unread,
+        plan,
     })
 }
 

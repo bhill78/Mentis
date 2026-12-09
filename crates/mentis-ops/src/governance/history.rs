@@ -44,7 +44,30 @@ const ARRIVALS: &str = concat!(
     ", seq FROM operational WHERE actor = ?1 AND +act = 'governance-arrived' ORDER BY seq"
 );
 
-pub const STATEMENTS: &[&str] = &[OF_EXECUTION, ACTS_OF, ACTS_IN, ARRIVALS];
+/// A run's start, sent receipt and end, by its execution (`_observed`).
+const RUN_ACTS: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    ", seq FROM operational WHERE execution = ?1 AND +act IN ('execution-started', \
+     'prompt-sent', 'result-returned', 'delivery-failed') ORDER BY seq"
+);
+
+pub const STATEMENTS: &[&str] = &[OF_EXECUTION, ACTS_OF, ACTS_IN, ARRIVALS, RUN_ACTS];
+
+/// `_STORED_LEVEL`: what a delivery row stores of its level and rendering, shown as stored.
+const STORED_LEVEL: [&str; 7] = [
+    "level",
+    "level_why",
+    "condition",
+    "met_by",
+    "rendered_chars",
+    "rendered_sha256",
+    "group",
+];
+
+/// `PAYLOAD_PROVES`.
+const PAYLOAD_PROVES: &str = "the digest of the exact text handed to the runtime's transport: it \
+     proves equality to a separately obtained copy, not that the runtime received, kept or read it";
 
 /// `GOVERNANCE_ACTS`.
 const GOVERNANCE_ACTS: [&str; 10] = [
@@ -813,6 +836,11 @@ impl Governance<'_, '_> {
                 if also.truthy() {
                     row.push(("also".to_owned(), also));
                 }
+                for name in STORED_LEVEL {
+                    if let Some(value) = source.get(name) {
+                        row.push((name.to_owned(), value.clone()));
+                    }
+                }
                 let durable = id != Py::None;
                 row.push(("durable".to_owned(), Py::Bool(durable)));
                 row.push((
@@ -835,8 +863,9 @@ impl Governance<'_, '_> {
                 .map(|(name, rows)| ((*name).to_owned(), Py::List(rows)))
                 .collect(),
         );
+        let observed = self.observed(Some(execution))?;
         let Some(last) = records.last() else {
-            return Ok(dict([
+            let mut answer = dict([
                 ("execution", Py::str(execution)),
                 ("record", Py::str("absent")),
                 ("groups", groups),
@@ -849,11 +878,13 @@ impl Governance<'_, '_> {
                     ),
                 ),
                 ("persona", persona),
-                ("rendered_payload", unknown_payload()),
-                ("model", unknown_model()),
-            ]));
+            ]);
+            for (name, value) in observed {
+                answer.set(name, value);
+            }
+            return Ok(answer);
         };
-        Ok(dict([
+        let mut answer = dict([
             ("execution", Py::str(execution)),
             (
                 "record",
@@ -887,9 +918,160 @@ impl Governance<'_, '_> {
                 },
             ),
             ("persona", persona),
-            ("rendered_payload", unknown_payload()),
-            ("model", unknown_model()),
-        ]))
+        ]);
+        for (name, value) in observed {
+            answer.set(name, value);
+        }
+        Ok(answer)
+    }
+
+    /// `_observed`: what the record says was sent to the run of `execution` (delivery
+    /// observability, A-1): `sent`, `rendered_payload`, `plan`, `retrieval` and `model`.
+    fn observed(&mut self, execution: Option<&str>) -> Result<Vec<(&'static str, Py)>, OpError> {
+        let acts = match execution.filter(|x| !x.is_empty()) {
+            Some(execution) => self.acts(RUN_ACTS, &[Param::Text(execution)])?,
+            None => Vec::new(),
+        };
+        let Some((start, _)) = acts.iter().rev().find(|(a, _)| a.is("execution-started")) else {
+            return Ok(vec![
+                ("sent", Py::str("unknown")),
+                ("rendered_payload", unknown_payload()),
+                ("plan", Py::None),
+                ("retrieval", Py::None),
+                ("model", unknown_model()),
+            ]);
+        };
+        let mine = |a: &Act| a.caused_by.as_deref() == Some(start.id.as_str());
+        let receipt = acts
+            .iter()
+            .rev()
+            .map(|(a, _)| a)
+            .find(|a| mine(a) && a.is("prompt-sent"));
+        let end = acts
+            .iter()
+            .rev()
+            .map(|(a, _)| a)
+            .find(|a| mine(a) && (a.is("result-returned") || a.is("delivery-failed")));
+        let detail_of = |a: Option<&Act>| -> Result<Py, OpError> {
+            Ok(match a {
+                Some(a) => loads(a.detail()?.text()).unwrap_or(Py::None),
+                None => Py::None,
+            })
+        };
+        let told = detail_of(receipt)?;
+        let ended = detail_of(end)?;
+        let started = detail_of(Some(start))?;
+        let sent = if receipt.is_some() {
+            "sent"
+        } else if end.is_some()
+            && ended
+                .get("sent_digest")
+                .and_then(|sent| sent.get("transport"))
+                .and_then(Py::as_str)
+                == Some("refused")
+        {
+            "send-failed"
+        } else if end.is_some() {
+            "uncertain"
+        } else {
+            "planned"
+        };
+        let field = |value: &Py, name: &str| value.get(name).cloned().unwrap_or(Py::None);
+        let payload = match receipt {
+            Some(receipt) => {
+                let mut sections: Vec<Py> = Vec::new();
+                for span in told.get("manifest").and_then(Py::as_list).unwrap_or_default() {
+                    if let Some(label) = span.get("label")
+                        && !sections.contains(label)
+                    {
+                        sections.push(label.clone());
+                    }
+                }
+                dict([
+                    ("known", Py::Bool(true)),
+                    ("payload", field(&told, "payload")),
+                    ("sha256", field(&told, "sha256")),
+                    ("bytes", field(&told, "bytes")),
+                    ("chars", field(&told, "chars")),
+                    ("sections", Py::List(sections)),
+                    ("manifest_ok", field(&told, "manifest_ok")),
+                    ("receipt", Py::str(&receipt.id)),
+                    ("proves", Py::str(PAYLOAD_PROVES)),
+                ])
+            }
+            None => unknown_payload(),
+        };
+        let plan = match started.get("delivery_plan") {
+            Some(plan) if plan.is_dict() => {
+                let components = plan
+                    .get("components")
+                    .and_then(Py::as_list)
+                    .unwrap_or_default();
+                let mut levels = [0u64; 3];
+                for c in components {
+                    match c.get("level").and_then(Py::as_str) {
+                        Some("full") => levels[0] += 1,
+                        Some("conditional") => levels[1] += 1,
+                        Some("reference") => levels[2] += 1,
+                        _ => {}
+                    }
+                }
+                dict([
+                    ("mode", field(plan, "mode")),
+                    ("components", Py::int(components.len())),
+                    (
+                        "levels",
+                        dict([
+                            ("full", Py::int(levels[0])),
+                            ("conditional", Py::int(levels[1])),
+                            ("reference", Py::int(levels[2])),
+                        ]),
+                    ),
+                    (
+                        "withheld",
+                        Py::int(
+                            plan.get("withheld")
+                                .and_then(Py::as_list)
+                                .unwrap_or_default()
+                                .len(),
+                        ),
+                    ),
+                    ("conflicts", field(plan, "conflicts")),
+                    ("knowledge_unread", field(plan, "knowledge_unread")),
+                    ("cuts", field(plan, "cuts")),
+                ])
+            }
+            _ => Py::None,
+        };
+        let retrieval = if end.is_some() {
+            field(&ended, "retrieval")
+        } else {
+            dict([
+                ("known", Py::Bool(false)),
+                (
+                    "why",
+                    Py::str(
+                        "the run has no end act: what it retrieved is written only at its end, so \
+                         it is not held",
+                    ),
+                ),
+            ])
+        };
+        let model = match told.get("model").filter(|model| model.truthy()) {
+            Some(model) => dict([
+                ("known", Py::Bool(true)),
+                ("model", model.clone()),
+                ("from", Py::str("prompt-sent")),
+            ]),
+            None => unknown_model(),
+        };
+        Ok(vec![
+            ("sent", Py::str(sent)),
+            ("rendered_payload", payload),
+            ("plan", plan),
+            ("retrieval", retrieval),
+            ("model", model),
+        ])
     }
 
     /// `deliveries_naming`, as the route answers it.
@@ -1075,7 +1257,13 @@ impl Governance<'_, '_> {
                 ("names", Py::Dict(names)),
                 ("carries", strings(carries)),
                 ("carries_all", Py::Bool(all)),
-                ("rendered_payload", unknown_payload()),
+                (
+                    "rendered_payload",
+                    self.observed(delivery.execution.as_deref())?
+                        .into_iter()
+                        .find(|(name, _)| *name == "rendered_payload")
+                        .map_or_else(unknown_payload, |(_, payload)| payload),
+                ),
                 ("model", unknown_model()),
             ]));
         }

@@ -43,6 +43,8 @@ const CASES: &[&str] = &[
     // A continuation, end to end: the run a post resumed, continuing its runtime session.
     "returned@resumed",
     "cancelled@resumed",
+    // Task text with CRLF line ends, an emoji and the section separator inside it.
+    "returned@crlf",
     // Refused before anything starts.
     "returned@quota",
     "returned@capability",
@@ -111,6 +113,7 @@ fn seed_mode(case: &str) -> &'static str {
         Some((_, "unconfirmed")) => "non-ascii-unconfirmed",
         Some((_, "owed")) => "non-ascii-owed",
         Some((_, "resumed")) => "plain-resumed",
+        Some((_, "crlf")) => "non-ascii-crlf",
         Some((_, other)) => panic!("no seed for {other}"),
         None => "non-ascii",
     }
@@ -273,6 +276,57 @@ async fn native_run(case: &str) -> (PathBuf, PathBuf, Value) {
     (native_root, root, seeded)
 }
 
+/// The native run's `prompt-sent` acts against the prompt the stand-in received: one receipt
+/// whose `sha256` and `bytes` are those of the received bytes, `manifest_ok`, and the payload a
+/// resumed session is sent; none where no prompt was received.
+fn receipt_matches(case: &str, root: &Path, received: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let reader = front::brain::open::<front::brain::Opener>(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut receipts: Vec<Value> = Vec::new();
+    scope
+        .query(
+            "SELECT detail FROM operational WHERE act = 'prompt-sent' ORDER BY seq",
+            &[],
+            &mut |row| {
+                if let mentis_record::Value::Text(bytes) = row.value(0)? {
+                    receipts.push(serde_json::from_slice(bytes).unwrap_or(Value::Null));
+                }
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    drop(scope);
+    drop(reader);
+    let Ok(bytes) = std::fs::read(received) else {
+        return (!receipts.is_empty())
+            .then(|| format!("case {case}: a prompt-sent with no prompt received: {receipts:?}"));
+    };
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let payload = if case.ends_with("@resumed") {
+        "continuation"
+    } else {
+        "full"
+    };
+    match receipts.as_slice() {
+        [one]
+            if one["sha256"] == json!(digest)
+                && one["bytes"] == json!(bytes.len())
+                && one["manifest_ok"] == json!(true)
+                && one["payload"] == json!(payload) =>
+        {
+            None
+        }
+        other => Some(format!(
+            "case {case}: prompt-sent {other:?} is not the received prompt ({} bytes, {digest}, {payload})",
+            bytes.len()
+        )),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_transcript() {
     // This integration-test binary contains one test, so its launch setting cannot race another.
@@ -291,6 +345,11 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
         );
         unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &native_prompt) };
         let (native_root, python_root, native_seed) = native_run(case).await;
+        // THE SENT RECEIPT IS THE DIGEST OF WHAT THE RUNTIME RECEIVED (byte-invariance proof (c)):
+        // the stand-in's received prompt, hashed here, against the run's `prompt-sent`.
+        if let Some(failure) = receipt_matches(case, &native_root, &native_prompt) {
+            failures.push(failure);
+        }
         unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &python_prompt) };
         unsafe {
             std::env::set_var(

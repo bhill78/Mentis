@@ -1441,6 +1441,7 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
         channel_truncated: 0,
         retention_truncated: 0,
         tooling: None,
+        sent: None,
         clock: Default::default(),
     })
     .unwrap();

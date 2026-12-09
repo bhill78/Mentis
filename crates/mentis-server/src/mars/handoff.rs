@@ -450,6 +450,18 @@ pub fn compose_with_objects(
             return Err(error);
         }
     };
+    // WHAT THIS RUN IS PLANNED TO BE GIVEN, for its start (observability only: nothing of the
+    // prompt is built from it).
+    let observed = super::observe::Observed {
+        full: Some(prompt.full_manifest.clone()),
+        continuation: prompt.continuation_manifest.clone(),
+        plan: Some(super::observe::delivery_plan(
+            governance.as_ref(),
+            &prompted,
+            question.unwrap_or(authored.work.as_str()),
+            &prompt,
+        )),
+    };
     let composed = super::later(composition_began);
     after_start.push(("composed".to_owned(), Py::Float(composed)));
     request.delivered = prompt.delivered.clone();
@@ -477,6 +489,7 @@ pub fn compose_with_objects(
             .with_disciplines(disciplines)
             .with_said_work(said.work.clone())
             .with_task(prompt.task.clone())
+            .with_observed(observed)
             .with_said_deadline(said),
         Err(error) => {
             let (stage, because) =

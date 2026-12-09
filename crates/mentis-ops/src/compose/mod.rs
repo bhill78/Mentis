@@ -33,7 +33,9 @@ use crate::window::reads::text;
 use crate::{OpError, python};
 
 pub use carried::already_carried;
-pub use condense::{Delivery, Level, Repository, condense, recorded, render};
+pub use condense::{
+    Delivery, Level, Piece, REFERENCE_GROUP, Repository, condense, recorded, render, render_pieces,
+};
 pub(crate) use reader::Current;
 use reader::{Reader, not_owned, stripped_or_empty, text_of};
 

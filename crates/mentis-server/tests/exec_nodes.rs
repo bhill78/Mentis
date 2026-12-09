@@ -840,6 +840,19 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
         panic!("native session did not open")
     };
     let start_record = coordinated_start(&id);
+    // THE SENT RECEIPT ON A REMOTE LINK (delivery observability, A-1): the hook the production
+    // hand-off sets, here set directly, fires when the prompt is handed to the node's link.
+    let mut session = session;
+    let mut traced = mentis_server::mars::manifest::Traced::new();
+    traced.push("task", "run");
+    session.set_on_sent(mentis_server::mars::observe::receipt_hook(
+        writer.clone(),
+        &start_record,
+        "full",
+        Some(traced.manifest.clone()),
+        None,
+        id.clone(),
+    ));
     let end_identity = EndIdentity::from_start(&start_record).unwrap();
     let policy = NativeStartPolicy::from_start(&root, &start_record).unwrap();
     let control = Control::default();
@@ -892,6 +905,38 @@ async fn one_coordinator_owns_remote_transport_start_end_and_live_order() {
     assert!(coordinated.start.is_some(), "{coordinated:#?}");
     assert!(coordinated.end.is_some(), "{coordinated:#?}");
     assert!(coordinated.record_error.is_none(), "{coordinated:#?}");
+    let sent = coordinated.outcome.sent.clone().expect("the prompt was handed over");
+    assert_eq!(sent["receipt"], "written", "{sent}");
+    assert_eq!(sent["transport"], "taken", "{sent}");
+    let receipts = writer
+        .run(|tx| {
+            let mut got = Vec::new();
+            tx.query(
+                "SELECT caused_by, detail FROM operational WHERE act = 'prompt-sent'",
+                &[],
+                &mut |row| {
+                    got.push((
+                        row.value(0)?.text().unwrap_or("").to_owned(),
+                        serde_json::from_str::<Value>(row.value(1)?.text().unwrap_or("null"))
+                            .unwrap_or(Value::Null),
+                    ));
+                    Ok(mentis_record::Flow::Continue)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap();
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    assert_eq!(receipts[0].0, "opr-coordinated-start");
+    let receipt = &receipts[0].1;
+    assert_eq!(
+        receipt["sha256"],
+        mentis_server::mars::manifest::sha256_hex("run")
+    );
+    assert_eq!(receipt["bytes"], 3);
+    assert_eq!(receipt["manifest_ok"], true);
+    assert_eq!(receipt["node"], id.as_str());
+    assert_eq!(sent["sha256"], receipt["sha256"]);
     assert_eq!(
         drain.read().0.admitted,
         0,

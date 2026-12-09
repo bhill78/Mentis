@@ -440,7 +440,7 @@ _UNREAD_ACTS = frozenset({
     "worktree-lent", "authority-granted", "operation-keyed",
     "governance-arrived", "web-fetched", "web-searched",
     "manual-session-started", "manual-session-ended", "scratch-sidebar-sent",
-    "consent-set", "operation-answered",
+    "consent-set", "operation-answered", "prompt-sent",
     "deploy-armed", "source-collection-declared", "source-swept"})
 
 _ACT_DOMAINS = {

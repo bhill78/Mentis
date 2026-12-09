@@ -49,7 +49,9 @@ PEOPLE = frozenset({"participant", "persona", "participates-in",
 #: (profiling, 2026-10-29) -- and nothing a Conversation shows reads them; the
 #: run panel does, through the run's execution. Placing them in the
 #: Conversation made every open view of it reread about every 8 s.
-RUN_ONLY_ACTS = frozenset({"operation-answered", "consent-set"})
+#: A run's `prompt-sent` receipt (delivery observability) is one more: one per
+#: prompt handed to a runtime, read only through the run.
+RUN_ONLY_ACTS = frozenset({"operation-answered", "consent-set", "prompt-sent"})
 
 #: LINKS WHOSE `to` IS THE CONVERSATION ITSELF. A participant or a linked post
 #: belongs to many, so these are read off the link, never searched from an end.

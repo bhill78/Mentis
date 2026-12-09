@@ -24,6 +24,21 @@ from mars_acp_agent import ScriptedAgent
 BACKEND = "j10-stand-in"
 
 
+def _capture_prompt(prompt) -> None:
+    """TEST-ONLY: the exact text received, written to `MENTIS_PROMPT_CAPTURE` when it is set
+    (one file per prompt, named by arrival), for comparing what runtimes receive across commits."""
+    import os as _os
+    import pathlib as _pathlib
+    import time as _time
+    folder = _os.environ.get("MENTIS_PROMPT_CAPTURE")
+    if not folder:
+        return
+    text = "".join(getattr(block, "text", "") or "" for block in prompt)
+    _pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+    name = f"{_time.time_ns():020d}-{_os.getpid()}.txt"
+    (_pathlib.Path(folder) / name).write_bytes(text.encode("utf-8"))
+
+
 class HoldingAgent(ScriptedAgent):
     def __init__(self, told: str) -> None:
         super().__init__()
@@ -46,6 +61,7 @@ class HoldingAgent(ScriptedAgent):
         return made
 
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> PromptResponse:
+        _capture_prompt(prompt)
         await self.sessions[session_id]["cancelled"].wait()
         return PromptResponse(stop_reason="cancelled")
 

@@ -27,6 +27,11 @@ def seed(root: str) -> None:
     if mode and mode.startswith(("non-ascii", "plain")):
         # A managed message outside ASCII: its digests are of the characters themselves.
         words = "R\u00e9pondez \u2014 use this exact \u201cmanaged\u201d request \U0001F600."
+    if mode == "non-ascii-crlf":
+        # TASK TEXT THAT TESTS THE PROMPT'S SECTIONS: CRLF line ends, an emoji, the section
+        # separator itself, and checklist items the closing block restates.
+        words = ("R\u00e9pondez \U0001F600\r\nFirst line.\r\n\n---\n\nAfter the separator."
+                 "\r\n- [ ] check one\r\n- [ ] check two \u2014 \u00fc\r\n")
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
     governed = None
