@@ -92,6 +92,35 @@ def test_governance_changed_before_the_next_run_is_what_it_is_sent(world, team):
         assert rule in sent.split(C.GOVERNS_NOW, 1)[1]
 
 
+def test_the_continuation_actually_sent_is_judged_against_the_window(world, team, monkeypatch):
+    """CR2-1: the payload a resumed session is SENT -- the continuation, which R1 made large --
+    is what is judged against the model's window, at the send, after everything added to it:
+    marked when it does not fit (nothing cut, the Turn named first and last), judged on its own
+    bytes; and sent untouched when it fits. The full prompt that was not sent is not marked."""
+    monkeypatch.setattr(D, "_served_context", lambda svc, runtime, model: None)
+    monkeypatch.setattr(D, "_context_window", lambda svc, runtime, model: 600)
+    got = _resumed_with_a_follow_up(world, team, resumes=True)
+    spec = got["spec"]
+    sent = _sent_for(world, spec)
+    assert spec.continuation and spec.continuation.startswith(C.RESUME_NOTICE)
+    assert sent != spec.continuation
+    assert sent.startswith("# Read this first: this prompt may not fit\n\n"), sent[:300]
+    assert D.SPLIT + spec.continuation + D.SPLIT in sent, "nothing of the continuation is cut"
+    # judged on the continuation's own bytes, not the full prompt's
+    assert f"about {C.estimated_tokens(spec.continuation)} tokens" in sent.split(D.SPLIT, 1)[0]
+    assert C.estimated_tokens(spec.continuation) != C.estimated_tokens(spec.prompt)
+    assert sent.endswith("`.)") and "`resolve " in sent[-200:]
+    assert not spec.prompt.startswith("# Read this first"), "the unsent payload is not marked"
+
+
+def test_a_continuation_that_fits_is_sent_untouched(world, team, monkeypatch):
+    monkeypatch.setattr(D, "_served_context", lambda svc, runtime, model: None)
+    monkeypatch.setattr(D, "_context_window", lambda svc, runtime, model: 10 ** 9)
+    got = _resumed_with_a_follow_up(world, team, resumes=True)
+    spec = got["spec"]
+    assert _sent_for(world, spec) == spec.continuation
+
+
 # -- R3 --------------------------------------------------------------------------------------------
 
 def test_a_changed_workflow_s_steps_are_delegable_only_once_a_run_has_received_it(world, door):

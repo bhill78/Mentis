@@ -4006,7 +4006,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                              + ([notes] if notes else [])
                              + [reply, _closing_block(work, done_when)])
         # THE PROMPT AGAINST THE MODEL'S WINDOW (`continuity.fit_prompt`):
-        # never cut here, and never sent past the window unmarked.
+        # never cut, and never sent past the window unmarked. Judged by the
+        # execution on the payload ACTUALLY SENT -- the continuation when the
+        # session resumed, else this one -- once its tooling is told (`fit`),
+        # as the Rust twin judges it (`mars::prompt::fit_selected`).
+        fit_sent = None
         try:
             # THE MODEL SENT TO, read from the start as recorded, as the Rust
             # twin reads it (`continuity.model_sent_to`): effective, then
@@ -4016,10 +4020,10 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             served = _served_context(svc, instance.runtime, fit_model)
             window, source = ((served, "served") if served
                               else (_context_window(svc, instance.runtime, fit_model), "model"))
-            payload, _fit = _continuity.fit_prompt(
-                payload, window, fit_model,
-                (cv._act(expectation) or {}).get("turn") if expectation else turn,
-                SPLIT, source)
+            fit_turn = (cv._act(expectation) or {}).get("turn") if expectation else turn
+
+            def fit_sent(text, _w=window, _m=fit_model, _t=fit_turn, _s=source):
+                return _continuity.fit_prompt(text, _w, _m, _t, SPLIT, _s)
         except Exception:                                 # noqa: BLE001
             traceback.print_exc()
         clock.step("payload_built")
@@ -4198,6 +4202,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                      **({"resume": resume,
                                          "continuation": continuation}
                                         if resume else {}),
+                                     **({"fit": fit_sent} if fit_sent else {}),
                                      timing=clock.spans,
                                      begin_gate=_begin_gate,
                                      **({"send_gate": _send_gate, "on_delivery": _delivery}

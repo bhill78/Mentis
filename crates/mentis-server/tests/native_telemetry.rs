@@ -43,8 +43,14 @@ const CASES: &[&str] = &[
     // A continuation, end to end: the run a post resumed, continuing its runtime session.
     "returned@resumed",
     "cancelled@resumed",
+    // CR2-1: the continuation a resumed session is sent, judged against a known context window:
+    // one it does not fit (marked, never cut) and one it fits (sent untouched).
+    "returned@resumed-tight",
+    "returned@resumed-roomy",
     // Task text with CRLF line ends, an emoji and the section separator inside it.
     "returned@crlf",
+    // Task text holding the generated capability line's words: never read alike (CR2-4).
+    "returned@phrase",
     // Refused before anything starts.
     "returned@quota",
     "returned@capability",
@@ -113,10 +119,83 @@ fn seed_mode(case: &str) -> &'static str {
         Some((_, "unconfirmed")) => "non-ascii-unconfirmed",
         Some((_, "owed")) => "non-ascii-owed",
         Some((_, "resumed")) => "plain-resumed",
+        Some((_, "resumed-tight")) => "plain-resumed-tight",
+        Some((_, "resumed-roomy")) => "plain-resumed-roomy",
         Some((_, "crlf")) => "non-ascii-crlf",
+        Some((_, "phrase")) => "non-ascii-phrase",
         Some((_, other)) => panic!("no seed for {other}"),
         None => "non-ascii",
     }
+}
+
+/// The context window the stand-in's catalogue says for the model a case's request names: one the
+/// continuation sent does not fit, and one it does. None: no window known.
+fn window_of(case: &str) -> Option<&'static str> {
+    match case.split_once('@') {
+        Some((_, "resumed-tight")) => Some("1000"),
+        Some((_, "resumed-roomy")) => Some("10000000"),
+        _ => None,
+    }
+}
+
+/// CR2-1: the start's `context_fit` describes the payload the stand-in RECEIVED -- the
+/// continuation, its tooling told -- measured on exactly those bytes before any marking; and the
+/// bytes are marked exactly when it does not fit. Cases with no window record none.
+fn fit_matches(case: &str, root: &Path, received: &Path) -> Option<String> {
+    let reader = front::brain::open::<front::brain::Opener>(root).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut starts: Vec<Value> = Vec::new();
+    scope
+        .query(
+            "SELECT detail FROM operational WHERE act = 'execution-started' ORDER BY seq",
+            &[],
+            &mut |row| {
+                if let mentis_record::Value::Text(bytes) = row.value(0)? {
+                    starts.push(serde_json::from_slice(bytes).unwrap_or(Value::Null));
+                }
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    drop(scope);
+    drop(reader);
+    let fit = starts.last().map(|start| start["context_fit"].clone());
+    let Some(window) = window_of(case) else {
+        return match fit {
+            Some(Value::Null) | None => None,
+            Some(other) => Some(format!("case {case}: a context_fit with no window: {other}")),
+        };
+    };
+    let sent = std::fs::read_to_string(received).unwrap_or_default();
+    let head = "# Read this first: this prompt may not fit";
+    let split = "\n\n---\n\n";
+    let marked = sent.starts_with(head);
+    // The judged bytes: what was sent, less the marking around it.
+    let judged = if marked {
+        let inner = sent.split_once(split).map_or("", |(_, rest)| rest);
+        inner.rsplit_once(split).map_or("", |(body, _)| body).to_owned()
+    } else {
+        sent.clone()
+    };
+    let tight = case.ends_with("-tight");
+    let expected = json!({
+        "context_window": window.parse::<u64>().unwrap(),
+        "window_source": "model",
+        "model": "stand-in-windowed",
+        "prompt_chars": judged.chars().count(),
+        "estimated_tokens": judged.len().div_ceil(3),
+        "fits": !tight,
+        "payload": "continuation",
+    });
+    let ok = fit.as_ref() == Some(&expected)
+        && marked == tight
+        && judged.contains("# What governs this work now");
+    (!ok).then(|| {
+        format!(
+            "case {case}: context_fit {fit:?} does not describe the sent continuation \
+             (marked {marked}, expected {expected})"
+        )
+    })
 }
 
 fn seed(name: &str) -> (PathBuf, Value) {
@@ -130,7 +209,7 @@ fn seed(name: &str) -> (PathBuf, Value) {
         &[root.to_str().unwrap(), seed_mode(name)],
         "",
     );
-    if name.ends_with("@resumed") {
+    if name.contains("@resumed") {
         // The first run and the post that resumes it, recorded once for both sides.
         seeded = oracle(
             "native_telemetry_e2e_side.py",
@@ -306,7 +385,7 @@ fn receipt_matches(case: &str, root: &Path, received: &Path) -> Option<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let payload = if case.ends_with("@resumed") {
+    let payload = if case.contains("@resumed") {
         "continuation"
     } else {
         "full"
@@ -344,7 +423,14 @@ async fn native_run_end_acts_match_the_python_dispatcher_over_the_same_mars_tran
             prompts.join(format!("{case}-python.txt")),
         );
         unsafe { std::env::set_var("MENTIS_STAND_IN_PROMPT", &native_prompt) };
+        match window_of(case) {
+            Some(window) => unsafe { std::env::set_var("MENTIS_STAND_IN_CONTEXT_WINDOW", window) },
+            None => unsafe { std::env::remove_var("MENTIS_STAND_IN_CONTEXT_WINDOW") },
+        }
         let (native_root, python_root, native_seed) = native_run(case).await;
+        if let Some(failure) = fit_matches(case, &native_root, &native_prompt) {
+            failures.push(failure);
+        }
         // THE SENT RECEIPT IS THE DIGEST OF WHAT THE RUNTIME RECEIVED (byte-invariance proof (c)):
         // the stand-in's received prompt, hashed here, against the run's `prompt-sent`.
         if let Some(failure) = receipt_matches(case, &native_root, &native_prompt) {

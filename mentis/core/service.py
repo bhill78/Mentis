@@ -2736,7 +2736,8 @@ class MentisService:
                        timing: dict | None = None,
                        begin_gate=None,
                        send_gate=None,
-                       on_delivery=None) -> WorkOutcome:
+                       on_delivery=None,
+                       fit=None) -> WorkOutcome:
         """Run the work through MARS, then record what the instance became.
 
         The grant is minted as the run begins and revoked when it ends: it
@@ -2745,7 +2746,9 @@ class MentisService:
         SESSION CONTINUITY (WS-P): `resume` is the runtime session an earlier
         run of the same work left (`{"token"}`), and `continuation` what to
         send instead of `work` if MARS resumes it. `timing`, when given, is
-        filled with `perform_called` (when the execution was asked).
+        filled with `perform_called` (when the execution was asked). `fit`
+        judges the payload actually sent against the model's window
+        (`RunSpec.fit`).
 
         THE SEND BOUNDARY (`execution.send`) is two things the caller may
         ask for, and neither changes a run that asks for neither:
@@ -2820,6 +2823,7 @@ class MentisService:
                        limits=limits, consent=consent, tooling=tooling,
                        resume=dict(resume) if resume else None,
                        continuation=continuation if resume else None,
+                       fit=fit,
                        on_open=_opened_into(obs))
 
         def on_event(ev: RunEvent) -> None:

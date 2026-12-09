@@ -109,17 +109,20 @@ ACCEPTED["delivery[0].execution"] = (
 ACCEPTED["delivery[1].execution"] = ACCEPTED["delivery[0].execution"]
 # WHERE THE RUN REACHES MENTIS (delivery correction A1, "# What this run may do"): native says
 # the address its run's `mentis` tools are given (`--via`, the native server's own port); the
-# Python oracle dispatches with no server address and says "through your `mentis` tools". The
-# prompts are compared with that one line read alike (`MENTIS_AT`, below); the digests of the
-# whole prompt kept on a Magnet run's acts differ by it.
-for _key in ("after.magnet-context-execution[0].detail.prepared_payloads.full",
-             "after.magnet-context-execution[1].detail.prepared_payloads.full",
-             "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full",
-             "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full"):
-    ACCEPTED[_key] = "the prompt says the native server's own address (A1); the oracle has none"
-#: The address line native says and the oracle cannot (see above), read as the oracle says it.
-MENTIS_AT = re.compile(r"Mentis: http://127\.0\.0\.1:\d+, which your `mentis` tools reach\.")
-MENTIS_AT_ORACLE = "Mentis: through your `mentis` tools."
+# Python oracle dispatches with no server address and says "through your `mentis` tools". ONLY
+# that generated line is read alike -- the capability line inside the span the native receipt's
+# manifest labels `authority`, nowhere else (`_read_alike`) -- and the digests of the prepared
+# payloads a Magnet run's acts keep are recomputed from the normalised bytes and compared
+# (`_prepared_alike`), not exempted.
+CAPABILITY_NATIVE = re.compile(
+    r"Capability \(where this run executes\): Runs on: this machine, the one that serves "
+    r"Mentis; Mentis: http://127\.0\.0\.1:\d+, which your `mentis` tools reach\.")
+CAPABILITY_ORACLE = ("Capability (where this run executes): Runs on: this machine, the one that "
+                     "serves Mentis; Mentis: through your `mentis` tools.")
+#: CR2-1: the native start records what was judged of the payload actually sent against the
+#: model's window; the retired Python dispatcher judges and marks the same bytes but records
+#: nothing (its start is written before the payload is chosen).
+ACCEPTED["start.detail.context_fit"] = "native records the sent payload's context fit; Python none"
 
 OPEN = {}
 # THE SELECTION RECORD. Python's account is recorded under Python's names (`selection.need`,
@@ -520,6 +523,12 @@ def _compare(native_root: str, python_root: str) -> None:
             _compare_acts(a, b, nn, pn, f"after.{label}", out)
     n_audit = [a for a in native["after"] if a["act"] == AUDIT]
     p_audit = [a for a in python["after"] if a["act"] == AUDIT]
+    told = os.environ.get("MENTIS_TELEMETRY_PROMPTS")
+    n_sent = None
+    if told:
+        n_file = pathlib.Path(told.split(os.pathsep)[0])
+        n_sent = n_file.read_bytes() if n_file.exists() else None
+    _prepared_alike(native, n_sent, n_audit, out)
     if len(n_audit) != len(p_audit):
         out.append({"path": "after." + AUDIT, "what": "count",
                     "native": [nn(a["detail"]) for a in n_audit],
@@ -540,12 +549,19 @@ def _compare(native_root: str, python_root: str) -> None:
         for i, (a, b) in enumerate(zip(n_delivered, p_delivered)):
             _diff(nn(a), pn(b), f"delivery[{i}]", out)
     # WHAT EACH RUN WAS TOLD: the prompt the stand-in received on each side, ids by role.
-    told = os.environ.get("MENTIS_TELEMETRY_PROMPTS")
     if told:
         n_path, p_path = told.split(os.pathsep)
-        n_text = pathlib.Path(n_path).read_text(encoding="utf-8") if pathlib.Path(n_path).exists() else None
-        if n_text is not None:
-            n_text = MENTIS_AT.sub(MENTIS_AT_ORACLE, n_text)
+        n_text = None
+        if n_sent is not None:
+            # Only the generated capability line is read alike; everything else is as sent.
+            alike = _read_alike(native, n_sent, prepared=False, out=out)
+            # As `read_text` reads (universal newlines), the way the oracle's is read below.
+            n_text = alike.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            # A phrase like the generated line inside the task text is the task's, never read alike.
+            for line in (seeds["native"].get("words") or "").splitlines():
+                if CAPABILITY_NATIVE.search(line) and line not in n_text:
+                    out.append({"path": "prompt.task", "what": "the task text was normalised",
+                                "line": line})
         p_text = pathlib.Path(p_path).read_text(encoding="utf-8") if pathlib.Path(p_path).exists() else None
         # Named afresh: an id no record holds is numbered by its place in the prompt itself.
         n_lines = _Norm(native["roles"])(n_text).splitlines() if n_text is not None else None
@@ -601,6 +617,103 @@ def _receipt(native: dict, out: list) -> None:
     for field in ("text", "prompt", "words"):
         if field in detail:
             out.append({"path": f"receipt.{field}", "what": "a receipt keeps no text"})
+
+
+def _manifest(native: dict) -> tuple[str | None, list | None]:
+    """The native receipt's payload name and the spans of the prompt it sent."""
+    receipts = [a for a in native.get("after") or [] if a["act"] == RECEIPT]
+    if len(receipts) != 1:
+        return None, None
+    detail = receipts[0]["detail"]
+    detail = detail if isinstance(detail, dict) else json.loads(detail)
+    return detail.get("payload"), detail.get("manifest")
+
+
+#: The spans added after a payload is prepared: the tooling block (with the split that sets it
+#: off) and the fit marking (each with its split).
+_ADDED = ("tooling", "fit_head", "fit_tail")
+
+
+def _read_alike(native: dict, sent: bytes, *, prepared: bool, out: list,
+                alike: bool = True) -> bytes:
+    """The bytes native sent, rebuilt span by span from its receipt's manifest: with `alike`, the
+    generated capability line read as the oracle says it -- inside the `authority` span only,
+    exactly once there -- and with `prepared`, without what was added after the payload was
+    prepared (`_ADDED`), so the result is the prepared payload whose digest the run's acts keep.
+    Without a manifest that tiles, the bytes are returned as sent and the difference reported."""
+    _, spans = _manifest(native)
+    if not spans or spans[0].get("start") != 0 or spans[-1].get("end") != len(sent):
+        out.append({"path": "prompt.manifest", "what": "no manifest tiling the sent bytes"})
+        return sent
+    labels = [s.get("label") for s in spans]
+    drop: set[int] = set()
+    if prepared:
+        for i, label in enumerate(labels):
+            if label == "fit_head":
+                drop |= {i, i + 1}
+            elif label == "fit_tail":
+                drop |= {i - 1, i}
+            elif label == "tooling":
+                drop.add(i)
+                drop.add(i + 1 if i + 1 < len(labels) and labels[i + 1] == "split" else i - 1)
+    pieces = []
+    head_at = None
+    for i, span in enumerate(spans):
+        if i in drop:
+            continue
+        piece = sent[span["start"]:span["end"]]
+        if alike and span.get("label") == "authority":
+            text, n = CAPABILITY_NATIVE.subn(CAPABILITY_ORACLE, piece.decode("utf-8"))
+            if n != 1:
+                out.append({"path": "prompt.capability", "what": "not one generated capability line",
+                            "count": n})
+            piece = text.encode("utf-8")
+        if alike and span.get("label") == "fit_head":
+            head_at = len(pieces)
+        pieces.append(piece)
+    if head_at is not None:
+        # THE FIT MARKING'S ESTIMATE is of the bytes it marks, the address included: it must be
+        # exactly that of native's judged bytes, and is then said as of the bytes read alike.
+        judged = sent[spans[2]["start"]:spans[-3]["end"]] if len(spans) > 4 else b""
+        judged_alike = b"".join(pieces[head_at + 2:-2])
+        head = pieces[head_at].decode("utf-8")
+        said = f"about {-(-len(judged) // 3)} tokens"
+        if said not in head:
+            out.append({"path": "prompt.fit_head", "what": "the estimate is not of the bytes marked",
+                        "head": head[:200], "expected": said})
+        pieces[head_at] = head.replace(
+            said, f"about {-(-len(judged_alike) // 3)} tokens", 1).encode("utf-8")
+    return b"".join(pieces)
+
+
+def _prepared_alike(native: dict, sent: bytes | None, audit: list, out: list) -> None:
+    """THE PREPARED-PAYLOAD DIGESTS a Magnet run's acts keep, compared, not exempted: native's
+    digest of the payload it sent must be the digest of exactly the bytes it sent less what was
+    added after preparing; it is then replaced by the digest of those bytes with only the generated
+    capability line read alike, and compared with the oracle's like every other field."""
+    import hashlib
+
+    if not audit:
+        return
+    payload, _ = _manifest(native)
+    if sent is None or payload is None:
+        out.append({"path": "after." + AUDIT, "what": "no sent prompt to check the prepared digests"})
+        return
+    raw = hashlib.sha256(_read_alike(native, sent, prepared=True, out=out, alike=False)).hexdigest()
+    alike = hashlib.sha256(_read_alike(native, sent, prepared=True, out=[])).hexdigest()
+    for i, act in enumerate(audit):
+        detail = act["detail"] if isinstance(act["detail"], dict) else json.loads(act["detail"])
+        for holder in (detail.get("prepared_payloads"),
+                       (detail.get("reservation") or {}).get("prepared_payloads")):
+            if not isinstance(holder, dict) or payload not in holder:
+                continue
+            if holder[payload] != raw:
+                out.append({"path": f"after.{AUDIT}[{i}].prepared_payloads.{payload}",
+                            "what": "not the digest of the bytes sent, as prepared",
+                            "native": holder[payload], "rebuilt": raw})
+                continue
+            holder[payload] = alike
+        act["detail"] = detail
 
 
 def _compare_refusals(native: dict, python: dict, out: list) -> None:

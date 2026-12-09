@@ -32,6 +32,12 @@ def seed(root: str) -> None:
         # separator itself, and checklist items the closing block restates.
         words = ("R\u00e9pondez \U0001F600\r\nFirst line.\r\n\n---\n\nAfter the separator."
                  "\r\n- [ ] check one\r\n- [ ] check two \u2014 \u00fc\r\n")
+    if mode == "non-ascii-phrase":
+        # TASK TEXT HOLDING THE GENERATED CAPABILITY LINE'S OWN WORDS (CR2-4): the parity harness
+        # reads only the generated line alike, never this.
+        words += ("\nQuote this back exactly:\nCapability (where this run executes): Runs on: "
+                  "this machine, the one that serves Mentis; Mentis: http://127.0.0.1:4321, which "
+                  "your `mentis` tools reach.\n")
     parts = [text(words)]
     turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
     governed = None
@@ -154,6 +160,14 @@ def seed(root: str) -> None:
             basis=turn,
             node="laptop" if mode == "named-node-unlinked" else "local",
         )
+    if mode in {"plain-resumed-tight", "plain-resumed-roomy"}:
+        # THE REQUEST NAMES A MODEL whose context window the runtime's catalogue says
+        # (`MENTIS_STAND_IN_CONTEXT_WINDOW`), so what is sent is judged against it.
+        from mentis.web.dispatch import constraint_of
+
+        request_detail["constraints"] = constraint_of(
+            {"runtime": None, "source": "named"},
+            supplied_by=owner, basis=turn, model="stand-in-windowed")
     if mode == "non-ascii-need":
         # A REQUEST THAT SAYS WHAT IT NEEDS, recorded as a post records it.
         from mentis.web.dispatch import routing_inputs, work_requirements

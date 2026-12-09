@@ -810,6 +810,14 @@ class MarsExecution:
                 except Exception:                          # noqa: BLE001
                     log.warning("tooling context failed for run %s; not told",
                                 spec.run_id, exc_info=True)
+            # THE PAYLOAD ACTUALLY SENT AGAINST THE MODEL'S WINDOW, nothing
+            # added after it: marked when it may not fit, never cut.
+            if spec.fit is not None:
+                try:
+                    prompt_text = spec.fit(prompt_text)[0]
+                except Exception:                          # noqa: BLE001
+                    log.warning("context fit failed for run %s; sent unmarked",
+                                spec.run_id, exc_info=True)
             result.started = True
             shell = (reported or {}).get("shell") or {}
             state = _RunState(spec=spec, result=result, on_event=on_event,
