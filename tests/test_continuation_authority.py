@@ -266,7 +266,9 @@ def test_an_owner_reply_continuing_the_owner_s_own_request_is_told_its_words(wor
                 action="ask-participant", dispatch=[{"participant": ada, "work": "carry on"}])
     assert "error" not in again, again
     second = again["expectations"][0]
-    assert cv._act(second)["caused_by"] == trunk
+    act = cv._act(second)
+    # the Continued edge: `caused_by` for open work, else `detail.continues_request` (R4)
+    assert (act.get("caused_by") or (act.get("detail") or {}).get("continues_request")) == trunk, act
     above = _section(told[-1]["prompt"], "# The work above yours")
     assert f"The owner's request ({trunk}):\n> {FIRST_WORDS}" in above, above
     assert "Never touch the billing tables." in above
