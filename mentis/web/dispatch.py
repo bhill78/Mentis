@@ -3900,8 +3900,10 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             # EXECUTION SIMPLIFICATION (2026-12-10): one plain fact, the same words as the native
             # `prompt::consent_notes`. Mentis no longer approves a runtime's individual commands,
             # so no Permission Mode or web-research consent is described to the run.
-            consent_said = ("\n\n---\nMentis does not approve your individual commands; work "
-                            "within your task, workspace and Execution Mode.")
+            consent_said = ("\n\n---\nMentis does not approve your individual commands and sets no "
+                            "directory boundary: the directory you start in is where you begin, not "
+                            "a limit. What you can reach is governed by your runtime's own sandbox "
+                            "and settings.")
             payload += consent_said
         # OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE (WS-L): told,
         # never a reason to refuse the run.

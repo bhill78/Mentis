@@ -520,10 +520,11 @@ pub(super) fn follow_up_note(depth: Option<i128>, generation: i64) -> String {
     )
 }
 
-/// Plain boundary fact appended to the run prompt: Mentis no longer approves individual runtime
-/// commands (execution simplification, 2026-12-10).
+/// Plain fact appended to the run prompt: Mentis no longer approves individual runtime commands
+/// and imposes no directory boundary of its own; the starting directory is execution context, and
+/// only the runtime's native sandbox and settings limit what it reaches (owner, 2026-12-10).
 pub fn consent_notes() -> String {
-    "\n\n---\nMentis does not approve your individual commands; work within your task, workspace and Execution Mode.".into()
+    "\n\n---\nMentis does not approve your individual commands and sets no directory boundary: the directory you start in is where you begin, not a limit. What you can reach is governed by your runtime's own sandbox and settings.".into()
 }
 
 fn render_resume(detail: &Py) -> Result<String, String> {
@@ -1080,7 +1081,7 @@ mod tests {
         for mut supplied in [composed.full.clone(), continuation.clone()] {
             add_consent(&mut supplied, &notes);
             assert!(supplied.contains(
-                "\n\n---\nMentis does not approve your individual commands; work within your task, workspace and Execution Mode."
+                "\n\n---\nMentis does not approve your individual commands and sets no directory boundary: the directory you start in is where you begin, not a limit. What you can reach is governed by your runtime's own sandbox and settings."
             ));
             assert!(!supplied.contains("anything outside them is refused at once"));
             assert!(
