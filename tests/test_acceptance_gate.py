@@ -260,6 +260,52 @@ def test_release_tool_refuses_an_unaccepted_or_superseded_commit(world, monkeypa
     assert "owner's words" in world.s.overrides.read_text()
 
 
+def test_a_role_that_does_not_require_acceptance_refuses_only_a_recorded_rejection(world, monkeypatch, capsys):
+    """Owner brief 2026-12-10 (Workflow ent-55a49d75d857: review and full regression are not
+    prerequisites for TEST): `required_for` names the roles needing full acceptance and local CI.
+    Elsewhere a missing or pending review refuses nothing, but a rejection recorded and not
+    answered still does (owner, 2026-12-04: a rejected candidate is never deployed)."""
+    monkeypatch.setattr(me, "lifecycle_log", lambda *a, **k: None)
+    world.doc["required_for"] = ["production"]
+    h = world.lane("lane1")
+    m = world.merge(h)
+    cfg = _Cfg(world, m)
+    assert me.acceptance_gate(cfg, "r1", "deploy test", None, "test") == [], "no review: TEST goes ahead"
+    assert "only a recorded rejection refuses" in capsys.readouterr().err
+    assert me.acceptance_gate(cfg, "r1", "promote", None), "production still needs the ACCEPT"
+    world.verdict(h, "CHANGES NEEDED")
+    why = me.acceptance_gate(cfg, "r1", "deploy test", None, "test")
+    assert why and "CHANGES NEEDED" in why[0], "a recorded rejection refuses TEST too"
+    fix = world.lane("lane1", start=h)                 # the same lane's correction, reviewed
+    world.verdict(fix, "ACCEPT")
+    cfg._commit = world.merge(fix)
+    assert me.acceptance_gate(cfg, "r1", "deploy test", None, "test") == []
+    # integrate-test reads the same section: the doc's roles, not a fixed list
+    assert ac.Settings(world.doc, "t").requires("production") and not ac.Settings(world.doc, "t").requires("test")
+    assert ac.Settings({k: v for k, v in world.doc.items() if k != "required_for"}, "t").requires("test"), \
+        "a section that names no roles keeps the earlier behaviour"
+
+
+def test_deploy_to_a_role_that_does_not_require_acceptance_passes_that_check(world, monkeypatch):
+    world.doc["required_for"] = ["production"]
+    h = world.lane("lane1")
+    cfg = _Cfg(world, world.merge(h))
+    monkeypatch.setattr(me, "off_integration", lambda *a: None)
+    monkeypatch.setattr(me, "tool_differs", lambda *a: None)
+
+    class Reached(Exception):
+        pass
+
+    def qualification(*a, **k):
+        raise Reached
+    monkeypatch.setattr(me, "qualification_gate", qualification)
+
+    class A:
+        release, environment, acceptance_override = "r1", "test", None
+    with pytest.raises(Reached):
+        me._deploy_locked(cfg, {"name": "test", "role": "test"}, A())
+
+
 def test_deploy_refuses_before_changing_anything(world, monkeypatch):
     h = world.lane("lane1")
     m = world.merge(h)
@@ -292,8 +338,14 @@ def test_no_acceptance_section_is_said_not_silent(world, capsys):
 def test_real_environments_file_configures_the_gate():
     cfg_doc = json.loads((pathlib.Path(me.HERE) / "environments.json").read_text("utf-8"))
     s = ac.Settings(ac.resolve_section(cfg_doc), "environments.json")
-    assert "refs/heads/test/integration" in s.protected and "refs/heads/main" in s.protected
+    assert "refs/heads/main" in s.protected
     assert s.assigned("anything") and s.baseline
+    # governance, not the tool, says what TEST needs (owner brief 2026-12-10): production needs full
+    # acceptance and local CI; TEST and its integration branch do not; a rejection refuses anywhere
+    assert s.requires("production") and not s.requires("test")
+    assert "refs/heads/test/integration" not in s.protected
+    assert "test" not in (cfg_doc["qualification"].get("required_for") or [])
+    assert "ent-55a49d75d857" in cfg_doc["acceptance"]["basis"]
 
 
 def _second_repo(w, name):

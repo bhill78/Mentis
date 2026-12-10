@@ -269,7 +269,9 @@ def test_the_preflight_list_not_the_caller_defines_what_passed():
         me.deployment_record("promote", reordered)
 
 
-def test_the_real_configuration_requires_qualification_for_test():
+def test_the_real_configuration_follows_governance_for_test_qualification():
+    """Owner brief 2026-12-10: full regression is not a prerequisite for TEST (Workflow
+    ent-55a49d75d857); the qualification machinery stays available, nothing requires it for TEST."""
     doc = json.loads((REPO / "tools" / "env" / "environments.json").read_text("utf-8"))
-    assert "test" in doc["qualification"]["required_for"]
+    assert "test" not in doc["qualification"]["required_for"]
     assert set(me.PREFLIGHT) == {"deploy test", "deploy", "promote", "production"}

@@ -30,7 +30,9 @@
     },
     "mentis_reviews": {"environments": ["test", "day-to-day"]},
     "baseline": ["551f5be82c7dae6c4b73972456ed2afcc7272e5d", "fd722f5912afd2b5e5df218ba42140f9366bafe9"],
-    "protected_refs": ["refs/heads/test/integration", "refs/heads/main", "refs/heads/integrate/systemic-2026-11-28", "refs/heads/mars-integration"],
+    "protected_refs": ["refs/heads/main", "refs/heads/integrate/systemic-2026-11-28"],
+    "required_for": ["production"],
+    "basis": "Which deploys need full reviewer acceptance and local CI is governance's (owner brief 2026-12-10, verification and build performance A): DAY-TO-DAY needs required tests and independent review (Rule ent-ff021e4ce567 condition 5; local results enforced mechanically, Rule ent-28d498e93f3a); for TEST independent review and full regression are not prerequisites (Workflow ent-55a49d75d857, Rule ent-1374dd4a9a5c), so TEST and its integration branches (test/integration, mars-integration) are not gated on them. A recorded rejection still refuses every deploy (owner, 2026-12-04: a rejected candidate is never deployed).",
     "ci": {
       "records": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\ci-records.jsonl",
       "repos": [
@@ -45,7 +47,7 @@
   },
   "qualification": {
     "records": "C:\\Work\\Mentis-env\\qualification",
-    "required_for": ["test"],
+    "required_for": [],
     "job": {"repo": "mentis", "platform": "linux-x86_64", "requires": ["fixtures:brain-data"],
             "steps": [{"name": "workspace tests", "argv": ["cargo", "test", "--workspace", "--locked", "--no-fail-fast", "-q"]}],
             "how": "demonstration E item 2 (2026-12-05): a governed run qualifies a release by running exactly these steps as a node job (submit_job: workspace {repo: mentis, commit: <the release's commit>}, platform as named, `requires` as named, no env beyond the quiet settings) and naming its operation to `release-test --qualification-job` (initiate_release action build); the report the server wrote is read from TEST's Brain and its log recorded per tree. `requires` (B7a, 2026-12-05): the workspace's Brain-data tests (chain_verifier, erasure_differential, writer_stress, door_query_plans, work_status) read R1's Brain fixtures (brain-copy-master, erasure; MENTIS_R1_FIXTURES / MENTIS_PLAN_BRAIN), which only some nodes hold (Brain data never goes to the laptop): a node that holds them declares `--capability fixtures:brain-data`, so the job is placed only there, and a job without it is not this gate. The coordinator owns this list: changing what qualifies a release is a reviewed change of this file"},

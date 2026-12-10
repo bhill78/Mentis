@@ -198,6 +198,12 @@ class Settings:
         self.baseline = [b for b in ([doc["baseline"]] if isinstance(doc.get("baseline"), str)
                                      else doc.get("baseline") or []) if b]
         self.protected = list(doc.get("protected_refs") or ["refs/heads/test/integration", "refs/heads/main"])
+        #: the environment roles whose deploys need FULL acceptance (every new commit under a current
+        #: ACCEPT) and the local CI results; absent: every role, as before. A recorded rejection
+        #: refuses in every role whatever this says (owner, 2026-12-04: a rejected candidate is
+        #: never deployed). Which roles is governance's to say (owner brief 2026-12-10: review and
+        #: full regression are not prerequisites for TEST, Workflow ent-55a49d75d857).
+        self.required_for = list(doc.get("required_for") or ["test", "production"])
         mr = doc.get("mentis_reviews")
         if mr is not None and not (isinstance(mr, dict) and (mr.get("brain") or mr.get("brains"))):
             raise NotCovered(f"{source}: mentis_reviews names no Brain (resolve_section fills it from the "
@@ -217,6 +223,10 @@ class Settings:
 
     def assigned(self, lane: str) -> list:
         return self.reviewers.get(lane) or self.reviewers.get("*") or []
+
+    def requires(self, role: str) -> bool:
+        """Whether a deploy to an environment of `role` needs full acceptance and local CI."""
+        return role in self.required_for
 
 
 def resolve_section(doc: dict) -> "dict | None":
@@ -934,8 +944,10 @@ def record_override(s: Settings, what: str, commit: str, words: str, blocked: st
 
 # -- the check ----------------------------------------------------------------------------
 
-def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
-    """Why `commit` is not covered by current acceptance, in words; [] when it is."""
+def uncovered(s: Settings, repo, commit: str, exclude=(), rejections_only: bool = False) -> list:
+    """Why `commit` is not covered by current acceptance, in words; [] when it is.
+    `rejections_only`: only rule 2's rejections (a current CHANGES NEEDED not answered), for an
+    environment that does not require acceptance: a missing or pending review is not a refusal."""
     tip = _resolve(repo, commit)
     if not tip:
         return [f"{commit} is not a commit in {repo}"]
@@ -996,6 +1008,8 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
         if not answered:
             out.append(f"{h[:12]} ({lane}, slice {sc!r}) has a current CHANGES NEEDED from "
                        f"{v.get('reviewer')} ({v.get('time')}) and no later slice ACCEPT of a head containing it")
+    if rejections_only:
+        return out
     for (h, lane, sc) in req_all:
         if h not in history:
             continue

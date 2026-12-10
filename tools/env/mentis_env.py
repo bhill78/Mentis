@@ -693,7 +693,7 @@ def _acceptance_module():
     return acceptance
 
 
-def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
+def acceptance_blockers(cfg: "Config", rid: str, role: str = "production") -> list[str]:
     """Why release `rid`'s commit is not covered by current reviewer ACCEPTs (owner, 2026-12-04:
     a rejected or unaccepted candidate is never deployed; an agent's judgment does not substitute
     for this). [] when it is covered. With no acceptance section configured (a rehearsal's own
@@ -725,18 +725,34 @@ def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
         if entry.get("commit") and (src, entry["commit"]) not in wanted:
             wanted.append((src, entry["commit"]))
     out = []
+    full = s.requires(role)
+    if not full:
+        print(f"note: {cfg.path} requires no reviewer acceptance or local CI for {role}: only a recorded "
+              f"rejection refuses", file=sys.stderr)
     for src, c in wanted:
         where = (cfg.sources.get(src) or {}).get("repo") or str(cfg.repo)
-        out += [f"acceptance ({src} {c[:12]}): {w}" for w in acc_mod.uncovered(s, where, c)]
-        out += [f"local CI ({src} {c[:12]}): {w}" for w in acc_mod.ci_blockers(s, where, c)]
+        out += [f"acceptance ({src} {c[:12]}): {w}"
+                for w in acc_mod.uncovered(s, where, c, rejections_only=not full)]
+        if full:
+            out += [f"local CI ({src} {c[:12]}): {w}" for w in acc_mod.ci_blockers(s, where, c)]
     return out
 
 
-def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None) -> list[str]:
+def _acceptance_required(cfg: "Config", role: str) -> bool:
+    """Whether the acceptance section requires full acceptance and local CI for `role` (no
+    section at all: nothing is checked, acceptance_blockers says so)."""
+    doc = getattr(cfg, "acceptance_doc", None)
+    if doc is None:
+        return False
+    return role in (doc.get("required_for") or ["test", "production"])
+
+
+def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None,
+                    role: str = "production") -> list[str]:
     """acceptance_blockers, unless the owner's override words are given: then they are recorded
     (before anything is done; a failure to record refuses) and the blockers are returned as
     waived on the record."""
-    why = acceptance_blockers(cfg, rid)
+    why = acceptance_blockers(cfg, rid, role)
     if not why or not (override or "").strip():
         return why
     acc_mod = _acceptance_module()
@@ -3266,7 +3282,9 @@ def cmd_integrate_test(cfg: Config, a) -> int:
         s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
     except acc_mod.NotCovered as exc:
         raise Refused(f"acceptance: {exc}. Nothing was pushed") from exc
-    why = acc_mod.uncovered(s, repo, full, exclude=[head]) + acc_mod.ci_blockers(s, repo, full)
+    need = s.requires("test")
+    why = acc_mod.uncovered(s, repo, full, exclude=[head], rejections_only=not need) + (
+        acc_mod.ci_blockers(s, repo, full) if need else [])
     if why:
         _log_integration(cfg, {**record, "result": "refused", "why": why})
         raise Refused(f"{full[:12]} is not integrated into {branch}: " + "; ".join(why)
@@ -4013,16 +4031,20 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
                 raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
                               f"Nothing was changed")
         unaccepted = acceptance_gate(cfg, a.release, f"deploy {a.environment}",
-                                     getattr(a, "acceptance_override", None))
+                                     getattr(a, "acceptance_override", None), env["role"])
+        full = _acceptance_required(cfg, env["role"])
         if unaccepted:
-            raise Refused(f"release {a.release} is not deployed to {a.environment}: its commit is not "
-                          f"covered by current reviewer ACCEPTs: " + "; ".join(unaccepted)
+            raise Refused(f"release {a.release} is not deployed to {a.environment}: "
+                          + ("its commit is not covered by current reviewer ACCEPTs: " if full else
+                             "a reviewer rejected a commit in it, unanswered: ") + "; ".join(unaccepted)
                           + ". Nothing was changed. Only the owner's words override this: "
                             "--acceptance-override \"the owner's words\" (recorded)")
         passed["on the pushed integration branch"] = ""
         passed["this branch's release tool"] = ""
         passed["reviewer acceptance and local CI"] = (
-            "OWNER OVERRIDE recorded" if (getattr(a, "acceptance_override", None) or "").strip() else "")
+            "OWNER OVERRIDE recorded" if (getattr(a, "acceptance_override", None) or "").strip() else
+            "" if full or getattr(cfg, "acceptance_doc", None) is None else
+            "not required by this configuration: no recorded rejection")
         unqualified, q_note = qualification_gate(cfg, a.release, env["role"], f"deploy {a.environment}",
                                                  getattr(a, "qualification_override", None))
         if unqualified:
