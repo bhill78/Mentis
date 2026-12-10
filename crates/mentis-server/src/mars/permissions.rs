@@ -2180,7 +2180,12 @@ fn classify_command_text(
                     if bash == powershell
                         && same_program
                         && absolute
-                        && wrapper_startup_is_outside(bash.1, workspace, consent) =>
+                        && wrapper_startup_is_outside(
+                            wrapper_program(command, false).as_deref(),
+                            bash.1,
+                            workspace,
+                            consent,
+                        ) =>
                 {
                     let (inner, inner_shell) = bash;
                     let mut operation = classify_command_text(
@@ -2235,7 +2240,14 @@ fn classify_command_text(
     let powershell = shell == "powershell";
     if depth < 2 && looks_like_shell_wrapper(command, powershell) {
         let Some((inner, inner_shell)) = unwrap_shell_wrapper(command, powershell)
-            .filter(|(_, inner_shell)| wrapper_startup_is_outside(inner_shell, workspace, consent))
+            .filter(|(_, inner_shell)| {
+                wrapper_startup_is_outside(
+                    wrapper_program(command, powershell).as_deref(),
+                    inner_shell,
+                    workspace,
+                    consent,
+                )
+            })
         else {
             return unreadable_command(command.into(), cwd, shell);
         };
@@ -8679,60 +8691,218 @@ fn looks_like_shell_wrapper(command: &str, powershell: bool) -> bool {
     )
 }
 
-/// THE CODE A WRAPPER'S SHELL RUNS BEFORE ITS SCRIPT is the owner's, not the run's (CR9-1): the
-/// script is read as all that runs only when no startup file that shell loads lies inside a
-/// workspace the run may write. A run cannot write outside its workspaces without the owner's
-/// answer, so it cannot plant startup code there; inside one it could, and a consented `git`
-/// would then run whatever that file says. PowerShell loads its profiles (Documents'
-/// `WindowsPowerShell` and `PowerShell` folders, OneDrive's included, and `$PSHOME`'s) unless
-/// told `-NoProfile`, which codex-acp does not say; Bash and sh load `/etc/profile` and the
-/// home folder's login files (`-l`), and `$BASH_ENV`'s file for any script, so a Bash wrapper
-/// is never read while `BASH_ENV` is set. Where the home folder cannot be told, nothing is read.
-fn wrapper_startup_is_outside(shell: &str, workspace: Option<&Path>, consent: &Consent) -> bool {
-    if shell == "bash" && std::env::var_os("BASH_ENV").is_some_and(|value| !value.is_empty()) {
-        return false;
-    }
-    let Some(home) = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-    else {
+/// THE CODE A WRAPPER'S SHELL RUNS BEFORE ITS SCRIPT is the owner's, not the run's (CR9-1, -3,
+/// -4): the script is read as all that runs only when no startup file or folder that shell may
+/// load lies in a workspace the run may write, as spelt or as it really is (a link or junction
+/// into a workspace counts as inside it). A run cannot write outside its workspaces without the
+/// owner's answer, so it cannot plant startup code there; inside one it could, and a consented
+/// `git` would then run whatever that file says.
+///
+/// Every home the runtime may have counts (`HOME`, `USERPROFILE`, `HOMEDRIVE`+`HOMEPATH`: MARS
+/// passes the platform's own to a runtime); with none, nothing is read. PowerShell (no
+/// `-NoProfile` from codex-acp): `$PSHOME`'s profiles, `$PSHOME` being the program's own folder
+/// (each system PowerShell's for a bare name); each Documents folder's `WindowsPowerShell` and
+/// `PowerShell` folders (the home's, OneDrive's and, on Windows, the real Documents known folder,
+/// wherever redirected: unknown there, nothing is read); `~/.config/powershell`; every
+/// `PSModulePath` folder. Bash and sh: the home's login and rc files, `/etc` and Git for
+/// Windows' `etc` (the program's, and the installed Git's); never while `BASH_ENV` or `ENV` is set.
+fn wrapper_startup_is_outside(
+    program: Option<&str>,
+    shell: &str,
+    workspace: Option<&Path>,
+    consent: &Consent,
+) -> bool {
+    let Some(startup) = wrapper_startup(program, shell) else {
         return false;
     };
-    let startup = if shell == "powershell" {
-        let mut documents = vec![home.join("Documents")];
-        if let Ok(entries) = std::fs::read_dir(&home) {
-            for entry in entries.flatten() {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .starts_with("onedrive")
-                {
-                    documents.push(entry.path().join("Documents"));
-                }
-            }
-        }
-        let system_root =
-            std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        let program_files =
-            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned());
-        let mut places = documents
-            .iter()
-            .flat_map(|documents| [documents.join("WindowsPowerShell"), documents.join("PowerShell")])
-            .collect::<Vec<_>>();
-        places.push(Path::new(&system_root).join("System32").join("WindowsPowerShell"));
-        places.push(Path::new(&system_root).join("SysWOW64").join("WindowsPowerShell"));
-        places.push(Path::new(&program_files).join("PowerShell"));
-        places
-    } else {
-        vec![home, PathBuf::from("/etc")]
-    };
-    !workspace
+    let roots = workspace
         .map(Path::to_path_buf)
         .into_iter()
         .chain(consent.workspaces.iter().map(PathBuf::from))
-        .any(|root| startup.iter().any(|place| within_spelt(place, &root)))
+        .collect::<Vec<_>>();
+    if roots.is_empty() {
+        return true;
+    }
+    let real_roots = roots.iter().map(|root| really(root)).collect::<Vec<_>>();
+    let inside = |place: &Path| {
+        let real = really(place);
+        roots.iter().any(|root| within_spelt(place, root))
+            || real_roots.iter().any(|root| within_spelt(&real, root))
+    };
+    !startup.iter().any(|(place, folder)| {
+        if inside(place) {
+            return true;
+        }
+        if !*folder {
+            return false;
+        }
+        // A workspace inside a startup folder can put a module or profile under it; a link in
+        // it can lead into a workspace.
+        let (spelt, real) = (place.as_path(), really(place));
+        roots.iter().any(|root| within_spelt(root, spelt))
+            || real_roots.iter().any(|root| within_spelt(root, &real))
+            || std::fs::read_dir(place).is_ok_and(|entries| {
+                entries.flatten().any(|entry| inside(&entry.path()))
+            })
+    })
+}
+
+/// Where `path` really is: its nearest existing ancestor resolved (links, junctions, case) and
+/// the rest of it appended, so a file not yet written under a linked folder resolves too.
+fn really(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = Vec::new();
+    let mut at = absolute.as_path();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            let mut real = strip_verbatim(real);
+            for part in rest.iter().rev() {
+                real.push(part);
+            }
+            return real;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return absolute,
+        }
+    }
+}
+
+/// `\\?\C:\x` as `C:\x`, so a resolved path compares with a spelt one.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// The startup files (`false`) and folders (`true`) `shell` may load, or `None` when they cannot
+/// be told (no home, `BASH_ENV`/`ENV` set, Windows' Documents folder unknown).
+fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, bool)>> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let mut homes = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(|name| var(name).map(PathBuf::from))
+        .collect::<Vec<_>>();
+    if let (Some(drive), Some(path)) = (var("HOMEDRIVE"), var("HOMEPATH")) {
+        let mut home = drive;
+        home.push(path);
+        homes.push(PathBuf::from(home));
+    }
+    if homes.is_empty() {
+        return None;
+    }
+    let program = program.map(|program| PathBuf::from(program.replace('\\', "/")));
+    let program_folder = program
+        .as_ref()
+        .filter(|program| program.is_absolute() || wrapper_path(&program.to_string_lossy()).as_bytes().get(1) == Some(&b':'))
+        .and_then(|program| program.parent().map(Path::to_path_buf));
+    let mut places = Vec::new();
+    if shell == "powershell" {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let program_files =
+            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned());
+        let mut pshomes = match &program_folder {
+            Some(folder) => vec![folder.clone()],
+            None => {
+                let mut all = vec![
+                    Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0"),
+                    Path::new(&system_root).join(r"SysWOW64\WindowsPowerShell\v1.0"),
+                ];
+                if let Ok(entries) = std::fs::read_dir(Path::new(&program_files).join("PowerShell")) {
+                    all.extend(entries.flatten().map(|entry| entry.path()));
+                }
+                all.push(PathBuf::from("/opt/microsoft/powershell/7"));
+                all
+            }
+        };
+        pshomes.dedup();
+        for pshome in pshomes {
+            for name in ["profile.ps1", "Microsoft.PowerShell_profile.ps1"] {
+                places.push((pshome.join(name), false));
+            }
+        }
+        let mut documents = Vec::new();
+        for home in &homes {
+            documents.push(home.join("Documents"));
+            if let Ok(entries) = std::fs::read_dir(home) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().to_ascii_lowercase().starts_with("onedrive") {
+                        documents.push(entry.path().join("Documents"));
+                    }
+                }
+            }
+            places.push((home.join(".config").join("powershell"), true));
+        }
+        if cfg!(windows) {
+            documents.push(known_documents()?);
+        }
+        for folder in documents {
+            places.push((folder.join("WindowsPowerShell"), true));
+            places.push((folder.join("PowerShell"), true));
+        }
+        if let Some(modules) = var("PSModulePath") {
+            places.extend(std::env::split_paths(&modules).filter(|p| !p.as_os_str().is_empty()).map(|p| (p, true)));
+        }
+    } else {
+        if var("BASH_ENV").is_some() || var("ENV").is_some() {
+            return None;
+        }
+        for home in &homes {
+            for name in [".bash_profile", ".bash_login", ".profile", ".bashrc", ".bash_logout"] {
+                places.push((home.join(name), false));
+            }
+        }
+        let mut etcs = vec![PathBuf::from("/etc")];
+        if let Some(folder) = &program_folder {
+            // <git>/usr/bin/bash.exe and <git>/bin/bash.exe both read <git>/etc
+            for up in folder.ancestors().skip(1).take(2) {
+                etcs.push(up.join("etc"));
+            }
+        }
+        if cfg!(windows) {
+            let program_files =
+                std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned());
+            etcs.push(Path::new(&program_files).join("Git").join("etc"));
+        }
+        for etc in etcs {
+            for name in ["profile", "bash.bashrc", "bashrc", "bash.bash_logout"] {
+                places.push((etc.join(name), false));
+            }
+            places.push((etc.join("profile.d"), true));
+        }
+    }
+    Some(places)
+}
+
+/// The real Documents folder (`FOLDERID_Documents`), wherever it was redirected.
+#[cfg(windows)]
+fn known_documents() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+    let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: a valid GUID, no token (the current user), and an out pointer the call fills with
+    // a CoTaskMem string that is freed below whether or not it succeeded.
+    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut path) };
+    let found = (result >= 0 && !path.is_null()).then(|| {
+        // SAFETY: on success `path` is a NUL-terminated wide string.
+        let length = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+        let wide = unsafe { std::slice::from_raw_parts(path, length) };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: freeing what SHGetKnownFolderPath allocated (null is allowed).
+    unsafe { CoTaskMemFree(path as *const core::ffi::c_void) };
+    found
+}
+
+#[cfg(not(windows))]
+fn known_documents() -> Option<PathBuf> {
+    None
 }
 
 /// A wrapper's program word as its reading of `command` gives it (quotes taken off).
