@@ -497,14 +497,10 @@ def authority_line(cv, expectation) -> str | None:
         return ", ".join(out) or "none"
     from mentis.operational import consent as _consent
     label = _consent.of_request(cv, expectation).get("label")
-    held = (" Until the owner says otherwise, editing files is limited to "
-            "what they consented to: an edit outside it is asked of them, or "
-            "refused under deny." if pending_carrier_change(cv, expectation)
-            else "")
     return (f"This request's Workflow was changed from {names(c.get('from'))} "
             f"to {names(c.get('to'))} by {cv.alias(last['actor'])} "
             f"({c.get('role')}): {last.get('because') or 'no reason recorded'}"
             f". The change authorises nothing. What this work may do is what "
             f"it could before ({label}), and Mentis will not run it with "
-            f"more.{held} Work the owner has not asked for is still theirs to "
+            f"more. Work the owner has not asked for is still theirs to "
             f"approve (request_decision).")

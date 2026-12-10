@@ -79,7 +79,7 @@ fn owner_authorised_since(rec: &mut Rec<'_, '_>, expectation: &str, at: f64) -> 
 }
 
 /// The carrier's Workflow change the owner has not authorised past, on this request or one above
-/// it. While one is pending, what the work may modify is only what the owner consented to.
+/// it. While one is pending, the work's authority may not widen past what it had before.
 pub(crate) fn pending_carrier_change(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
@@ -311,11 +311,6 @@ pub(crate) fn authority_line(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Opti
         .and_then(Py::as_str)
         .unwrap_or("None")
         .to_owned();
-    let held = if pending_carrier_change(rec, expectation)?.is_some() {
-        " Until the owner says otherwise, editing files is limited to what they consented to: an edit outside it is asked of them, or refused under deny."
-    } else {
-        ""
-    };
     let actor = last.actor.clone().unwrap_or_default();
     let by = crate::contribute::alias(rec, &actor)?;
     let role = match change.get("role") {
@@ -328,6 +323,6 @@ pub(crate) fn authority_line(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Opti
         .filter(|because| !because.is_empty())
         .unwrap_or_else(|| "no reason recorded".into());
     Ok(Some(format!(
-        "This request's Workflow was changed from {from} to {to} by {by} ({role}): {because}. The change authorises nothing. What this work may do is what it could before ({label}), and Mentis will not run it with more.{held} Work the owner has not asked for is still theirs to approve (request_decision)."
+        "This request's Workflow was changed from {from} to {to} by {by} ({role}): {because}. The change authorises nothing. What this work may do is what it could before ({label}), and Mentis will not run it with more. Work the owner has not asked for is still theirs to approve (request_decision)."
     )))
 }
