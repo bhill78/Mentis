@@ -20,7 +20,7 @@ use std::time::Duration;
 use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
-    Consent, LivePolicy, OperationEvidence, RunIdentity, describe_request,
+    Consent, LivePolicy, OperationEvidence, RunIdentity, SessionFacts, describe_request,
 };
 use serde_json::{Value, json};
 
@@ -112,6 +112,18 @@ fn consent(repo: &Path, categories: &[&str]) -> Consent {
     }
 }
 
+/// The runtime's startup environment as MARS declares it (`mars/tooling.startup_env`): here the
+/// test process's own, as MARS's inherited layer gives a built-in runtime.
+fn declared() -> Value {
+    let names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
+                 "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles"];
+    let vars: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|name| (name.to_string(), std::env::var(name).map_or(Value::Null, Value::String)))
+        .collect();
+    json!({"how": "declared", "vars": vars})
+}
+
 /// A permission request as codex-acp sends it: shell and where it starts not reported.
 fn codex(command: &str, repo: &Path) -> Value {
     json!({
@@ -119,7 +131,7 @@ fn codex(command: &str, repo: &Path) -> Value {
                       "raw_input": {"command": command, "cwd": repo.to_string_lossy()}},
         "options": [{"optionId": "allow_once", "kind": "allow_once"},
                     {"optionId": "cancel", "kind": "reject_once"}],
-        "shell": null, "shell_cwd": null
+        "shell": null, "shell_cwd": null, "startup_env": declared()
     })
 }
 
@@ -132,7 +144,7 @@ fn direct(command: &str, repo: &Path, shell: &str) -> Value {
                       "_meta": {"mars/tool": {"name": name, "shell": shell}}},
         "options": [{"optionId": "allow_once", "kind": "allow_once"},
                     {"optionId": "cancel", "kind": "reject_once"}],
-        "shell": shell, "shell_cwd": repo.to_string_lossy()
+        "shell": shell, "shell_cwd": repo.to_string_lossy(), "startup_env": declared()
     })
 }
 
@@ -513,8 +525,12 @@ fn policy_for(root: &Path, repo: &Path, categories: &[&str], n: u32) -> (LivePol
     (policy, writer)
 }
 
+/// As production asks: the runtime's message made into the reader's request by the session's
+/// facts, from the tooling MARS reported when the session opened (here its startup environment).
 fn answered(policy: &mut LivePolicy, command: &str, repo: &Path) -> bool {
-    policy.handle(&wire(command, repo)).result["outcome"]["optionId"] == "allow_once"
+    let reported = json!({"startup_env": declared()});
+    let facts = SessionFacts::new(Some(&repo.to_string_lossy()), Some(&reported));
+    policy.handle(&facts.request(&wire(command, repo))).result["outcome"]["optionId"] == "allow_once"
 }
 
 #[test]
@@ -551,6 +567,11 @@ fn the_production_callback_allows_what_the_consent_covers_and_asks_the_rest() {
     ] {
         assert!(!answered(&mut policy, line, &repo), "{line} was allowed");
     }
+    // SECURITY (CR9-5): with no startup environment declared for the session (MARS did not
+    // report it), the runtime's shell startup cannot be told: the wrapper is asked
+    let undeclared = policy.handle(&SessionFacts::new(Some(&repo.to_string_lossy()), None)
+        .request(&wire(&codex_line("git status --short"), &repo)));
+    assert!(undeclared.result["outcome"]["optionId"] != "allow_once", "allowed with no startup_env");
     drop(policy);
     drop(writer);
     // a commit without the git category is still not the task's
