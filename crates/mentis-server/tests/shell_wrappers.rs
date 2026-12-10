@@ -384,6 +384,21 @@ fn a_wrapper_whose_startup_files_a_workspace_holds_is_not_read() {
     assert!(operation.category == "other" && !operation.within, "Documents as the workspace");
 }
 
+/// SECURITY (CR9-3): `$PSHOME` is the program's own folder; a workspace there holds its
+/// all-users profile, though it lies below the PowerShell folder rather than above it.
+#[test]
+fn a_workspace_at_the_programs_own_pshome_is_not_read() {
+    let pshome = PathBuf::from("C:/Program Files/PowerShell/7");
+    let line = "'C:/Program Files/PowerShell/7/pwsh.exe' -Command 'git status'";
+    for request in [codex(line, &pshome), direct(line, &pshome, "bash")] {
+        let operation = read(&request, &pshome, DEV);
+        assert!(operation.category == "other" && !operation.within, "{request}");
+    }
+    let system = PathBuf::from("C:/Windows/System32/WindowsPowerShell/v1.0");
+    let operation = read(&codex(&codex_line("git status"), &system), &system, DEV);
+    assert!(operation.category == "other" && !operation.within, "System32 PSHOME as the workspace");
+}
+
 #[test]
 fn a_wrapper_inside_a_wrapper_is_read_once_more_and_no_further() {
     let root = workspace();
