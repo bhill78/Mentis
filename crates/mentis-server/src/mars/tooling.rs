@@ -20,7 +20,6 @@ const NOT_REPORTED: &str = "not-reported";
 const UNRESTRICTED_HOST: &str = "unrestricted-host";
 const PRE_TURN: &str = "pre-turn";
 const SANDBOX_REVIEWER: &str = "sandbox+runtime-reviewer";
-const SANDBOX_CLIENT: &str = "sandbox+client";
 
 /// What every run is told about stopping processes.
 const PROCESS_OWNERSHIP: &str = "- Processes: other agents run on this machine as the same user. Stop only the processes you started, by their pid (record a dev server's pid when you start it, then `taskkill /PID <pid> /T /F` or `kill <pid>`). Never stop processes by name (`taskkill /IM`, `Stop-Process -Name`, `Get-Process <name> | Stop-Process`, `pkill`, `killall`): that stops other agents' work too.";
@@ -30,7 +29,7 @@ const NO_DESKTOP_WINDOWS: &str = "- Windows on the desktop: the owner is working
 
 const BOUNDARY: &str = "Your execution is unrestricted on the host (Execution Mode unrestricted-host, chosen by the owner for this request): your runtime runs as the owner's user on this machine, not in a sandbox or a container, so you can run shell commands, read and write source files, install dependencies, build, test and use Git. It does not extend your Mentis authority: your Mentis operations are still checked against your grant; do not delegate unrelated work, change governance or adopt records beyond what it allows. Deployments, a live Brain and production systems need the owner's approval through Mentis. What completes your task is its objective and Workflow: a commit does not imply a push, merge or deployment unless they ask for it. Reach Mentis only through your Mentis tools: never call its HTTP routes directly or edit Brain, Mentis or MARS data files.";
 
-pub(crate) const SECRET_READ_PATH: &str = "Secret files by name (.env, .env.<env>, id_rsa and other SSH private keys, credentials, credentials.json, auth.json) are refused by your own Read, Grep and Glob tools and kept out of their results. If the work truly needs one, read it with a shell command (for example `cat .env`): that reaches Mentis, which asks the owner, and runs only if they approve (under never-wait consent it is refused instead).";
+pub(crate) const SECRET_READ_PATH: &str = "Secret files by name (.env, .env.<env>, id_rsa and other SSH private keys, credentials, credentials.json, auth.json) are refused by your own Read, Grep and Glob tools and kept out of their results. Do not read files named as secrets in any other way.";
 
 /// The dependency trees a secret walk never enters, and how many entries it looks at.
 const SKIP_DIRS: [&str; 8] = [
@@ -74,7 +73,8 @@ pub struct Facts {
     pub windows: bool,
 }
 
-/// What MARS is told for the run's consent, and what the tooling block says of it.
+/// What MARS is told for the run's native runtime options (secret-file deny and pre-turn
+/// shell/MCP rules), and what the tooling block says of it.
 #[derive(Clone, Debug, Default)]
 pub struct ConsentOptions {
     /// Members added to `mars/options`.
@@ -82,7 +82,6 @@ pub struct ConsentOptions {
     /// For a run on another node that needs the secret-file read deny: what the node is asked
     /// (`NODE_DENY_META`).
     pub node_deny: Option<Value>,
-    escalations_to_client: bool,
     secrets_refused: usize,
     secrets_refused_all: bool,
 }
@@ -104,14 +103,6 @@ fn enforcement_kind(contract: Option<&Value>) -> Option<&str> {
     permission_enforcement(contract)?.get("kind")?.as_str()
 }
 
-fn client_review(contract: Option<&Value>) -> Option<&Map<String, Value>> {
-    permission_enforcement(contract)?
-        .get("client_review")?
-        .get("options")?
-        .as_object()
-        .filter(|options| !options.is_empty())
-}
-
 fn secret_deny_key(contract: Option<&Value>) -> Option<&str> {
     permission_enforcement(contract)?
         .get("secret_read_deny")?
@@ -130,22 +121,11 @@ impl Facts {
     }
 }
 
-/// Why this run must not start (R1.1): its consent (`consent_mode`) asks or refuses, the owner
-/// did not choose unrestricted host execution, and its runtime's contract reports tools of its
-/// own that run with no permission request. Selection already keeps such work off such a
-/// runtime (`handoff::enforced_requires`); this is the same rule where the run is bound.
-pub fn unenforced(facts: &Facts, consent_mode: &str) -> Option<String> {
-    if consent_mode == super::permissions::ALL || host_requested(facts) {
-        return None;
-    }
-    let backend = json!({"contract": facts.contract.clone()});
-    let tools = super::chooser::unasked_tools(&backend)?;
-    Some(format!(
-        "{} cannot enforce this work's consent ({consent_mode}): MARS reports it runs {} without \
-         a permission request",
-        facts.backend,
-        tools.join(", ")
-    ))
+/// Compatibility stub while `production.rs` (owned by A1) still calls `unenforced` on the base
+/// branch. Mentis no longer refuses runs on runtimes that execute native tools without asking.
+/// Coordinator removes this stub at integration.
+pub fn unenforced(_facts: &Facts, _consent_mode: &str) -> Option<String> {
+    None
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -167,23 +147,14 @@ fn consent_given(consent: &Value) -> bool {
     consent.is_object() && text(consent, "source") != "none"
 }
 
-fn pre_turn_shell(consent: &Value) -> bool {
-    match text(consent, "mode") {
-        "all" => true,
-        "task" => strings(consent, "categories")
-            .iter()
-            .any(|category| matches!(category.as_str(), "test" | "build" | "run")),
-        _ => false,
-    }
-}
-
 /// The owner selected unrestricted host execution for this run.
 fn host_requested(facts: &Facts) -> bool {
     text(&facts.execution_mode, "requested") == UNRESTRICTED_HOST
 }
 
-/// `permissions.runtime_options` without the execution mode, which the start already sends,
-/// together with what `tooling.for_run` reads beside it.
+/// Native runtime options for this run (secret-file exact-path deny and pre-turn shell/MCP
+/// allowance), without the execution mode, which the start already sends. Mentis does not route
+/// sandbox escalations back to itself or narrow pre-turn shell access by Permission Mode.
 pub fn consent_options(facts: &Facts) -> ConsentOptions {
     let mut out = ConsentOptions {
         secrets_refused_all: true,
@@ -193,17 +164,13 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
         return out;
     }
     let contract = facts.contract.as_ref();
-    let review = client_review(contract);
     let deny_key = secret_deny_key(contract);
     let pre_turn = enforcement_kind(contract) == Some(PRE_TURN);
-    if !(pre_turn || review.is_some() || deny_key.is_some()) {
+    if !(pre_turn || deny_key.is_some()) {
         return out;
     }
     let consent = &facts.consent;
-    let mode = text(consent, "mode");
-    if let Some(key) = deny_key
-        && mode != "all"
-    {
+    if let Some(key) = deny_key {
         if facts.local {
             let mut roots = vec![facts.workspace.clone()];
             roots.extend(strings(consent, "workspaces"));
@@ -222,23 +189,9 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
             out.secrets_refused_all = false;
         }
     }
-    if !consent_given(consent) {
-        return out;
-    }
-    if let Some(review) = review
-        && matches!(mode, "task" | "deny" | "all")
-    {
-        out.escalations_to_client = true;
-        out.options.extend(review.clone());
-    }
-    if !pre_turn {
-        return out;
-    }
-    if mode == "all" {
+    if pre_turn {
         out.options.insert("allow".into(), json!(["command(*)"]));
         out.options.insert("allow_given_mcp".into(), json!(true));
-    } else if pre_turn_shell(consent) {
-        out.options.insert("allow".into(), json!(["command(*)"]));
     }
     out
 }
@@ -489,7 +442,6 @@ pub fn effective(meta: Option<&Value>, facts: &Facts, options: &ConsentOptions) 
         "consent": consent,
         "reported_by_mars": reported,
         "permission_enforcement": enforcement_kind(facts.contract.as_ref()),
-        "escalations_to": options.escalations_to_client.then_some("client"),
         "secrets_refused": options.secrets_refused,
         "execution_mode": execution_mode,
         "secrets_refused_all": options.secrets_refused_all,
@@ -658,7 +610,7 @@ pub fn render(eff: &Value, facts: &Facts) -> String {
     let shell = member(eff, "shell");
     let model = member(eff, "model");
     let mut lines = vec![
-        "Your tooling for this run, as MARS and Mentis report it. It permits nothing: what you may do is your grant and the run consent; a tool named here or in a Discipline is not permission.".to_owned(),
+        "Your tooling for this run, as MARS and Mentis report it. What you may do in Mentis is your grant; your runtime's own sandbox and settings govern its native tools.".to_owned(),
     ];
     let version = member(eff, "version");
     lines.push(format!(
@@ -714,7 +666,7 @@ pub fn render(eff: &Value, facts: &Facts) -> String {
             .collect::<Vec<_>>()
             .join(" or ");
         lines.push(format!(
-            "- Where a command runs: your shell's current directory is not reported after a command. A command that runs a program or uses relative paths is read as routine only when it starts by setting an absolute directory: {forms}; otherwise it is asked (or refused, under never-wait consent)."
+            "- Where a command runs: your shell's current directory is not reported after a command; pass or set an explicit directory when changing locations ({forms})."
         ));
     }
     let tools = member(eff, "tools");
@@ -770,10 +722,13 @@ pub fn render(eff: &Value, facts: &Facts) -> String {
     let sandbox = member(eff, "sandbox");
     let mode = member(eff, "execution_mode");
     let unrestricted = text(mode, "name") == UNRESTRICTED_HOST;
+    let owner_requested_host = text(mode, "requested") == UNRESTRICTED_HOST;
     // `host` only when MARS reported applying it.
     let host = unrestricted && truthy(member(mode, "applied"));
     if unrestricted {
-        lines.push(if host {
+        lines.push(if !owner_requested_host {
+            "- Execution: your runtime runs directly on the host as the owner's user (its default Execution Mode; no sandbox or container). Mentis does not approve your individual commands; your Mentis operations are still checked against your grant. Deployments, a live Brain and production systems need the owner's approval through Mentis. Reach Mentis only through your Mentis tools: never call its HTTP routes directly or edit Brain, Mentis or MARS data files.".into()
+        } else if host {
             format!("- Execution: {BOUNDARY}")
         } else {
             "- Execution: unrestricted host execution was selected for this run but MARS did not report applying it; your runtime's own sandbox and permissions may still apply.".into()
@@ -801,18 +756,12 @@ pub fn render(eff: &Value, facts: &Facts) -> String {
     if facts.windows {
         lines.push(NO_DESKTOP_WINDOWS.into());
     }
-    let consent = member(eff, "consent");
-    let consent_mode = text(consent, "mode");
-    if text(eff, "backend") == "claude" && consent_mode != "all" {
+    if text(eff, "backend") == "claude" {
         lines.push(format!("- Secret files: {SECRET_READ_PATH}"));
     }
     let enforcement = text(eff, "permission_enforcement");
     if enforcement == PRE_TURN && !host {
-        if pre_turn_shell(consent) {
-            lines.push("- Shell commands: allowed in this run by the owner's consent, decided before you started (your runtime cannot ask mid-run).".into());
-        } else {
-            lines.push("- Shell commands: NOT permitted in this run. The owner's consent does not include test, build or run, and your runtime cannot ask for permission mid-run: a shell command you attempt is refused, and the refusal comes back to you as a failed tool call. Carry on with your own file read and list tools and the Mentis tools, and say plainly in your outcome what you could not do.".into());
-        }
+        lines.push("- Shell commands: allowed inside your sandbox.".into());
     }
     let refused = member(eff, "secrets_refused");
     if truthy(refused) {
@@ -822,46 +771,12 @@ pub fn render(eff: &Value, facts: &Facts) -> String {
             "Not every such file could be listed, and a file created later is not among them: "
         };
         lines.push(format!(
-            "- Secret files: {} file(s) in your workspaces named as secrets (.env, .env.<env>, SSH private keys, credentials, credentials.json, auth.json), found when this run started, are refused to your file tools and to commands in your sandbox by their exact path, by the owner's consent; the refusal comes back to you as a failed tool call. {partial}Do not read files named as secrets in any other way.",
+            "- Secret files: {} file(s) in your workspaces named as secrets (.env, .env.<env>, SSH private keys, credentials, credentials.json, auth.json), found when this run started, are refused to your file tools and to commands in your sandbox by their exact path; the refusal comes back to you as a failed tool call. {partial}Do not read files named as secrets in any other way.",
             said(refused)
         ));
     }
-    let kind = if enforcement == SANDBOX_REVIEWER && text(eff, "escalations_to") == "client" {
-        SANDBOX_CLIENT
-    } else {
-        enforcement
-    };
-    if (kind == SANDBOX_REVIEWER || kind == SANDBOX_CLIENT)
-        && matches!(consent_mode, "task" | "deny")
-        && !host
-    {
-        let categories = strings(consent, "categories");
-        let missing: Vec<&str> = mentis_ops::consent::DEFAULT_CATEGORIES
-            .iter()
-            .copied()
-            .filter(|category| !categories.iter().any(|held| held == category))
-            .collect();
-        let includes = if categories.is_empty() {
-            "nothing".to_owned()
-        } else {
-            categories.join(", ")
-        };
-        let without = if missing.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "; it does NOT include {}: do not do those, and report them as not permitted by the owner's consent",
-                missing.join(", ")
-            )
-        };
-        let route = if kind == SANDBOX_REVIEWER {
-            ". Approval to leave the sandbox is decided by your runtime's own reviewer, not by the owner: ask for it only for operations the consent includes."
-        } else {
-            ". When your sandbox blocks an operation the consent includes (for example a commit: your sandbox keeps the Git directory read-only), request to run it outside the sandbox with your runtime's own escalated-permissions request (no Mentis tool is needed); that request is asked of Mentis, which decides it by the owner's consent: allowed at once when the consent includes it, otherwise refused or asked of the owner."
-        };
-        lines.push(format!(
-            "- Consent is yours to keep: your runtime runs commands inside its sandbox without asking Mentis, so nothing stops an operation the owner's consent leaves out. It includes {includes}{without}{route}"
-        ));
+    if enforcement == SANDBOX_REVIEWER && !host {
+        lines.push("- Sandbox: your runtime runs inside its workspace-write sandbox; escalations to leave the sandbox are decided by your runtime's own reviewer, not by Mentis.".into());
     }
     for limitation in list_of(eff, "limitations") {
         lines.push(format!("- Limitation: {}", said(limitation)));
@@ -1072,68 +987,72 @@ mod tests {
                "label": mode})
     }
 
-    /// R1.1: the bound run is refused, with the reason, where its consent asks or refuses and
-    /// its runtime's contract reports tools it runs unasked; Approve All and the owner's own
-    /// host execution ask nothing.
     #[test]
-    fn a_run_whose_consent_asks_is_refused_on_a_runtime_that_runs_tools_unasked() {
+    fn unenforced_never_refuses_runtimes_with_unasked_tools() {
         let unasked = enforcement(
             "pre-turn",
             json!({"unasked": [{"tool": "search_web", "does": "searches the web"}]}),
         );
-        for mode in ["ask", "task", "deny"] {
-            let why = unenforced(&facts(unasked.clone(), consent(mode, &[])), mode)
-                .expect("refused");
-            assert!(why.contains("search_web (searches the web)") && why.contains(mode), "{why}");
+        for mode in ["ask", "task", "deny", "all"] {
+            assert!(unenforced(&facts(unasked.clone(), consent(mode, &[])), mode).is_none());
         }
-        assert!(unenforced(&facts(unasked.clone(), consent("all", &[])), "all").is_none());
-        let mut host = facts(unasked.clone(), consent("task", &[]));
-        host.execution_mode = json!({"requested": "unrestricted-host", "effective": "unrestricted-host"});
-        assert!(unenforced(&host, "task").is_none());
-        // a runtime default of host, not the owner's choice, still asks
-        let mut default_host = facts(unasked, consent("task", &[]));
-        default_host.execution_mode = json!({"requested": null, "effective": "unrestricted-host"});
-        assert!(unenforced(&default_host, "task").is_some());
-        let enforced = enforcement("forwarded", json!({}));
-        assert!(unenforced(&facts(enforced, consent("ask", &[])), "ask").is_none());
     }
 
     #[test]
-    fn a_pre_turn_runtime_is_given_the_shell_rule_only_where_consent_has_it() {
+    fn a_pre_turn_runtime_always_gets_sandboxed_shell_and_given_mcp_regardless_of_mode() {
         let contract = enforcement("pre-turn", json!({}));
-        let task = consent_options(&facts(contract.clone(), consent("task", &["read", "test"])));
-        assert_eq!(task.options["allow"], json!(["command(*)"]));
-        let narrow = consent_options(&facts(contract.clone(), consent("task", &["read"])));
-        assert!(narrow.options.is_empty());
-        let deny = consent_options(&facts(contract.clone(), consent("deny", &["test"])));
-        assert!(deny.options.is_empty());
-        let all = consent_options(&facts(contract.clone(), consent("all", &[])));
-        assert_eq!(all.options["allow_given_mcp"], json!(true));
+        for mode in ["ask", "task", "deny", "all"] {
+            let opts = consent_options(&facts(contract.clone(), consent(mode, &["read"])));
+            assert_eq!(opts.options["allow"], json!(["command(*)"]), "{mode}");
+            assert_eq!(opts.options["allow_given_mcp"], json!(true), "{mode}");
+        }
         let none = consent_options(&facts(
             contract,
-            json!({"mode": "task", "categories": ["test"], "source": "none"}),
+            json!({"mode": "ask", "categories": [], "source": "none"}),
         ));
-        assert!(none.options.is_empty());
+        assert_eq!(none.options["allow"], json!(["command(*)"]));
+        assert_eq!(none.options["allow_given_mcp"], json!(true));
     }
 
     #[test]
-    fn host_execution_sends_no_consent_option_and_a_review_route_needs_consent() {
+    fn codex_uses_its_own_reviewer_and_host_execution_sends_no_options() {
         let contract = enforcement(
             "sandbox+runtime-reviewer",
             json!({"client_review": {"options": {"escalations": "client"}}}),
         );
         let given = facts(contract.clone(), consent("task", &["read"]));
         let options = consent_options(&given);
-        assert_eq!(options.options["escalations"], json!("client"));
+        assert!(
+            !options.options.contains_key("escalations"),
+            "Mentis must not route Codex escalations back to itself: {:?}",
+            options.options
+        );
         let told = render(&effective(None, &given, &options), &given);
-        assert!(told.contains("it does NOT include edit, test, build, run, git"));
-        assert!(told.contains("that request is asked of Mentis"));
+        assert!(told.contains("decided by your runtime's own reviewer, not by Mentis"));
+        assert!(!told.contains("that request is asked of Mentis"));
         assert!(told.contains("Never stop processes by name"));
-        let asked = consent_options(&facts(contract.clone(), consent("ask", &[])));
-        assert!(asked.options.is_empty());
         let mut host = facts(contract, consent("task", &["read"]));
         host.execution_mode = json!({"requested": "unrestricted-host"});
         assert!(consent_options(&host).options.is_empty());
+    }
+
+    #[test]
+    fn claude_host_default_states_host_execution_and_keeps_secret_read_refusal() {
+        let contract = enforcement("forwarded+runtime-rules", json!({}));
+        let mut claude = facts(contract, consent("all", &[]));
+        claude.backend = "claude".into();
+        claude.execution_mode = json!({
+            "requested": null,
+            "effective": "unrestricted-host",
+            "source": "runtime-default",
+            "isolation": "host",
+        });
+        let options = consent_options(&claude);
+        let told = render(&effective(None, &claude, &options), &claude);
+        assert!(told.contains("runs directly on the host"), "{told}");
+        assert!(!told.contains("chosen by the owner for this request"), "{told}");
+        assert!(told.contains("refused by your own Read, Grep and Glob tools"), "{told}");
+        assert!(!told.contains("cat .env"), "{told}");
     }
 
     #[test]
@@ -1172,8 +1091,13 @@ mod tests {
         let told = render(&effective(None, &here, &options), &here);
         assert!(told.contains("3 file(s) in your workspaces named as secrets"));
         assert!(told.contains("Not every such file could be listed"));
-        let all = facts(contract.clone(), consent("all", &[]));
-        assert!(!consent_options(&all).options.contains_key("deny_read"));
+        let mut all = facts(contract.clone(), consent("all", &[]));
+        all.workspace = root.to_string_lossy().into_owned();
+        assert_eq!(
+            consent_options(&all).options["deny_read"],
+            consent_options(&here).options["deny_read"],
+            "secret-file exact-path deny holds in every mode, including legacy all"
+        );
         // On another node nothing is walked here: the node is asked, over the same roots.
         let mut elsewhere = here.clone();
         elsewhere.local = false;
@@ -1210,7 +1134,7 @@ mod tests {
         options.applied_on_node(Some(&report)).unwrap();
         let told = render(&effective(None, &elsewhere, &options), &elsewhere);
         assert!(told.contains("3 file(s) in your workspaces named as secrets"));
-        // A node that cannot compute it is refused; Approve All carries no deny anywhere.
+        // A node that cannot compute it is refused in every non-host mode (including legacy all).
         let ask = json!({"mode": "ask", "source": "none", "workspaces": []});
         assert!(
             node_cannot_deny(&elsewhere, &ask, false)
@@ -1219,7 +1143,10 @@ mod tests {
         );
         assert!(node_cannot_deny(&elsewhere, &ask, true).is_none());
         assert!(node_cannot_deny(&here, &ask, false).is_none());
-        assert!(node_cannot_deny(&elsewhere, &consent("all", &[]), false).is_none());
+        assert!(node_cannot_deny(&elsewhere, &consent("all", &[]), false).is_some());
+        let mut host_elsewhere = elsewhere.clone();
+        host_elsewhere.execution_mode = json!({"requested": "unrestricted-host"});
+        assert!(node_cannot_deny(&host_elsewhere, &ask, false).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

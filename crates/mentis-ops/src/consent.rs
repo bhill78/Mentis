@@ -30,14 +30,10 @@ const OPTIONAL_CATEGORIES: [&str; 4] = ["delete", "git-remote", "network", "inst
 
 fn label(mode: &str) -> &'static str {
     match mode {
-        ASK => "Each operation the run's grant does not cover is asked",
-        TASK => "Routine work in the approved workspaces proceeds",
-        DENY => {
-            "Routine work in the approved workspaces proceeds; what would be asked is refused, never waiting for you"
-        }
-        _ => {
-            "Every operation is approved without asking you, including in a Brain, MARS's data and credentials"
-        }
+        ASK => "Recorded preference: ask (historical; Mentis does not approve individual runtime commands)",
+        TASK => "Recorded preference: task (historical; Mentis does not approve individual runtime commands)",
+        DENY => "Recorded preference: deny (historical; Mentis does not approve individual runtime commands)",
+        _ => "Recorded preference: all (historical; Mentis does not approve individual runtime commands)",
     }
 }
 

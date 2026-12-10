@@ -11,7 +11,7 @@ pub const CONTAINER: &str = "container";
 pub const NOTICE_ID: &str = "unrestricted-host/v1";
 /// `execution.mode.NOTICE["text"]`: what the owner acknowledges (`NOTICE_ID`) before choosing
 /// unrestricted host execution.
-pub const NOTICE_TEXT: &str = "Unrestricted host execution runs the agent directly on this computer as your user, without its runtime's sandbox and not in a container. The agent may technically access files outside its workspace, local credentials, network services and local processes. Mentis still checks every Mentis operation against the run's grant, and your Permission Mode is recorded, but a runtime that does not ask in this mode does not enforce it.";
+pub const NOTICE_TEXT: &str = "Unrestricted host execution runs the agent directly on this computer as your user, without its runtime's sandbox and not in a container. The agent may technically access files outside its workspace, local credentials, network services and local processes. Mentis still checks every Mentis operation against the run's grant.";
 const MODES: [&str; 3] = [SANDBOXED, UNRESTRICTED_HOST, CONTAINER];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
