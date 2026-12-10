@@ -1403,16 +1403,23 @@ fn what_an_agent_post_forwards_writes_nothing() {
     // Shapes it reads, whose facts Python words.
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let before = rows(&base);
+    // A consent that is not valid (a workspace that isn't there, an unknown mode) is refused
+    // natively since execution simplification (2026-12-10), never handed to Python, and writes
+    // nothing.
+    for consent in [
+        json!({"mode": "task", "workspaces": ["/nowhere/at/all"]}),
+        json!({"mode": "always"}),
+    ] {
+        let mut body = plain.clone();
+        body["dispatch"] = json!([who(&s("coach"), json!({"consent": consent}))]);
+        let step = json!({"body": body, "at": T0, "ids": (0..12).map(|i| format!("f-{i}")).collect::<Vec<_>>()});
+        let said = decide(&writer, &base, &step, None).unwrap();
+        assert!(
+            matches!(&said, Decision::Refused { status: 422, .. }),
+            "{consent}: {said:?}"
+        );
+    }
     for (key, value) in [
-        // A workspace that holds secrets, one that isn't there, an unknown mode: Python's words.
-        (
-            "dispatch",
-            json!([who(&s("coach"), json!({"consent": {"mode": "task", "workspaces": ["/nowhere/at/all"]}}))]),
-        ),
-        (
-            "dispatch",
-            json!([who(&s("coach"), json!({"consent": {"mode": "always"}}))]),
-        ),
         (
             "dispatch",
             json!([who(&s("coach"), json!({"governed": [s("t1")]}))]),

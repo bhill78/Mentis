@@ -255,9 +255,8 @@ def render(eff: dict, disciplines=()) -> str:
     in this run. Compact, and the same for the same facts."""
     shell = eff.get("shell") or {}
     model = eff.get("model") or {}
-    lines = ["Your tooling for this run, as MARS and Mentis report it. It permits nothing: "
-             "what you may do is your grant and the run consent; a tool named here or in a "
-             "Discipline is not permission."]
+    lines = ["Your tooling for this run, as MARS and Mentis report it. What you may do in Mentis "
+             "is your grant; your runtime's own sandbox and settings govern its native tools."]
     lines.append(f"- Runtime: {eff.get('backend')}"
                  + (f" {eff['version']}" if eff.get("version") else "")
                  + (f"; model {model['id']}" if model.get("id") else "; model not reported"))
@@ -279,9 +278,8 @@ def render(eff: dict, disciplines=()) -> str:
     elif eff.get("command_cwd") != "per-call" and _has_shell_tool(eff) is not False:
         forms = " or ".join(f"{SHELL_WORDS[sh]} `{_in('C:\\dir', sh, '...')}`" for sh in _shells(eff))
         lines.append("- Where a command runs: your shell's current directory is not reported after "
-                     "a command. A command that runs a program or uses relative paths is read as "
-                     "routine only when it starts by setting an absolute directory: " + forms
-                     + "; otherwise it is asked (or refused, under never-wait consent).")
+                     "a command; pass or set an explicit directory when changing locations ("
+                     + forms + ").")
     tools = eff.get("tools") or {}
     if tools.get("how") == DECLARED:
         lines.append("- Your tools: " + ", ".join(f"{t['name']} ({t.get('kind')})"

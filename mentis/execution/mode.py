@@ -58,8 +58,7 @@ NOTICE = {
              "user, without its runtime's sandbox and not in a container. The agent may "
              "technically access files outside its workspace, local credentials, network "
              "services and local processes. Mentis still checks every Mentis operation "
-             "against the run's grant, and your Permission Mode is recorded, but a runtime "
-             "that does not ask in this mode does not enforce it."),
+             "against the run's grant."),
 }
 
 #: What a run in unrestricted host execution is told (installation-neutral).

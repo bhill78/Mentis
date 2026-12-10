@@ -343,24 +343,20 @@ fn case_pattern(value: &str) -> String {
     out
 }
 
+/// The id of the first option of `kind` the runtime offered. The callback is handed the runtime's
+/// whole `session/request_permission` message (`params.options`); a bare request (`options`) is
+/// read too. Either spelling of the id (`optionId`, `option_id`) is accepted.
 fn option(request: &Value, kind: &str) -> Option<String> {
-    request
-        .get("options")
-        .and_then(Value::as_array)?
+    let options = request
+        .pointer("/params/options")
+        .or_else(|| request.get("options"))
+        .and_then(Value::as_array)?;
+    let chosen = options
         .iter()
-        .find(|option| option.get("kind").and_then(Value::as_str) == Some(kind))?
+        .find(|option| option.get("kind").and_then(Value::as_str) == Some(kind))?;
+    chosen
         .get("optionId")
-        .or_else(|| {
-            request
-                .get("options")
-                .and_then(Value::as_array)
-                .and_then(|options| {
-                    options.iter().find(|candidate| {
-                        candidate.get("kind").and_then(Value::as_str) == Some(kind)
-                    })
-                })
-                .and_then(|candidate| candidate.get("option_id"))
-        })
+        .or_else(|| chosen.get("option_id"))
         .and_then(Value::as_str)
         .map(str::to_owned)
 }
@@ -440,6 +436,28 @@ mod tests {
         assert_eq!(runtime_answer(&always).result["outcome"]["optionId"], "a");
         let none = json!({"options": [{"optionId": "r", "kind": "reject_once"}]});
         assert_eq!(runtime_answer(&none).result["outcome"]["outcome"], "cancelled");
+    }
+
+    #[test]
+    fn the_runtime_s_whole_permission_message_is_answered_from_its_params() {
+        // What `mars/mod.rs` hands the callback: the JSON-RPC message itself.
+        let message = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+            "params": {
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "c", "title": "git push --force", "kind": "execute"},
+                "options": [
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                ],
+            },
+        });
+        assert_eq!(
+            runtime_answer(&message).result,
+            json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+        );
+        let snake = json!({"params": {"options": [{"option_id": "y", "kind": "allow_always"}]}});
+        assert_eq!(runtime_answer(&snake).result["outcome"]["optionId"], "y");
     }
 
     #[test]

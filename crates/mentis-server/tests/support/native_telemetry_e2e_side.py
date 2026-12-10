@@ -66,6 +66,12 @@ ACCEPTED = {
     "start.detail.delivery_plan": "native delivery plan (observability, no prompt change)",
     "end.detail.sent_digest": "native digest of the prompt handed to MARS (observability)",
     "end.detail.retrieval": "native worker-door retrieval aggregate (observability)",
+    # EXECUTION SIMPLIFICATION (2026-12-10): Mentis no longer routes a runtime's escalations to
+    # itself (Codex's own reviewer decides them) and the continuity basis no longer includes the
+    # run's consent. The retired Python dispatcher still records both.
+    "end.detail.runtime_evidence.tooling.escalations_to": "no escalations are routed to Mentis",
+    "read.recorded_end.runtime_evidence.tooling.escalations_to": "no escalations are routed to Mentis",
+    "end.detail.runtime_session.consent": "consent is not part of the native continuity basis",
 }
 
 #: The native run's sent receipt: one per prompt handed to MARS, which the Python dispatcher never
@@ -438,35 +444,20 @@ def _measured(detail):
 
 
 def _enforce_consent(act: dict, out: list) -> None:
-    """R1.1, native only by design: a run whose consent asks requires a runtime MARS does not report
-    as running tools unasked. Native's start must record exactly that requirement, held by every
-    runtime it judged; exactly those members are then set aside, so any other difference in
-    `requires` or `eligibility` still shows. Python's reference records neither."""
+    """R1.1 is retired (execution simplification, 2026-12-10): native selection no longer requires
+    a runtime that asks, so its start must record no `enforce_consent` requirement or eligibility
+    entry at all. One that reappears is a regression and is reported; Python's reference records
+    neither, so with none present nothing is set aside."""
     detail = act["detail"]
-    text = isinstance(detail, str)
-    value = json.loads(detail) if text else detail
+    value = json.loads(detail) if isinstance(detail, str) else detail
     inputs = value.get("selection_inputs") or {}
     requires = inputs.get("requires") or []
     judged = inputs.get("eligibility") or {}
-    held = all(v.get("enforce_consent") == {
-        "evidence": f"MARS lists {name} with enforce_consent", "scope": name,
-        "verdict": "supported"} for name, v in judged.items())
-    if requires.count("enforce_consent") != 1 or not judged or not held:
-        out.append({"path": "start.enforce_consent", "what": "native's consent requirement",
+    if "enforce_consent" in requires or any(
+            isinstance(v, dict) and "enforce_consent" in v for v in judged.values()):
+        out.append({"path": "start.enforce_consent",
+                    "what": "native still records the retired consent requirement",
                     "native": {"requires": requires, "eligibility": judged}})
-        return
-    requires.remove("enforce_consent")
-    # The same member inside the list an "unestablished capability" disclosure names; a disclosure
-    # about that requirement alone has no Python counterpart and is left to show.
-    disclosed = inputs.get("disclosed") or []
-    for i, line in enumerate(disclosed):
-        if isinstance(line, str):
-            disclosed[i] = line.replace("', 'enforce_consent']", "']").replace("['enforce_consent', '", "['")
-    for v in judged.values():
-        del v["enforce_consent"]
-    if not any(judged.values()):
-        del inputs["eligibility"]
-    act["detail"] = json.dumps(value, sort_keys=True) if text else value
 
 
 def _compare_acts(a: dict, b: dict, nn, pn, path: str, out: list) -> None:

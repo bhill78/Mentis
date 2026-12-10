@@ -50,10 +50,13 @@ def _after_set(cv, run, act):
     return act
 
 LABELS = {
-    ASK: "Each operation the run's grant does not cover is asked",
-    TASK: "Routine work in the approved workspaces proceeds",
-    DENY: "Routine work in the approved workspaces proceeds; what would be asked is refused, never waiting for you",
-    ALL: "Every operation is approved without asking you, including in a Brain, MARS's data and credentials",
+    # Execution simplification (2026-12-10): a run's Permission Mode is a recorded preference;
+    # Mentis no longer approves individual runtime commands. Same words as the native
+    # `mentis_ops::consent::label`.
+    ASK: "Recorded preference: ask (historical; Mentis does not approve individual runtime commands)",
+    TASK: "Recorded preference: task (historical; Mentis does not approve individual runtime commands)",
+    DENY: "Recorded preference: deny (historical; Mentis does not approve individual runtime commands)",
+    ALL: "Recorded preference: all (historical; Mentis does not approve individual runtime commands)",
 }
 #: APPROVE ALL is the owner's choice of answer, nothing more: every
 #: permission request the runtime makes is allowed, and recorded as such

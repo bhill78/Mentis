@@ -3897,60 +3897,11 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         if expectation:
             from mentis.operational import consent as _consent
             c = _consent.of_run(cv, started, workspace=instance.workspace)
-            # UNRESTRICTED HOST EXECUTION ON A RUNTIME THAT DOES NOT ASK (`execution.mode`,
-            # from its contract, never its name): nothing is asked while it works, so the run
-            # is never told that operations outside its consent "are still asked" or that
-            # the owner may change it during the run.
-            unasked = (execution_mode.get("effective") == _mode.UNRESTRICTED_HOST
-                       and not _mode.asks(mode_contract, _mode.UNRESTRICTED_HOST))
-            if c["source"] != "none" and unasked:
-                consent_said += (
-                    f"\n\n---\nRun consent (the owner's): {c['label'].lower()}. "
-                    f"Approved workspaces: {', '.join(c['workspaces']) or 'none'}. "
-                    f"Routine kinds of operation: {', '.join(c['categories'])}. "
-                    "This run executes unrestricted on the host (Execution Mode "
-                    "unrestricted-host) and your runtime does not ask before operations in "
-                    "this mode: nothing enforces this consent while you work, so keep to it "
-                    "yourself. "
-                    + ("Anything outside it -- another directory, the network, a Git remote, "
-                       "credentials, a Brain -- is not consented: do not do it. "
-                       if c["mode"] in (_consent.TASK, _consent.DENY) else
-                       "The owner approved every operation. " if c["mode"] == _consent.ALL
-                       else "")
-                    + "This is not authority over Mentis: its operations are still checked "
-                    "against your grant. This is not permission to pursue side work.")
-            elif c["source"] != "none":
-                consent_said += (
-                    f"\n\n---\nRun consent (the owner's): {c['label'].lower()}. "
-                    f"Approved workspaces: {', '.join(c['workspaces']) or 'none'}. "
-                    f"Routine kinds of operation: {', '.join(c['categories'])}. "
-                    + ("Inside those, operations proceed without a question; "
-                       "anything outside them -- another directory, the network, "
-                       "a Git remote, credentials, a Brain -- is still asked. "
-                       if c["mode"] == _consent.TASK else
-                       "Inside those, operations proceed without a question; "
-                       "anything outside them is refused at once, without "
-                       "asking the owner, so do not wait for an answer. "
-                       if c["mode"] == _consent.DENY else
-                       "Every operation you ask permission for is approved without "
-                       "asking the owner and recorded. This is not authority over "
-                       "Mentis: its operations are still checked against your "
-                       "grant. The owner chose this and may change it during the run. "
-                       if c["mode"] == _consent.ALL else "")
-                    + "This is not permission to pursue side work.")
-            # PUBLIC WEB RESEARCH, when the owner's request asked for it:
-            # told whatever the consent mode, because it holds in every mode.
-            r = c.get("research") or {}
-            if r.get("authorized"):
-                consent_said += (
-                    "\n\n---\nWeb research (the owner's request asks for it"
-                    + (f": \"{r['because']}\"" if r.get("because") and r.get("source") == "request" else "")
-                    + "): searching the web and reading public pages with your runtime's "
-                    "own web search and fetch tools proceed without a question, as many "
-                    "as the research needs. Shell network commands (curl, "
-                    "Invoke-WebRequest), sending local files or Brain content anywhere, "
-                    "logging in, posting to services and running anything downloaded are "
-                    "not research: they are still asked, or refused.")
+            # EXECUTION SIMPLIFICATION (2026-12-10): one plain fact, the same words as the native
+            # `prompt::consent_notes`. Mentis no longer approves a runtime's individual commands,
+            # so no Permission Mode or web-research consent is described to the run.
+            consent_said = ("\n\n---\nMentis does not approve your individual commands; work "
+                            "within your task, workspace and Execution Mode.")
             payload += consent_said
         # OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE (WS-L): told,
         # never a reason to refuse the run.
