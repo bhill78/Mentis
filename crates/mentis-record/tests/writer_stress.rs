@@ -463,8 +463,13 @@ fn a_job_given_up_before_its_commit_writes_nothing() {
         "nothing of a given-up job was written"
     );
     assert_eq!(writer.stats().cancelled, 11);
-    // at the edge: whatever the answer says is what the record holds
+    // at the edge: whatever the answer says is what the record holds. The edge is where a job's
+    // wait ends just as its commit does; where that is depends on the machine and its load, so
+    // the wait follows what is observed (a committed answer shortens the next wait, a cancelled
+    // one lengthens it) and the sweep stays on this machine's edge instead of a fixed guess of
+    // how fast a commit is. Each wait still varies around it (0.5x to 1.5x).
     let mut said = Vec::new();
+    let mut edge = Duration::from_micros(450);
     for k in 0..300u32 {
         let spin = (k % 7) as u64 * 150;
         let p = writer
@@ -475,10 +480,14 @@ fn a_job_given_up_before_its_commit_writes_nothing() {
                 Ok(done)
             })
             .unwrap();
-        said.push((
-            k,
-            p.wait_for(Duration::from_micros(((k * 37) % 900) as u64)),
-        ));
+        let around = 0.5 + ((k * 37) % 900) as f64 / 900.0;
+        let answer = p.wait_for(edge.mul_f64(around));
+        edge = match &answer {
+            Ok(_) => edge.mul_f64(0.9),
+            Err(_) => edge.mul_f64(1.1),
+        }
+        .clamp(Duration::from_micros(10), Duration::from_secs(1));
+        said.push((k, answer));
     }
     writer.run(|_| Ok(())).unwrap();
     drop(writer);

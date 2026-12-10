@@ -754,8 +754,19 @@ async fn a_node_applies_the_secret_read_deny_over_its_own_files() {
     let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
     let mars = front.mars().clone();
     eventually("the node links", || mars.linked() == [id.clone()]).await;
-    let offers = mars.offers().await;
-    let offer = offers.iter().find(|offer| offer.node == id).unwrap();
+    // A link is admitted before the node's hello arrives (it says hello once its MARS has
+    // started), so "linked" is not yet "has said what it can do". Wait for what this test reads:
+    // the node's own facts in its offer. (A run placed before the hello is refused, not run
+    // unprotected: `tooling::node_cannot_deny`.)
+    let until = Instant::now() + Duration::from_secs(20);
+    let offer = loop {
+        let offers = mars.offers().await;
+        if let Some(offer) = offers.into_iter().find(|offer| offer.node == id && offer.facts.is_some()) {
+            break offer;
+        }
+        assert!(Instant::now() < until, "never: the node says hello");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_eq!(offer.facts.as_ref().unwrap()["secret_deny"], json!(true));
 
     let workspace =

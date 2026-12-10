@@ -467,11 +467,20 @@ fn dates_apply_to_a_source_and_are_said_on_it() {
     );
 }
 
-/// A reader whose scopes fail statements naming one id, or take `slow` over each row of them.
+/// How a slow source's statements are held: `Each` row takes that long; `Until` the first row
+/// waits until that instant has passed (a request's own deadline), so a test can know the deadline
+/// passed WHILE the source was being read instead of guessing how long a machine takes to get there.
+#[derive(Clone, Copy)]
+enum Pause {
+    Each(Duration),
+    Until(Instant),
+}
+
+/// A reader whose scopes fail statements naming one id, or are held over each row of them (`slow`).
 struct Trouble {
     inner: Reader,
     fails: Option<String>,
-    slow: Option<(String, Duration)>,
+    slow: Option<(String, Pause)>,
     /// Scopes it has handed out, so a test can see places taken without taking one.
     opened: AtomicUsize,
 }
@@ -479,7 +488,7 @@ struct Trouble {
 struct TroubleScope {
     inner: Box<dyn ReadScope>,
     fails: Option<String>,
-    slow: Option<(String, Duration)>,
+    slow: Option<(String, Pause)>,
 }
 
 fn names(params: &[Param<'_>], id: &str) -> bool {
@@ -510,8 +519,15 @@ impl ReadScope for TroubleScope {
             .filter(|(id, _)| names(params, id))
             .map(|(_, pause)| *pause);
         self.inner.query(sql, params, &mut |row| {
-            if let Some(pause) = pause {
-                std::thread::sleep(pause);
+            match pause {
+                Some(Pause::Each(each_row)) => std::thread::sleep(each_row),
+                Some(Pause::Until(until)) => {
+                    let now = Instant::now();
+                    if now <= until {
+                        std::thread::sleep(until - now + Duration::from_millis(1));
+                    }
+                }
+                None => {}
             }
             each(row)
         })
@@ -601,7 +617,7 @@ fn a_slow_source_runs_out_of_its_share_and_the_next_one_still_answers() {
     let reader = Trouble {
         inner,
         fails: None,
-        slow: Some((slow.clone(), Duration::from_millis(200))),
+        slow: Some((slow.clone(), Pause::Each(Duration::from_millis(200)))),
         opened: AtomicUsize::new(0),
     };
     let window = Window::new(world(), "no-dist".as_ref());
@@ -716,7 +732,7 @@ fn the_client_leaving_ends_the_work_and_frees_the_place() {
     let reader = Arc::new(Trouble {
         inner,
         fails: None,
-        slow: Some((ids[0].clone(), Duration::from_millis(50))),
+        slow: Some((ids[0].clone(), Pause::Each(Duration::from_millis(50)))),
         opened: AtomicUsize::new(0),
     });
     let window = Arc::new(Window::new(world(), "no-dist".as_ref()));
@@ -780,21 +796,26 @@ fn the_client_leaving_ends_the_work_and_frees_the_place() {
 fn a_deadline_frees_the_place_too() {
     let inner = reader();
     let ids = conversations(&inner);
-    let reader = Trouble {
-        inner,
-        fails: None,
-        slow: Some((ids[0].clone(), Duration::from_millis(50))),
-        opened: AtomicUsize::new(0),
-    };
-    let window = Window::new(world(), "no-dist".as_ref());
+    // The deadline must pass WHILE the source is read, not before the op arrives (an op that
+    // arrives late is refused whole, `mentis_ops::run`, and has no source to call busy). So the
+    // op gets room to arrive on a loaded machine, and the source is held until the deadline has
+    // demonstrably passed, instead of guessing that 50 ms per row outlasts a 100 ms deadline.
+    let within = Duration::from_secs(3);
     let request = asked(
         definition(&ids[..1]),
         page(&["post"], None),
         NO_BUNDLE(),
         None,
         None,
-        Duration::from_millis(100),
+        within,
     );
+    let reader = Trouble {
+        inner,
+        fails: None,
+        slow: Some((ids[0].clone(), Pause::Until(request.deadline))),
+        opened: AtomicUsize::new(0),
+    };
+    let window = Window::new(world(), "no-dist".as_ref());
     let answer = read(&window, &reader, &request).unwrap();
     assert_eq!(
         status(&sources_of(&answer)[0]),
