@@ -2152,6 +2152,37 @@ fn classify_command_text(
     depth: usize,
 ) -> OperationEvidence {
     if !matches!(shell, "bash" | "powershell") {
+        // A SHELL WRAPPER WHOSE SHELL IS NOT REPORTED (codex-acp's escalation: its argv quoted
+        // the POSIX way, `"C:\\...\\powershell.exe" -Command '<script>'`) is read as the script
+        // it runs only when Bash and PowerShell split it into the same wrapper program, the same
+        // script and the same script shell (Python's `wrapped_command`); anything else is not read.
+        // The script is then classified exactly as it would be on its own, in its own shell.
+        if depth < 2
+            && (looks_like_shell_wrapper(command, false) || looks_like_shell_wrapper(command, true))
+        {
+            let bash = unwrap_shell_wrapper(command, false);
+            let powershell = unwrap_shell_wrapper(command, true);
+            let same_program = wrapper_program(command, false)
+                .zip(wrapper_program(command, true))
+                .is_some_and(|(bash, powershell)| wrapper_path(&bash) == wrapper_path(&powershell));
+            return match (bash, powershell) {
+                (Some(bash), Some(powershell)) if bash == powershell && same_program => {
+                    let (inner, inner_shell) = bash;
+                    let mut operation = classify_command_text(
+                        &inner,
+                        cwd,
+                        workspace,
+                        brain,
+                        consent,
+                        inner_shell,
+                        depth + 1,
+                    );
+                    operation.command = Some(command.to_owned());
+                    operation
+                }
+                _ => unreadable_command(command.into(), cwd, "shell"),
+            };
+        }
         // WHICH SHELL READS IT IS NOT REPORTED: it must read the same as Bash and as PowerShell
         // (an escape, a quote or a separator may not), as Python's `_describe_command` requires;
         // otherwise it is not read.
@@ -8494,12 +8525,7 @@ fn unwrap_shell_wrapper(command: &str, powershell: bool) -> Option<(String, &'st
     if !wrapper_program_allowed(raw_program) {
         return None;
     }
-    let program = Some(raw_program).and_then(|word| {
-        Path::new(word)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| name.trim_end_matches(".exe").to_ascii_lowercase())
-    })?;
+    let program = wrapper_name(raw_program);
     let (shell, quiet, script): (&str, &[&str], &[&str]) = match program.as_str() {
         "powershell" | "pwsh" => (
             "powershell",
@@ -8549,27 +8575,58 @@ fn looks_like_shell_wrapper(command: &str, powershell: bool) -> bool {
         .map(String::as_str)
         .unwrap_or_default()
         .trim_matches(['\'', '"']);
-    let name = Path::new(head)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(head)
-        .trim_end_matches(".exe")
-        .to_ascii_lowercase();
-    matches!(name.as_str(), "powershell" | "pwsh" | "bash" | "sh" | "cmd")
+    matches!(
+        wrapper_name(head).as_str(),
+        "powershell" | "pwsh" | "bash" | "sh" | "cmd"
+    )
 }
 
+/// A wrapper's program word as its reading of `command` gives it (quotes taken off).
+fn wrapper_program(command: &str, powershell: bool) -> Option<String> {
+    let words = simple_command_words(command, powershell)?;
+    Some(words.first()?.trim_matches(['\'', '"']).to_owned())
+}
+
+/// A program path as Windows resolves it: either separator, a run of separators read as one
+/// (codex-acp quotes `C:\\Windows\\...` the POSIX way, which PowerShell reads literally and
+/// Windows resolves to the same file), lower case. Python's `_wrapper_shell` normalisation.
+fn wrapper_path(program: &str) -> String {
+    let mut out = String::with_capacity(program.len());
+    for character in program.chars() {
+        let character = if character == '\\' { '/' } else { character };
+        if character == '/' && out.ends_with('/') {
+            continue;
+        }
+        out.push(character);
+    }
+    out.to_ascii_lowercase()
+}
+
+/// A wrapper program's name, whichever separator its path uses (`Path::file_name` splits on `/`
+/// alone off Windows): `powershell`, `pwsh`, `bash`, `sh`, `cmd`, ...
+fn wrapper_name(program: &str) -> String {
+    let path = wrapper_path(program);
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.strip_suffix(".exe").unwrap_or(name).to_owned()
+}
+
+/// THE SYSTEM'S OWN SHELL, not a copy anywhere else (which runs whatever it holds): a bare name,
+/// a program among System32's (or SysWOW64's) own files -- not its subfolders, some of which
+/// anyone may write -- or Program Files', `/usr/bin`, `/bin`, `/mingw64/bin` (`system_program`),
+/// or Windows PowerShell's own `WindowsPowerShell\v1.0\powershell.exe`. Python's
+/// `_wrapper_shell`; a run of separators is read as one (`wrapper_path`).
 fn wrapper_program_allowed(program: &str) -> bool {
-    let normalized = program.replace('\\', "/").to_ascii_lowercase();
+    let normalized = wrapper_path(program);
     if !normalized.contains('/') {
         return true;
     }
-    normalized.starts_with("c:/windows/system32/")
-        || normalized.starts_with("c:/windows/syswow64/")
-        || normalized.starts_with("c:/program files/")
-        || normalized.starts_with("c:/program files (x86)/")
-        || normalized.starts_with("/usr/bin/")
-        || normalized.starts_with("/bin/")
-        || normalized.starts_with("/mingw64/bin/")
+    let system_root = wrapper_path(
+        &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned()),
+    );
+    system_program(&normalized)
+        || ["system32", "syswow64"].iter().any(|folder| {
+            normalized == format!("{system_root}/{folder}/windowspowershell/v1.0/powershell.exe")
+        })
 }
 
 /// Python's bounded shell token boundary, reduced to the raw simple statements needed by the
