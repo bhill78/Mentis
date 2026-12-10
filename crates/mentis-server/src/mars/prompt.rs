@@ -520,10 +520,9 @@ pub(super) fn follow_up_note(depth: Option<i128>, generation: i64) -> String {
     )
 }
 
-/// Plain boundary fact appended to the run prompt. Mentis no longer approves individual
-/// runtime commands; the signature is kept while `production.rs` (A1) still calls it on the base
-/// branch.
-pub fn consent_notes(_consent: &Py, _unasked: bool) -> String {
+/// Plain boundary fact appended to the run prompt: Mentis no longer approves individual runtime
+/// commands (execution simplification, 2026-12-10).
+pub fn consent_notes() -> String {
     "\n\n---\nMentis does not approve your individual commands; work within your task, workspace and Execution Mode.".into()
 }
 
@@ -1077,7 +1076,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let notes = consent_notes(&consent, false);
+        let notes = consent_notes();
         for mut supplied in [composed.full.clone(), continuation.clone()] {
             add_consent(&mut supplied, &notes);
             assert!(supplied.contains(
@@ -1091,7 +1090,6 @@ mod tests {
                     < supplied.find("# Before you return").unwrap()
             );
         }
-        assert_eq!(consent_notes(&consent, true), notes);
     }
 
     #[test]

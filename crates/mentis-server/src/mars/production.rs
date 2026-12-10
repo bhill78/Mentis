@@ -675,7 +675,6 @@ impl PreparedDispatch {
         );
         // WHAT MARS IS TOLD FOR THIS CONSENT (`permissions.runtime_options`), and the
         // consent the run is told of its tooling.
-        let consent_said = consent_projection.clone();
         let mut facts = self.tooling;
         facts.consent = serde_json::from_str(&consent_projection.dumps())
             .map_err(|error| format!("the run's consent is not readable: {error}"))?;
@@ -688,7 +687,7 @@ impl PreparedDispatch {
         {
             options.extend(consent_options.options.clone());
         }
-        let consent_note = super::prompt::consent_notes(&consent_said, facts.unasked());
+        let consent_note = super::prompt::consent_notes();
         // OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE: told, never a reason to refuse
         // the run, and told after its consent as Python tells them.
         let leases_note = match crate::leases::prompt_note(

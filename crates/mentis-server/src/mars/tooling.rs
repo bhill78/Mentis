@@ -111,23 +111,6 @@ fn secret_deny_key(contract: Option<&Value>) -> Option<&str> {
         .filter(|key| !key.is_empty())
 }
 
-impl Facts {
-    /// Unrestricted host execution on a runtime that does not forward its requests there
-    /// (`mode.asks`): nothing is asked while the run works.
-    pub fn unasked(&self) -> bool {
-        text(&self.execution_mode, "effective") == UNRESTRICTED_HOST
-            && !enforcement_kind(self.contract.as_ref())
-                .is_some_and(|kind| kind.starts_with("forwarded"))
-    }
-}
-
-/// Compatibility stub while `production.rs` (owned by A1) still calls `unenforced` on the base
-/// branch. Mentis no longer refuses runs on runtimes that execute native tools without asking.
-/// Coordinator removes this stub at integration.
-pub fn unenforced(_facts: &Facts, _consent_mode: &str) -> Option<String> {
-    None
-}
-
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
@@ -985,17 +968,6 @@ mod tests {
     fn consent(mode: &str, categories: &[&str]) -> Value {
         json!({"mode": mode, "categories": categories, "workspaces": [], "source": "request",
                "label": mode})
-    }
-
-    #[test]
-    fn unenforced_never_refuses_runtimes_with_unasked_tools() {
-        let unasked = enforcement(
-            "pre-turn",
-            json!({"unasked": [{"tool": "search_web", "does": "searches the web"}]}),
-        );
-        for mode in ["ask", "task", "deny", "all"] {
-            assert!(unenforced(&facts(unasked.clone(), consent(mode, &[])), mode).is_none());
-        }
     }
 
     #[test]
