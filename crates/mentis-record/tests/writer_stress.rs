@@ -440,13 +440,15 @@ fn a_job_given_up_before_its_commit_writes_nothing() {
     }
     held.send(()).unwrap();
     blocker.wait().unwrap();
-    // mid-transaction: the job is inside BEGIN IMMEDIATE, with rows appended, when given up
+    // mid-transaction: the job is inside BEGIN IMMEDIATE, with rows appended, when given up. It
+    // stays there until the give-up has been answered, so the wait cannot outlast it.
     let (inside, wait_inside) = mpsc::channel();
+    let (go, wait_go) = mpsc::channel::<()>();
     let p = writer
         .submit(move |tx| {
             let done = write_group(tx, 0x21, 0, 0)?;
             inside.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(300));
+            wait_go.recv().unwrap();
             Ok(done)
         })
         .unwrap();
@@ -455,6 +457,7 @@ fn a_job_given_up_before_its_commit_writes_nothing() {
         p.wait_for(Duration::from_millis(10)).err(),
         Some(WriteError::Cancelled)
     );
+    go.send(()).unwrap();
     // let it reach its commit and roll back
     writer.run(|_| Ok(())).unwrap();
     assert_eq!(
@@ -463,22 +466,57 @@ fn a_job_given_up_before_its_commit_writes_nothing() {
         "nothing of a given-up job was written"
     );
     assert_eq!(writer.stats().cancelled, 11);
-    // at the edge: whatever the answer says is what the record holds
+    // at the edge: whatever the answer says is what the record holds. Each job's body has written
+    // its rows and then waits, so the test knows the job is at THE ONE DECISION (txn.rs) and
+    // not before or after it. From there, in turn:
+    //  - the wait ends before the decision (the body still held): given up, nothing written;
+    //  - the wait ends after it (the commit observed through `wait_for_commit_after`, which
+    //    moves before the answer is sent): committed, through `wait_for`'s "already reached its
+    //    commit" path or its answer;
+    //  - the wait ends as the body is let go: a true race, either answer, matched to the record.
     let mut said = Vec::new();
     for k in 0..300u32 {
-        let spin = (k % 7) as u64 * 150;
+        let (at, wait_at) = mpsc::channel::<()>();
+        let (go, wait_go) = mpsc::channel::<()>();
         let p = writer
             .submit(move |tx| {
                 let done = write_group(tx, 0x22, k, 0)?;
-                let until = Instant::now() + Duration::from_micros(spin);
-                while Instant::now() < until {}
+                at.send(()).unwrap();
+                wait_go.recv().unwrap();
                 Ok(done)
             })
             .unwrap();
-        said.push((
-            k,
-            p.wait_for(Duration::from_micros(((k * 37) % 900) as u64)),
-        ));
+        wait_at.recv().unwrap();
+        let answer = match k % 3 {
+            0 => {
+                let answer = p.wait_for(Duration::ZERO);
+                go.send(()).unwrap();
+                assert_eq!(
+                    answer.as_ref().err(),
+                    Some(&WriteError::Cancelled),
+                    "{k}: given up before its decision and not cancelled"
+                );
+                answer
+            }
+            1 => {
+                let position = writer.commit_position();
+                go.send(()).unwrap();
+                assert!(
+                    writer
+                        .wait_for_commit_after(position, Duration::from_secs(60))
+                        .is_some(),
+                    "{k}: let go and never committed"
+                );
+                let answer = p.wait_for(Duration::ZERO);
+                assert!(answer.is_ok(), "{k}: decided to commit and answered {answer:?}");
+                answer
+            }
+            _ => {
+                go.send(()).unwrap();
+                p.wait_for(Duration::ZERO)
+            }
+        };
+        said.push((k, answer));
     }
     writer.run(|_| Ok(())).unwrap();
     drop(writer);

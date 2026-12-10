@@ -467,11 +467,21 @@ fn dates_apply_to_a_source_and_are_said_on_it() {
     );
 }
 
-/// A reader whose scopes fail statements naming one id, or take `slow` over each row of them.
+/// How a slow source's statements are held: `Each` row takes that long; `Until` a row reached
+/// before that instant (a request's own deadline) is held until it has passed, and says so in
+/// its flag -- so a test knows the deadline passed WHILE the source was being read, rather than
+/// guessing how long a machine takes to get there.
+#[derive(Clone)]
+enum Pause {
+    Each(Duration),
+    Until(Instant, Arc<AtomicBool>),
+}
+
+/// A reader whose scopes fail statements naming one id, or are held over each row of them (`slow`).
 struct Trouble {
     inner: Reader,
     fails: Option<String>,
-    slow: Option<(String, Duration)>,
+    slow: Option<(String, Pause)>,
     /// Scopes it has handed out, so a test can see places taken without taking one.
     opened: AtomicUsize,
 }
@@ -479,7 +489,7 @@ struct Trouble {
 struct TroubleScope {
     inner: Box<dyn ReadScope>,
     fails: Option<String>,
-    slow: Option<(String, Duration)>,
+    slow: Option<(String, Pause)>,
 }
 
 fn names(params: &[Param<'_>], id: &str) -> bool {
@@ -508,10 +518,18 @@ impl ReadScope for TroubleScope {
             .slow
             .as_ref()
             .filter(|(id, _)| names(params, id))
-            .map(|(_, pause)| *pause);
+            .map(|(_, pause)| pause.clone());
         self.inner.query(sql, params, &mut |row| {
-            if let Some(pause) = pause {
-                std::thread::sleep(pause);
+            match &pause {
+                Some(Pause::Each(each_row)) => std::thread::sleep(*each_row),
+                Some(Pause::Until(until, in_time)) => {
+                    let now = Instant::now();
+                    if now < *until {
+                        in_time.store(true, Ordering::SeqCst);
+                        std::thread::sleep(*until - now + Duration::from_millis(1));
+                    }
+                }
+                None => {}
             }
             each(row)
         })
@@ -601,7 +619,7 @@ fn a_slow_source_runs_out_of_its_share_and_the_next_one_still_answers() {
     let reader = Trouble {
         inner,
         fails: None,
-        slow: Some((slow.clone(), Duration::from_millis(200))),
+        slow: Some((slow.clone(), Pause::Each(Duration::from_millis(200)))),
         opened: AtomicUsize::new(0),
     };
     let window = Window::new(world(), "no-dist".as_ref());
@@ -716,7 +734,7 @@ fn the_client_leaving_ends_the_work_and_frees_the_place() {
     let reader = Arc::new(Trouble {
         inner,
         fails: None,
-        slow: Some((ids[0].clone(), Duration::from_millis(50))),
+        slow: Some((ids[0].clone(), Pause::Each(Duration::from_millis(50)))),
         opened: AtomicUsize::new(0),
     });
     let window = Arc::new(Window::new(world(), "no-dist".as_ref()));
@@ -778,32 +796,58 @@ fn the_client_leaving_ends_the_work_and_frees_the_place() {
 
 #[test]
 fn a_deadline_frees_the_place_too() {
-    let inner = reader();
+    let mut inner = reader();
     let ids = conversations(&inner);
-    let reader = Trouble {
-        inner,
-        fails: None,
-        slow: Some((ids[0].clone(), Duration::from_millis(50))),
-        opened: AtomicUsize::new(0),
-    };
-    let window = Window::new(world(), "no-dist".as_ref());
-    let request = asked(
-        definition(&ids[..1]),
-        page(&["post"], None),
-        NO_BUNDLE(),
-        None,
-        None,
-        Duration::from_millis(100),
-    );
-    let answer = read(&window, &reader, &request).unwrap();
-    assert_eq!(
-        status(&sources_of(&answer)[0]),
-        "busy",
-        "{}",
-        answer.dumps()
-    );
-    drop(reader.inner.read_scope(ReadClass::Background).unwrap());
-    drop(reader.inner.read_scope(ReadClass::Background).unwrap());
+    // The case: the deadline passes WHILE a source is being read. The source is held until the
+    // request's own deadline has passed, and says whether it was reached before it; only then
+    // has the case happened. On a loaded machine the op can arrive after its deadline (refused
+    // whole, `mentis_ops::run`) or reach the source after it (busy without reading): the place
+    // must be free then too, but the case was not reached, so it is asked again with twice the
+    // time, never more than a minute.
+    let mut within = Duration::from_millis(100);
+    loop {
+        let request = asked(
+            definition(&ids[..1]),
+            page(&["post"], None),
+            NO_BUNDLE(),
+            None,
+            None,
+            within,
+        );
+        let in_time = Arc::new(AtomicBool::new(false));
+        let reader = Trouble {
+            inner,
+            fails: None,
+            slow: Some((ids[0].clone(), Pause::Until(request.deadline, in_time.clone()))),
+            opened: AtomicUsize::new(0),
+        };
+        let window = Window::new(world(), "no-dist".as_ref());
+        let got = read(&window, &reader, &request);
+        drop(reader.inner.read_scope(ReadClass::Background).unwrap());
+        drop(reader.inner.read_scope(ReadClass::Background).unwrap());
+        if in_time.load(Ordering::SeqCst) {
+            let answer = got.unwrap();
+            assert_eq!(
+                status(&sources_of(&answer)[0]),
+                "busy",
+                "{}",
+                answer.dumps()
+            );
+            return;
+        }
+        match &got {
+            Err(OpError::Busy { .. }) => {}
+            Ok(answer) => assert_eq!(status(&sources_of(answer)[0]), "busy", "{}", answer.dumps()),
+            Err(other) => panic!("{other:?}"),
+        }
+        eprintln!("the source was not reached within {within:?}; again with twice that");
+        within *= 2;
+        assert!(
+            within <= Duration::from_secs(60),
+            "never: the source read before its deadline"
+        );
+        inner = reader.inner;
+    }
 }
 
 fn foreground_read(reader: &dyn RecordReader, id: &str) -> Result<(), OpError> {
