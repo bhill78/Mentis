@@ -354,6 +354,11 @@ fn a_wrapper_line_with_a_line_break_outside_its_script_is_not_read() {
         codex_line("@'\nprint(1)\n'@ | python -"),
         // a nested wrapper is read once more and no further
         codex_line("bash -lc \"cmd /c git status\ngit diff\""),
+        // a network or device path is not the system's shell, however it collapses (CR10-1)
+        r#"//usr/bin/bash.exe -c "git status # \\x""#.into(),
+        "//usr/bin/bash.exe -c 'git status'".into(),
+        format!("{} -Command 'git status'", shlex_quote(r"\\host\share\WindowsPowerShell\v1.0\powershell.exe")),
+        format!("{} -Command 'git status'", shlex_quote(r"\\?\C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")),
         // a bare program word: PowerShell runs the line and passes each quoted piece as its own
         // argument (`git -C ..\outside status`), where Bash joins them (CR10 round 1)
         format!("{} -Command \"git -C\"'..\\outside status'", POWERSHELL.replace('\\', "\\\\")),

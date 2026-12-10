@@ -9098,8 +9098,13 @@ fn wrapper_name(program: &str) -> String {
 /// a program among System32's (or SysWOW64's) own files -- not its subfolders, some of which
 /// anyone may write -- or Program Files', `/usr/bin`, `/bin`, `/mingw64/bin` (`system_program`),
 /// or Windows PowerShell's own `WindowsPowerShell\v1.0\powershell.exe`. Python's
-/// `_wrapper_shell`; a run of separators is read as one (`wrapper_path`).
+/// `_wrapper_shell`; a run of separators is read as one (`wrapper_path`) -- except at the start:
+/// two separators there make a network or device path (`//host/share/...`, `\\?\...`), never
+/// the system's own shell (CR10-1).
 fn wrapper_program_allowed(program: &str) -> bool {
+    if program.len() >= 2 && program.bytes().take(2).all(|byte| matches!(byte, b'/' | b'\\')) {
+        return false;
+    }
     let normalized = wrapper_path(program);
     if !normalized.contains('/') {
         return true;
