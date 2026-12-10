@@ -2258,14 +2258,14 @@ fn classify_command_text(
                     // it runs one of them: each is judged in its shell, and the line is read only
                     // when both are read and judged alike (as a command whose shell is not
                     // reported is, below). Only for the program codex-acp names, Windows
-                    // PowerShell's own `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`
-                    // (or SysWOW64's), on Windows: a rooted `/usr/bin/bash.exe` is there the current
-                    // drive's (CR10-2), a path under Program Files may pass through a link into a
-                    // workspace (CR10-3), and off Windows `C:\...` is a name in the working directory.
+                    // PowerShell's own executable in the Windows directory the system reports (not
+                    // an environment variable, CR10-4): a rooted `/usr/bin/bash.exe` is on Windows
+                    // the current drive's (CR10-2), a path under Program Files may pass through a
+                    // link into a workspace (CR10-3), and off Windows `C:\...` is a name in the
+                    // working directory.
                     if inner != powershell.0 {
-                        let own = cfg!(windows)
-                            && wrapper_program(command, false)
-                                .is_some_and(|program| windows_powershell_itself(&program));
+                        let own = wrapper_program(command, false)
+                            .is_some_and(|program| the_systems_windows_powershell(&program));
                         if !own {
                             return unreadable_command(command.into(), cwd, "shell");
                         }
@@ -9125,15 +9125,42 @@ fn wrapper_program_allowed(program: &str) -> bool {
 /// Windows PowerShell's own executable, by its full path under `%SystemRoot%`'s System32 or
 /// SysWOW64 (folders only an administrator writes).
 fn windows_powershell_itself(program: &str) -> bool {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    powershell_under(program, &system_root)
+}
+
+/// Windows PowerShell's own executable under the Windows directory THE SYSTEM reports
+/// (`GetSystemWindowsDirectoryW`), never under one an environment names; nothing off Windows.
+fn the_systems_windows_powershell(program: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        let mut buffer = [0u16; 512];
+        // SAFETY: the buffer is valid for its stated length, which the call never exceeds
+        let length = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+        let length = length as usize;
+        if length == 0 || length >= buffer.len() {
+            return false;
+        }
+        powershell_under(program, &String::from_utf16_lossy(&buffer[..length]))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        false
+    }
+}
+
+/// `program` is `<windows>\{System32|SysWOW64}\WindowsPowerShell\v1.0\powershell.exe` (separators
+/// unified, case ignored); never a network or device path.
+fn powershell_under(program: &str, windows: &str) -> bool {
     if program.len() >= 2 && program.bytes().take(2).all(|byte| matches!(byte, b'/' | b'\\')) {
         return false;
     }
     let normalized = wrapper_path(program);
-    let system_root = wrapper_path(
-        &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned()),
-    );
+    let windows = wrapper_path(windows);
     ["system32", "syswow64"].iter().any(|folder| {
-        normalized == format!("{system_root}/{folder}/windowspowershell/v1.0/powershell.exe")
+        normalized == format!("{windows}/{folder}/windowspowershell/v1.0/powershell.exe")
     })
 }
 
@@ -10900,6 +10927,26 @@ mod tests {
         assert_eq!(
             operation.get("command").and_then(Py::as_str),
             Some("GH_TOKEN=*** git clone")
+        );
+    }
+
+    /// CR10-4: two differing readings are judged only for Windows PowerShell's own executable in
+    /// the Windows directory the system reports, whatever directory an environment names.
+    #[test]
+    fn differing_readings_are_judged_only_for_the_systems_own_windows_powershell() {
+        let fake = "D:/scratch/fakewin/System32/WindowsPowerShell/v1.0/powershell.exe";
+        assert!(powershell_under(fake, "D:/scratch/fakewin"), "the lexical match itself");
+        assert!(!the_systems_windows_powershell(fake));
+        assert!(!the_systems_windows_powershell(
+            "//host/share/System32/WindowsPowerShell/v1.0/powershell.exe"
+        ));
+        assert!(!the_systems_windows_powershell("C:/Program Files/PowerShell/7/pwsh.exe"));
+        assert!(!the_systems_windows_powershell("/usr/bin/bash.exe"));
+        let own = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        // the system's own (off Windows there is none)
+        assert_eq!(
+            the_systems_windows_powershell(own),
+            cfg!(windows) && std::path::Path::new(own).exists()
         );
     }
 }
