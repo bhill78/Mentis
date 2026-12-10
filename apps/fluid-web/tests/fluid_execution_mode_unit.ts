@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { bodyOf, emptyDraft, type Addressee } from '../src/composer/draft'
 import type { ExecutionInfo, ExecutionModes } from '../src/composer/execution'
 import { tokenOf } from '../src/fluid/composer/words'
-import { acceptUnrestricted, ackIsCurrent, availability, chooseExecution, effectiveExecution, enforcementNote, fitExecution, modesWords } from '../src/fluid/composer/execmode'
+import { acceptUnrestricted, ackIsCurrent, availability, chooseExecution, effectiveExecution, fitExecution, modesWords } from '../src/fluid/composer/execmode'
 import { executionLine } from '../src/fluid/runs/consent'
 import { fluidFetch, ownerLoginTarget } from '../src/fluid/http'
 
@@ -115,19 +115,16 @@ assert.equal('execution_mode' in spec(down.who), false)
 assert.match(down.cleared!, /^Unrestricted Host cleared: on codex, temporarily unavailable: not signed in\. Now Sandboxed, its default\.$/)
 
 // --- the chip -------------------------------------------------------------
-assert.equal(modesWords(who, 'codex', info), 'ask · sandboxed')
-assert.equal(modesWords({ ...host, consent: { mode: 'task', workspaces: [] } }, 'codex', info), 'routine · host')
-// an older server: Permission only, no Execution word
-assert.equal(modesWords(who, 'codex', older), 'ask')
+assert.equal(modesWords(who, 'codex', info), 'sandboxed')
+assert.equal(modesWords({ ...host, consent: { mode: 'task', workspaces: [] } }, 'codex', info), 'host')
+// an older server: no Execution word
+assert.equal(modesWords(who, 'codex', older), '')
 // unaccepted unrestricted is said as the default, as it would be sent
-assert.equal(modesWords({ ...who, executionMode: 'unrestricted-host' }, 'codex', info), 'ask · sandboxed')
-assert.equal(tokenOf({ ...host, consent: { mode: 'task', workspaces: [] } }, [], undefined, undefined, info), 'codex · asks before side work · routine · host')
+assert.equal(modesWords({ ...who, executionMode: 'unrestricted-host' }, 'codex', info), 'sandboxed')
+assert.equal(tokenOf({ ...host, consent: { mode: 'task', workspaces: [] } }, [], undefined, undefined, info), 'codex · asks before side work · host')
 assert.equal(tokenOf({ ...who, runtime: undefined }, [{ participant: 'p1', default_runtime: 'codex' }], undefined, undefined, info),
-  'codex · default · asks before side work · ask · sandboxed')
+  'codex · default · asks before side work · sandboxed')
 assert.equal(tokenOf({ ...who, dispatch: false }, [], undefined, undefined, info), 'addressed only')
-// the enforcement note: only where it matters (outside the sandbox), in the server's words
-assert.equal(enforcementNote(host, 'codex', info), CODEX_HOST)
-assert.equal(enforcementNote(who, 'codex', info), null)
 assert.deepEqual(effectiveExecution(who, 'codex', info)?.source, 'runtime-default')
 assert.deepEqual(effectiveExecution(host, 'codex', info)?.source, 'selected')
 

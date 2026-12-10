@@ -167,20 +167,16 @@ eq([...workByExpectation({ items: [{ expectation: 'opr-a', state: 'running' } as
   ok(!/data-state='(ended|completed|recovered)'\][^{]*\{[^}]*--ok/.test(dock), 'no run kicker is --ok')
 }
 
-/* -- 8. a run's modes, and enforcement -------------------------------------- */
+/* -- 8. a run's Execution Mode (Permission Mode no longer shown) ------------ */
 {
   const m = runModesOf({
     run: 'opr-r', operations: [],
     consent: { mode: 'ask', label: 'Ask for permission', enforcement: { by: 'none', enforced: false, words: 'Not enforced here.' } } as never,
     execution: { mode: 'unrestricted-host', source: 'selected', mechanism: 'agent-full-access', isolation: 'host', permission_enforcement: null, acknowledged: null, applied_by_mars: true },
   })!
-  eq(m.lines[0], 'Permission: Ask for permission', 'permission line, Fluid\'s words')
-  eq(m.lines[1], 'Execution: Unrestricted Host (selected) · directly on this machine · agent-full-access', 'execution line, Fluid\'s executionLine')
-  eq(m.enforcement?.enforced, false, 'not enforced is never enforced')
-  const unreported = runModesOf({ run: 'r', operations: [], consent: { mode: 'ask', enforcement: { by: null, enforced: 'yes' } } as never })
-  eq(unreported?.enforcement, null, 'an enforcement with no words is not shown')
-  const truthy = runModesOf({ run: 'r', operations: [], consent: { mode: 'ask', enforcement: { by: 'x', enforced: 'true', words: 'w' } } as never })
-  eq(truthy?.enforcement?.enforced, false, 'only a literal true is enforced')
+  eq(m.lines, ['Execution: Unrestricted Host (selected) · directly on this machine · agent-full-access'], 'execution line only, no Permission Mode')
+  eq(m.enforcement, null, 'no permission enforcement line')
+  eq(runModesOf({ run: 'r', operations: [], consent: { mode: 'ask' } as never }), null, 'consent without execution shows nothing')
   eq(runModesOf(null), null, 'an older server: nothing')
 }
 

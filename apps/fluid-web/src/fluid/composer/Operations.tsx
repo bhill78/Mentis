@@ -20,7 +20,7 @@
  * left it is drawn over the list instead, so it is never off-screen. */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { OPTIONAL, executionSpec, type Addressee, type PermissionField } from '../../composer/draft'
+import { executionSpec, type Addressee, type PermissionField } from '../../composer/draft'
 import { EXECUTION_MODES, capacityMeters, capacityWords, modelFacts, modelSays, partialNotice, runnable,
   type ExecutionInfo, type ExecutionMode, type RuntimeCapacity } from '../../composer/execution'
 import { useApi, type Id } from '../../api'
@@ -28,9 +28,8 @@ import { LOCAL_NODE, authorityHeld, grantsWords, keepGrants, nodeNote, nodeWords
   useAuthorityCatalogue, type Continuation, type NodeChoice } from './grants'
 import { whereOf, type Declared } from './words'
 import { GRAVITY_TIP, followUpOf, gravityWords } from '../runs/gravity'
-import { APPROVE_ALL_RISK, CONSENT_MODES, CONSENT_TIP, notAbsolute, workspacesOf } from '../runs/consent'
 import { EXECUTION_SHORT, EXECUTION_TIP, EXECUTION_WORDS, acceptUnrestricted, ackIsCurrent, availability, chooseExecution,
-  effectiveExecution, fitExecution, modesFor, permissionShort } from './execmode'
+  effectiveExecution, fitExecution, modesFor } from './execmode'
 import { designatedName, personaOptions } from './designation'
 import { rereadDesignation, useDesignations, usePersonaChoices } from './Settings'
 import { DEFAULT_LIMITS, DEFAULT_SCOPE_WHY, decidedOn, withDecision } from './permissionDefault'
@@ -39,7 +38,7 @@ import './operations.css'
 const AUTHORITY_TIP = 'Grants this request authority to coordinate: summon, open places, propose, answer. It does not carry over to their next request.'
 const GOVERNED_TIP = 'Operations this Work holds only when you grant them by name. Each says what it allows. On a reply, the work keeps what it holds unless you change it here: untick one to take it back.'
 const NODE_TIP = 'Where this run is placed: this machine or one of your linked execution nodes. Mentis places it there or says why it cannot; it never moves it elsewhere.'
-const REPOSITORY_TIP = "The Work's directory. The run works there, is placed only on a machine that holds it, and Permission Mode always approves it, so routine operations in it are not asked one by one."
+const REPOSITORY_TIP = "The Work's directory. The run works there and is placed only on a machine that holds it."
 /* ASK MENTIS'S AUTHORITY IS THREE-VALUED, and each value is said as what it
    is: what Ask Mentis has always done (Mentis organises the work it assigns),
    that said explicitly, and the owner narrowing it to the work alone. */
@@ -62,7 +61,6 @@ export function pillWarnings(a: Addressee): string[] {
   const out: string[] = []
   if (a.coordinate) out.push('coordinates')
   if (a.grants?.length) out.push(a.grants.length === 1 ? '1 governed operation' : `${a.grants.length} governed operations`)
-  if (a.consent) out.push(permissionShort(a.consent.mode))
   const chosen = executionSpec(a).execution_mode
   if (chosen) out.push(EXECUTION_SHORT[chosen])
   return out
@@ -71,7 +69,7 @@ export function pillWarnings(a: Addressee): string[] {
 /* -- the list ------------------------------------------------------------- */
 
 type RowKey = 'dispatch' | 'persona' | 'runtime' | 'model' | 'effort' | 'instance' | 'authority'
-  | 'governed' | 'node' | 'repository' | 'consent' | 'within' | 'also' | 'gravity' | 'execution' | 'default'
+  | 'governed' | 'node' | 'repository' | 'gravity' | 'execution' | 'default'
 
 /** THE SAVED PERMISSION DEFAULT, as the composer offers it here: what is
  *  saved now, whether it is what is chosen in this panel, and the two acts.
@@ -197,8 +195,6 @@ export default function Operations({ who, declared, execution, capacity, onChang
      runtime change cleared, the typed workspaces (a half-typed line is never
      lost), and the Unrestricted Host notice being asked. */
   const [cleared, setCleared] = useState<string | null>(null)
-  const c = who.consent
-  const [typed, setTyped] = useState(() => (c?.workspaces ?? []).join('\n'))
   const modes = modesFor(info, w.runtime)
   const notice = info?.unrestricted_host_notice ?? null
   const stale = who.executionMode === 'unrestricted-host' && !!notice && !ackIsCurrent(who, info)
@@ -456,67 +452,8 @@ export default function Operations({ who, declared, execution, capacity, onChang
       }),
     })
   }
-  /* -- THE PERMISSION ROWS, THE SAME ONES EITHER WAY ----------------------
-     Named work and ordinary Ask Mentis choose Permission Mode, the task's
-     workspaces, the optional categories and the side-work permission from
-     this one piece of code. Two readings of "what this work may do" is
-     exactly how the one shown and the one sent come to disagree. */
+  /* -- SIDE WORK (TASK GRAVITY) --------------------------------------------- */
   if (ask || who.dispatch) {
-    const modeWords = (m: string) => (CONSENT_MODES.find((x) => x.mode === m)?.words ?? 'Ask for permission').replace(/ \(.*\)$/, '')
-    const shownMode = shownAs<string>(decidedOn(who, 'consent'), c?.mode ?? 'ask', inherited?.consentMode, modeWords, inherited?.number)
-    const consentMode = shownMode.value
-    rows.push({
-      key: 'consent', label: 'Permission Mode', title: CONSENT_TIP, changed: consentMode !== 'ask' ? 'warn' : undefined,
-      value: shownMode.says,
-      fly: () => ({
-        title: 'Permission Mode',
-        opts: CONSENT_MODES.map((m) => {
-          const [, name, note] = /^(.*?)(?: \((.*)\))?$/.exec(m.words) ?? [m.words, m.words, undefined]
-          return { key: m.mode, name, note: note ?? (m.mode === 'ask' ? 'the default' : m.mode === 'all' ? 'nothing is asked' : undefined),
-            title: m.mode === 'all' ? APPROVE_ALL_RISK : CONSENT_TIP, warn: m.mode === 'all', on: consentMode === m.mode,
-            pick: () => {
-              const next = decided({ ...who, consent: m.mode === 'ask' ? undefined : { mode: m.mode as 'task' | 'deny' | 'all', workspaces: workspacesOf(typed), extra: c?.extra } }, 'consent')
-              /* Approve All stays open on its risk, which is said wherever it is chosen. */
-              if (m.mode === 'all') onChange(next); else choose(next)
-            } }
-        }),
-        extra: c?.mode === 'all' ? <p className="fc-ops-risk" role="alert">{APPROVE_ALL_RISK}</p> : null,
-      }),
-    })
-    if (c) {
-      const dirs = c.workspaces.length
-      const bad = notAbsolute(c.workspaces)
-      rows.push({
-        key: 'within', label: 'Within', changed: dirs ? 'yes' : undefined,
-        value: dirs ? `${dirs} director${dirs === 1 ? 'y' : 'ies'}` : ask ? "the request's repository" : who.repository ? 'the repository only' : 'no directory yet',
-        title: c.workspaces.join('\n') || (!ask && !who.repository ? 'No directory is approved: set the Repository, or add directories here, or every operation in one is asked.' : undefined),
-        fly: () => ({
-          title: 'Within', opts: [],
-          extra: <div className="fc-ops-within">
-            <textarea className="fc-sarea" rows={4} value={typed} aria-label="the task's workspaces, absolute directories" autoFocus
-              placeholder="Absolute directories, one per line. The request's repository is always included."
-              onChange={(ev) => { setTyped(ev.target.value); onChange(decided({ ...who, consent: { ...c, workspaces: workspacesOf(ev.target.value) } }, 'consent')) }} />
-            {bad.length > 0 && <p className="fc-ops-why">Not an absolute directory: {bad.join(', ')}</p>}
-          </div>,
-        }),
-      })
-    }
-    if (c?.mode === 'task') {
-      rows.push({
-        key: 'also', label: 'Also', changed: c.extra?.length ? 'yes' : undefined, value: c.extra?.length ? c.extra.join(', ') : 'nothing more',
-        fly: () => ({
-          title: 'Also',
-          opts: OPTIONAL.map((x) => {
-            const on = !!c.extra?.includes(x)
-            return { key: x, name: x, on, title: `Count ${x} as routine for this task; read, edit, test, build, run and git always are`,
-              pick: () => {
-                const extra = on ? c.extra!.filter((y) => y !== x) : [...(c.extra ?? []), x]
-                onChange(decided({ ...who, consent: { ...c, extra: extra.length ? extra : undefined } }, 'consent'))
-              } }
-          }),
-        }),
-      })
-    }
     const depth = (v: number | 'unrestricted' | undefined) => gravityWords(followUpOf(v))
     const side = inherited
       ? shownAs<number | 'unrestricted' | 'ask'>(decidedOn(who, 'followUp'), who.followUp ?? 'ask', inherited.followUp ?? 'ask',
@@ -553,7 +490,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
           const st = modes.modes[m]
           return { key: m, name: EXECUTION_WORDS[m], on: shown === m, off: !can.ok, warn: m === 'unrestricted-host' && can.ok,
             note: m === modes.default ? 'default' : can.ok ? st?.mechanism ?? undefined : can.why ?? undefined,
-            title: can.ok ? [EXECUTION_WORDS[m], st?.mechanism, st?.permission_enforcement].filter(Boolean).join(' — ') : `${EXECUTION_WORDS[m]}: ${can.why}`,
+            title: can.ok ? [EXECUTION_WORDS[m], st?.mechanism].filter(Boolean).join(' — ') : `${EXECUTION_WORDS[m]}: ${can.why}`,
             pick: () => pickMode(m) }
         }),
         extra: <>
@@ -570,7 +507,6 @@ export default function Operations({ who, declared, execution, capacity, onChang
             </div>
           )}
           {(execWhy || cleared) && <p className="fc-ops-why" role="status">{execWhy ?? cleared}</p>}
-          {!asking && eff?.state?.permission_enforcement && <p className="fc-ops-enforce">{eff.state.permission_enforcement}</p>}
         </>,
       }),
     })
@@ -592,7 +528,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
         title: 'Default for new Work',
         opts: [
           { key: 'save', name: p.state === 'saved' ? 'Save these instead' : 'Save these for new Work',
-            note: 'permissions only', title: DEFAULT_SCOPE_WHY, on: p.state === 'saved' && p.matches, pick: p.save },
+            note: 'authority & side work', title: DEFAULT_SCOPE_WHY, on: p.state === 'saved' && p.matches, pick: p.save },
           ...(p.state === 'none' ? [] : [{ key: 'clear', name: 'Save nothing: ask me each time', note: 'clears what is saved', on: false, pick: p.clear }]),
         ],
         extra: <>
@@ -759,7 +695,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
                     {/* THE DEFAULT ROW'S OPTIONS ARE ACTS, NOT A CHOICE
                         BETWEEN STATES: saving and clearing do something, so
                         they are plain menu items and claim no checked state. */}
-                    <button type="button" role={shownRow.key === 'default' ? 'menuitem' : shownRow.key === 'also' || shownRow.key === 'governed' ? 'menuitemcheckbox' : 'menuitemradio'}
+                    <button type="button" role={shownRow.key === 'default' ? 'menuitem' : shownRow.key === 'governed' ? 'menuitemcheckbox' : 'menuitemradio'}
                       aria-checked={shownRow.key === 'default' ? undefined : o.on}
                       className={'fc-ops-o' + (o.on ? ' on' : '') + (o.off ? ' off' : '') + (o.warn ? ' warn' : '') + (o.stack ? ' stack' : '')}
                       title={o.title ?? o.note} onClick={o.pick} disabled={o.refused} aria-disabled={o.refused || undefined}>

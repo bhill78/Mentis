@@ -116,9 +116,8 @@ export interface RuntimeChoice {
   execution_modes?: ExecutionModes | { default: null; modes: ExecutionModes['modes'] }
 }
 
-/** THE TECHNICAL ENVIRONMENT, chosen apart from Permission Mode (consent):
- *  changing one never changes the other. `container` is not available yet
- *  and is always reported unsupported. */
+/** THE TECHNICAL ENVIRONMENT the runtime runs in. `container` is not available
+ *  yet and is always reported unsupported. */
 export type ExecutionMode = 'sandboxed' | 'unrestricted-host' | 'container'
 export const EXECUTION_MODES: ExecutionMode[] = ['sandboxed', 'unrestricted-host', 'container']
 
@@ -156,11 +155,8 @@ export interface LiveInstance {
   liveness: string
 }
 
-/** THE CONSENT IN FORCE ON A RUN, as every run row carries it: the mode
- *  and the server's words for it, the task's workspaces and routine
- *  categories, the tools allowed for this run only, where it came from, and
- *  what MARS reported it could apply (`enforced_by: "none"` is a runtime that
- *  neither asks nor confines). Absent from a server that does not say. */
+/** Historical consent recorded on a run (read-only). Mentis no longer approves
+ *  individual runtime commands; kept for reading historical run records. */
 export interface RunConsent {
   mode: 'ask' | 'task' | 'deny' | 'all'
   label?: string | null

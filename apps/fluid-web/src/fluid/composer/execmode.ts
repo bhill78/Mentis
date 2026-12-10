@@ -28,8 +28,7 @@ export const EXECUTION_SHORT: Record<ExecutionMode, string> = {
   container: 'container',
 }
 
-export const EXECUTION_TIP = 'Where the runtime runs: confined by its sandbox, or directly on this machine. '
-  + 'Independent of Permission, which says which operations need asking.'
+export const EXECUTION_TIP = 'Where the runtime runs: confined by its sandbox, or directly on this machine.'
 
 /** Container is never offered: it is not available yet, whatever is reported. */
 export const CONTAINER_WHY = 'not available yet'
@@ -75,24 +74,11 @@ export function effectiveExecution(a: Addressee, runtime: string | null | undefi
   return { mode: modes.default, source: 'runtime-default', state: modes.modes[modes.default] ?? null }
 }
 
-/** Permission Mode in the chip's few words. Always said for work: it is the
- *  effective mode, and "ask" is one. */
-export const permissionShort = (mode?: string | null): string =>
-  mode === 'task' ? 'routine' : mode === 'all' ? 'allow all' : mode === 'deny' ? 'never waits' : 'ask'
-
-/** "routine · host": the effective Permission Mode and, where it is known,
- *  the effective Execution Mode. */
+/** The effective Execution Mode in the chip's few words ("sandboxed" / "host"),
+ *  or empty string when not reported. */
 export function modesWords(a: Addressee, runtime: string | null | undefined, info?: ExecutionInfo | null): string {
   const e = effectiveExecution(a, runtime, info)
-  return [permissionShort(a.consent?.mode), e ? EXECUTION_SHORT[e.mode] : null].filter(Boolean).join(' · ')
-}
-
-/** HOW PERMISSION IS ENFORCED, said beside the chip only where it matters:
- *  outside the sandbox, where a runtime may not ask at all. The sentence is
- *  the server's, never composed here. */
-export function enforcementNote(a: Addressee, runtime: string | null | undefined, info?: ExecutionInfo | null): string | null {
-  const e = effectiveExecution(a, runtime, info)
-  return e && e.mode === 'unrestricted-host' ? e.state?.permission_enforcement ?? null : null
+  return e ? EXECUTION_SHORT[e.mode] : ''
 }
 
 /** Whether the Unrestricted Host accepted on this addressee is the notice the

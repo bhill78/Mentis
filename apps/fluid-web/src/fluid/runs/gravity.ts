@@ -15,7 +15,6 @@
  * the record says so (`persona_from`). */
 
 import type { GravityItem, Gravity } from '../../api'
-import { consentShort } from './consent'
 
 export type FollowUp = 'ask' | 'unrestricted' | { depth: number }
 
@@ -51,13 +50,12 @@ export interface RunAsked {
 }
 
 /** Participant · Persona · runtime · Task Gravity, for one run. A run pursued
- *  as side work says which generation of discovery it is; a run under a
- *  consent other than asking says so last, in its few words. */
+ *  as side work says which generation of discovery it is. */
 export function runLine(r: RunAsked): string {
   const gravity = gravityWords(r.follow_up) + (r.generation ? ` (this is generation ${r.generation})` : '')
   const designated = r.persona_from === 'designation' || r.persona_from === 'intake'
   const persona = r.persona ? (r.persona_name || r.persona) + (designated ? ' (designated)' : '') : null
-  return [r.participant_name?.replace(/^@/, ''), persona, r.runtime, gravity, consentShort(r.consent?.mode)]
+  return [r.participant_name?.replace(/^@/, ''), persona, r.runtime, gravity]
     .filter(Boolean).join(' · ')
 }
 

@@ -9,13 +9,12 @@
  * effort from another model's vocabulary; whether it runs at all comes first
  * because it is the one with a cost. Each runtime says what it has left. */
 
-import { useEffect, useState, type ReactNode } from 'react'
-import { OPTIONAL, type Addressee } from '../../composer/draft'
+import { useEffect, useState } from 'react'
+import type { Addressee } from '../../composer/draft'
 import { EXECUTION_MODES, modelSays, runnable, type ExecutionInfo, type ExecutionMode, type RuntimeCapacity } from '../../composer/execution'
 import { getJson } from '../conversation/facts'
 import { whereOf, type Declared } from './words'
 import { GRAVITY_TIP, followUpOf, gravityWords } from '../runs/gravity'
-import { APPROVE_ALL_RISK, CONSENT_MODES, CONSENT_TIP, notAbsolute, workspacesOf } from '../runs/consent'
 import Meters from './Meters'
 import { EXECUTION_TIP, EXECUTION_WORDS, acceptUnrestricted, ackIsCurrent, availability, chooseExecution, effectiveExecution,
   fitExecution, modesFor } from './execmode'
@@ -179,8 +178,7 @@ export default function Settings({ who, declared, onChange, execution, capacity 
               {gravityWords(followUpOf(who.followUp))}
             </button>
           </div>
-          <ConsentRows who={who} onChange={onChange}
-            execution={<ExecutionRows who={who} runtime={w.runtime} info={execution.data} cleared={cleared} onChange={onChange} />} />
+          <ExecutionRows who={who} runtime={w.runtime} info={execution.data} cleared={cleared} onChange={onChange} />
         </>
       )}
     </div>
@@ -210,75 +208,12 @@ function Row({ label, chosen, unset, options, why, onPick }: {
   )
 }
 
-/* WHICH OPERATIONS NEED ASKING (docs/run-consent.md §1), beside Task Gravity
-   and apart from it. Asking is the default and sends nothing; the other two
-   name the task's workspaces, and routine work may also take the optional
-   categories. The field keeps what is typed and the draft keeps the
-   directories it reads, so a half-typed line is never lost. */
-function ConsentRows({ who, onChange, execution }: { who: Addressee; onChange: (next: Addressee) => void; execution: ReactNode }) {
-  const c = who.consent
-  const [typed, setTyped] = useState(() => (c?.workspaces ?? []).join('\n'))
-  const bad = c ? notAbsolute(c.workspaces) : []
-  return (
-    <>
-      <div className="fc-srow" title={CONSENT_TIP}>
-        <span className="fc-slabel">Permission</span>
-        <div className="fc-sopts">
-          {CONSENT_MODES.map((m) => {
-            const on = (c?.mode ?? 'ask') === m.mode
-            return (
-              <button key={m.mode} aria-pressed={on} className={(on ? 'on' : '') + (m.mode === 'all' ? ' fc-all' : '')} title={m.mode === 'all' ? APPROVE_ALL_RISK : CONSENT_TIP}
-                onClick={() => onChange(withDecision({ ...who, consent: m.mode === 'ask' ? undefined : { mode: m.mode, workspaces: workspacesOf(typed), extra: c?.extra } }, 'consent'))}>
-                {m.words}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-      {execution}
-      {c?.mode === 'all' && <p className="fc-risk" role="alert">{APPROVE_ALL_RISK}</p>}
-      {c && (
-        <div className="fc-srow">
-          <span className="fc-slabel">within</span>
-          <div>
-            <textarea className="fc-sarea" rows={2} value={typed} aria-label="the task's workspaces, absolute directories"
-              placeholder="Absolute directories, one per line. The request's repository is always included."
-              onChange={(ev) => { setTyped(ev.target.value); onChange(withDecision({ ...who, consent: { ...c, workspaces: workspacesOf(ev.target.value) } }, 'consent')) }}
-              onKeyDown={(ev) => { if (ev.key === 'Escape') ev.stopPropagation() }} />
-            {bad.length > 0 && <span className="fc-swhy">Not an absolute directory: {bad.join(', ')}</span>}
-          </div>
-        </div>
-      )}
-      {c?.mode === 'task' && (
-        <div className="fc-srow">
-          <span className="fc-slabel">also</span>
-          <div className="fc-sopts">
-            {OPTIONAL.map((x) => {
-              const on = !!c.extra?.includes(x)
-              return (
-                <button key={x} aria-pressed={on} className={on ? 'on' : ''}
-                  title={`Count ${x} as routine for this task; read, edit, test, build, run and git always are`}
-                  onClick={() => {
-                    const extra = on ? c.extra!.filter((y) => y !== x) : [...(c.extra ?? []), x]
-                    onChange(withDecision({ ...who, consent: { ...c, extra: extra.length ? extra : undefined } }, 'consent'))
-                  }}>
-                  {x}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-    </>
-  )
-}
-
-/* EXECUTION MODE (round 3), beside Permission and independent of it.
+/* EXECUTION MODE (round 3).
    Offered only where the runtime catalogue says what this runtime can run in;
    a mode it cannot is shown, not offered, with the server's why. The
    runtime's default is "nothing sent". Unrestricted Host is chosen through
    the server's notice: Accept stores the mode with the notice's id, Cancel
-   leaves the mode as it was. Nothing is asked again per command. */
+   leaves the mode as it was. */
 function ExecutionRows({ who, runtime, info, cleared, onChange }: {
   who: Addressee
   runtime: string | null
@@ -315,7 +250,7 @@ function ExecutionRows({ who, runtime, info, cleared, onChange }: {
             return (
               <button key={m} aria-pressed={on} aria-disabled={!can.ok || undefined}
                 className={(on ? 'on' : '') + (m === 'unrestricted-host' ? ' fc-all' : '') + (can.ok ? '' : ' fc-off')}
-                title={can.ok ? [EXECUTION_WORDS[m], st?.mechanism, st?.permission_enforcement].filter(Boolean).join(' — ') : `${EXECUTION_WORDS[m]}: ${can.why}`}
+                title={can.ok ? [EXECUTION_WORDS[m], st?.mechanism].filter(Boolean).join(' — ') : `${EXECUTION_WORDS[m]}: ${can.why}`}
                 onClick={() => pick(m)}>
                 {EXECUTION_WORDS[m]}{m === modes.default ? ' (default)' : ''}
               </button>
@@ -334,7 +269,6 @@ function ExecutionRows({ who, runtime, info, cleared, onChange }: {
         </div>
       )}
       {(why || cleared) && <p className="fc-risk fc-swhy" role="status">{why ?? cleared}</p>}
-      {!asking && eff?.state?.permission_enforcement && <p className="fc-risk fc-swhy">{eff.state.permission_enforcement}</p>}
     </>
   )
 }
