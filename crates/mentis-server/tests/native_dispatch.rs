@@ -308,9 +308,8 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    // THE RUN'S OWN MENTIS TOOLS ARE ANSWERED (mcpfix): the permission callback is handed the
-    // runtime's own message, and codex's (`kind: execute`, named by `mars/tool`) and Claude's
-    // calls are allowed by the run's grant, each recorded as a Mentis tool.
+    // THE RUNTIME'S OWN PERMISSION REQUESTS ARE ANSWERED from the options it offered: the
+    // callback is handed the runtime's whole message (codex's `kind: execute` and Claude's).
     assert!(
         answer.starts_with(
             "permission codex-call-1: selected:allow_once\n\
@@ -332,17 +331,10 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
         )
         .unwrap();
     drop(scope);
-    assert_eq!(answered.len(), 2, "{answered:?}");
-    for (detail, tool) in answered.iter().zip(["resolve", "read_artifact"]) {
-        let detail: Value = serde_json::from_str(detail).unwrap();
-        assert_eq!(detail["answer"], "allowed", "{detail}");
-        assert_eq!(detail["by"], "grant", "{detail}");
-        assert_eq!(detail["operation"]["category"], "mentis", "{detail}");
-        assert_eq!(
-            detail["operation"]["summary"],
-            format!("Use its Mentis tool {tool}")
-        );
-    }
+    // NO PER-CALL APPROVAL RECORD (execution simplification, 2026-12-10): the runtime's requests
+    // are answered from its own options and observed in the run's evidence
+    // (`_mentis/native_permission`); nothing is written to the Brain for each one.
+    assert!(answered.is_empty(), "{answered:?}");
     // The claim and its reconciliation are committed after the end act, each on its own.
     while act_count(reader.as_ref(), "expectation-met") == 0 {
         assert!(
