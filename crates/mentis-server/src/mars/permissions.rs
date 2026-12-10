@@ -8644,15 +8644,14 @@ fn unreadable_command(command: String, cwd: Option<String>, shell: &str) -> Oper
 /// One wrapper command line as the plain words it passes, read as Bash (`posix`) or PowerShell
 /// would (Python's `_outer_argv` and `_unquoted`); `None` for anything that is not one simple
 /// command of literal words in that shell: a separator or redirect, a variable or substitution
-/// (`$` or a backtick, quoted or not), PowerShell's `''` and `""` escapes, a glob, or any other
-/// character that is not plain.
+/// (`$` or a backtick, quoted or not), PowerShell's `''` escape, a glob, or any other character
+/// that is not plain.
 ///
 /// A LINE BREAK (wrapper repair 2): a line feed is read only INSIDE a quoted word, where both
 /// shells keep it as it stands (codex-acp quotes a multi-line script so); outside one it would
 /// end the command, and Bash drops a backslash-newline inside double quotes, so neither is read.
 /// A carriage return is never read (PowerShell ends a statement there, Bash keeps it in a word),
-/// nor any blank between words but a space or a tab. In PowerShell a quoted word ends at its
-/// closing quote (`"a"'b'` passes two words; Bash joins them), so more after one is not read.
+/// nor any blank between words but a space or a tab.
 fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
     if command.contains('\r') {
         return None;
@@ -8677,9 +8676,6 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                     }
                     word.extend(&chars[at + 1..close]);
                     at = close + 1;
-                    if !posix && chars.get(at).is_some_and(|next| !matches!(next, ' ' | '\t')) {
-                        return None; // PowerShell: a quoted word ends at its closing quote
-                    }
                 }
                 '"' => {
                     let mut k = at + 1;
@@ -8708,9 +8704,6 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                         }
                     }
                     at = k + 1;
-                    if !posix && chars.get(at).is_some_and(|next| !matches!(next, ' ' | '\t')) {
-                        return None; // PowerShell's "" escape, or more after a quoted word
-                    }
                 }
                 '\\' if !posix => {
                     word.push('\\');

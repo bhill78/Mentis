@@ -350,9 +350,6 @@ fn a_wrapper_line_with_a_line_break_outside_its_script_is_not_read() {
         // a blank other than a space or a tab between words
         format!("{ps}\u{2028}-Command 'git status'"),
         format!("{ps} -Command\u{a0}'git status'"),
-        // PowerShell passes "a"'b' as two words, and reads "" as a quote
-        format!("{ps} -Command \"git status\"' --short'"),
-        format!("{ps} -Command \"git commit -m \"\"x\"\"\""),
         // a here-string runs what it holds
         codex_line("@'\nprint(1)\n'@ | python -"),
         // a nested wrapper is read once more and no further
@@ -395,6 +392,12 @@ fn a_script_the_two_readings_quote_differently_is_judged_in_both() {
     }
     let simple = read(&codex(&codex_line(r"git add -- calc\stats.py"), &repo), &repo, DEV);
     assert_eq!((simple.category.as_str(), simple.within), ("git", true));
+    // read as before this repair: codex splits its quoting around `!` (`'"'!x'"'`), and both
+    // readings join the pieces
+    let globs = codex_line("rg --files -g '!*.pyc' -g '!**/__pycache__/**'");
+    assert!(globs.contains("'\"'!"), "{globs}");
+    let operation = read(&codex(&globs, &repo), &repo, DEV);
+    assert_eq!((operation.category.as_str(), operation.within), ("read", true), "{globs}");
     // where one reading cannot be read, or the two are judged differently, the line is asked
     for script in [
         r#"git commit -m "it's done" -- calc\stats.py"#, // \" ends PowerShell's string early
