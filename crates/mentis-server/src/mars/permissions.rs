@@ -2165,8 +2165,23 @@ fn classify_command_text(
             let same_program = wrapper_program(command, false)
                 .zip(wrapper_program(command, true))
                 .is_some_and(|(bash, powershell)| wrapper_path(&bash) == wrapper_path(&powershell));
+            // THE RUNTIME STARTS THIS LINE ITSELF (no shell reads it): a bare name is found by
+            // its launcher's own search, which on Windows may look in the working directory
+            // before System32, so only the system shell named by its absolute path is the
+            // system's own (CR9-2). codex-acp names it so.
+            let absolute = wrapper_program(command, false).is_some_and(|program| {
+                let path = wrapper_path(&program);
+                path.starts_with('/')
+                    || path.as_bytes().get(1) == Some(&b':')
+                        && path.as_bytes().get(2) == Some(&b'/')
+            });
             return match (bash, powershell) {
-                (Some(bash), Some(powershell)) if bash == powershell && same_program => {
+                (Some(bash), Some(powershell))
+                    if bash == powershell
+                        && same_program
+                        && absolute
+                        && wrapper_startup_is_outside(bash.1, workspace, consent) =>
+                {
                     let (inner, inner_shell) = bash;
                     let mut operation = classify_command_text(
                         &inner,
@@ -2219,7 +2234,9 @@ fn classify_command_text(
     }
     let powershell = shell == "powershell";
     if depth < 2 && looks_like_shell_wrapper(command, powershell) {
-        let Some((inner, inner_shell)) = unwrap_shell_wrapper(command, powershell) else {
+        let Some((inner, inner_shell)) = unwrap_shell_wrapper(command, powershell)
+            .filter(|(_, inner_shell)| wrapper_startup_is_outside(inner_shell, workspace, consent))
+        else {
             return unreadable_command(command.into(), cwd, shell);
         };
         let mut operation = classify_command_text(
@@ -8660,6 +8677,62 @@ fn looks_like_shell_wrapper(command: &str, powershell: bool) -> bool {
         wrapper_name(head).as_str(),
         "powershell" | "pwsh" | "bash" | "sh" | "cmd"
     )
+}
+
+/// THE CODE A WRAPPER'S SHELL RUNS BEFORE ITS SCRIPT is the owner's, not the run's (CR9-1): the
+/// script is read as all that runs only when no startup file that shell loads lies inside a
+/// workspace the run may write. A run cannot write outside its workspaces without the owner's
+/// answer, so it cannot plant startup code there; inside one it could, and a consented `git`
+/// would then run whatever that file says. PowerShell loads its profiles (Documents'
+/// `WindowsPowerShell` and `PowerShell` folders, OneDrive's included, and `$PSHOME`'s) unless
+/// told `-NoProfile`, which codex-acp does not say; Bash and sh load `/etc/profile` and the
+/// home folder's login files (`-l`), and `$BASH_ENV`'s file for any script, so a Bash wrapper
+/// is never read while `BASH_ENV` is set. Where the home folder cannot be told, nothing is read.
+fn wrapper_startup_is_outside(shell: &str, workspace: Option<&Path>, consent: &Consent) -> bool {
+    if shell == "bash" && std::env::var_os("BASH_ENV").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+    else {
+        return false;
+    };
+    let startup = if shell == "powershell" {
+        let mut documents = vec![home.join("Documents")];
+        if let Ok(entries) = std::fs::read_dir(&home) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("onedrive")
+                {
+                    documents.push(entry.path().join("Documents"));
+                }
+            }
+        }
+        let system_root =
+            std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let program_files =
+            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned());
+        let mut places = documents
+            .iter()
+            .flat_map(|documents| [documents.join("WindowsPowerShell"), documents.join("PowerShell")])
+            .collect::<Vec<_>>();
+        places.push(Path::new(&system_root).join("System32").join("WindowsPowerShell"));
+        places.push(Path::new(&system_root).join("SysWOW64").join("WindowsPowerShell"));
+        places.push(Path::new(&program_files).join("PowerShell"));
+        places
+    } else {
+        vec![home, PathBuf::from("/etc")]
+    };
+    !workspace
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(consent.workspaces.iter().map(PathBuf::from))
+        .any(|root| startup.iter().any(|place| within_spelt(place, &root)))
 }
 
 /// A wrapper's program word as its reading of `command` gives it (quotes taken off).
