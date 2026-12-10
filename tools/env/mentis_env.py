@@ -1074,7 +1074,8 @@ def frontend_matches_commit(cfg: "Config", rid: str) -> list[str]:
         theirs = _gitr(repo, "rev-parse", f"{other['source']['commit']}:apps/fluid-web").stdout.strip()
         if mine and mine == theirs and not verify_release(cfg, other["id"]):
             return []
-    return ["the interface was adopted (--dist-from), and no intact release built those bytes from "
+    return [f"the interface was {'reused from another release' if fe.get('how') == 'reused' else 'adopted (--dist-from)'}, "
+            "and no intact release built those bytes from "
             "a commit whose apps/fluid-web is the same tree as this release's"]
 
 
@@ -1408,46 +1409,70 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
     cargo = shutil.which("cargo")
     if not cargo:
         raise Refused("cargo is not on PATH")
-    work = cfg.root / "build" / f"{a.component}-{commit[:12]}"
-    if work.exists():
-        _rm_tree(work)
-    (work / "src").mkdir(parents=True)
-    try:
-        tar = subprocess.run(["git", "-C", str(src["repo"]), "archive", "--format=tar", commit],
-                             capture_output=True, check=True).stdout
-        with tarfile.open(fileobj=io.BytesIO(tar)) as t:
-            t.extractall(work / "src", filter="data")
-        # The archive has no .git, so the commit is handed to build.rs (D8: a server and its linked
-        # nodes compare the commit each binary was built from; without it nothing is compared).
-        env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target"), "MENTIS_BUILD_COMMIT": commit}
-        run([cargo, "build", "--release", "--locked", "-p", spec["package"]],
-            cwd=work / "src" / spec["dir"], env=env, timeout=7200)
-        for name in spec["files"].values():
-            needs = vc_runtime_imports(work / "target" / "release" / name)
-            if needs:
-                raise Refused(
-                    f"{name} built from {commit[:12]} loads {', '.join(needs)}, which a clean Windows may "
-                    f"lack. The commit's .cargo/config.toml must link the C runtime statically "
-                    f"(`-C target-feature=+crt-static`), and RUSTFLAGS in the environment replaces that")
-        stage = out.with_name(out.name + ".staging")
-        if stage.exists():
-            _rm_tree(stage)
-        stage.mkdir(parents=True)
-        entries = {}
-        for comp, name in spec["files"].items():
-            shutil.copy2(work / "target" / "release" / name, stage / name)
-            entries[sha_file(stage / name)] = {
-                "component": comp, "file": name, "repository": str(src["repo"]), "commit": commit,
-                "how": f"built by this tool: git archive {commit}; cargo build --release --locked -p {spec['package']}",
-                "cargo": run([cargo, "--version"]).stdout.strip(), "at": now()}
-        write_json(stage / "PROVENANCE.json", {"commit": commit, "source_commit": commit, "files": entries})
-        known = binaries(cfg)
-        known.update(entries)
-        write_json(cfg.releases / "BINARIES.json", known)
-        os.rename(stage, out)
-    finally:
-        if work.exists():
+    cold = bool(getattr(a, "cold", False))
+    # BUILD CACHE: by default one source path and one target dir per component are kept between
+    # builds, so third-party crates and bundled C libraries (SQLite, QuickJS-NG, OpenSSL) are
+    # compiled once rather than on every build. What is built is still exactly the commit: the
+    # source is re-extracted from `git archive` every time, `--locked`, and its files are given
+    # the current time, because the archive carries commit times and Cargo judges a local crate
+    # fresh by time -- an older commit built after a newer one would otherwise reuse the newer
+    # one's artifacts. The binaries are also removed from the target dir before building, so a
+    # file that was not rebuilt can never be taken. --cold builds in a throwaway dir, as before.
+    cache = cfg.root / "build" / "cache" / a.component
+    work = cfg.root / "build" / f"{a.component}-{commit[:12]}" if cold else cache
+    target = work / "target"
+    with _BuildLock(cfg.root / "build" / "cache" / f"{a.component}.lock", f"build-binaries {a.component} {commit[:12]}"):
+        if cold and work.exists():
             _rm_tree(work)
+        if (work / "src").exists():
+            _rm_tree(work / "src")
+        (work / "src").mkdir(parents=True)
+        entries = {}
+        try:
+            tar = subprocess.run(["git", "-C", str(src["repo"]), "archive", "--format=tar", commit],
+                                 capture_output=True, check=True).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+                t.extractall(work / "src", filter="data")
+            if not cold:
+                stamp = time.time()
+                for top, _dirs, names in os.walk(work / "src"):
+                    for n in names:
+                        os.utime(os.path.join(top, n), (stamp, stamp))
+                for name in spec["files"].values():
+                    (target / "release" / name).unlink(missing_ok=True)
+            # The archive has no .git, so the commit is handed to build.rs (D8: a server and its linked
+            # nodes compare the commit each binary was built from; without it nothing is compared).
+            env = {**os.environ, "CARGO_TARGET_DIR": str(target), "MENTIS_BUILD_COMMIT": commit}
+            run([cargo, "build", "--release", "--locked", "-p", spec["package"]],
+                cwd=work / "src" / spec["dir"], env=env, timeout=7200)
+            for name in spec["files"].values():
+                needs = vc_runtime_imports(target / "release" / name)
+                if needs:
+                    raise Refused(
+                        f"{name} built from {commit[:12]} loads {', '.join(needs)}, which a clean Windows may "
+                        f"lack. The commit's .cargo/config.toml must link the C runtime statically "
+                        f"(`-C target-feature=+crt-static`), and RUSTFLAGS in the environment replaces that")
+            stage = out.with_name(out.name + ".staging")
+            if stage.exists():
+                _rm_tree(stage)
+            stage.mkdir(parents=True)
+            how = (f"built by this tool: git archive {commit}; cargo build --release --locked -p {spec['package']}"
+                   + ("" if cold else " (build cache: third-party artifacts reused, this commit's sources rebuilt)"))
+            for comp, name in spec["files"].items():
+                shutil.copy2(target / "release" / name, stage / name)
+                entries[sha_file(stage / name)] = {
+                    "component": comp, "file": name, "repository": str(src["repo"]), "commit": commit,
+                    "how": how, "cargo": run([cargo, "--version"]).stdout.strip(), "at": now()}
+            write_json(stage / "PROVENANCE.json", {"commit": commit, "source_commit": commit, "files": entries})
+            known = binaries(cfg)
+            known.update(entries)
+            write_json(cfg.releases / "BINARIES.json", known)
+            os.rename(stage, out)
+        finally:
+            if cold and work.exists():
+                _rm_tree(work)
+            elif (work / "src").exists():
+                _rm_tree(work / "src")
     print(json.dumps({"built": str(out), "commit": commit,
                       "files": {v["file"]: k for k, v in entries.items()}}, indent=1))
     return 0
@@ -1598,6 +1623,28 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
     return nodes
 
 
+def _reusable_dist(cfg: Config, commit: str) -> dict | None:
+    """The newest intact release whose interface was built clean from a commit with the same
+    apps/fluid-web tree as `commit`: {'release', 'built_from', 'apps_fluid_web_tree'}, or None."""
+    mine = _git(cfg, "rev-parse", f"{commit}:apps/fluid-web", check=False)
+    if not mine:
+        return None
+    for other in reversed(cfg.all_releases()):
+        fe = (other.get("components") or {}).get("frontend") or {}
+        bi = fe.get("build_identity") or {}
+        src = (other.get("source") or {}).get("commit")
+        if not (fe.get("how") == "built" and src and bi.get("commit") == src and bi.get("dirty") is False):
+            continue
+        if _git(cfg, "rev-parse", f"{src}:apps/fluid-web", check=False) != mine:
+            continue
+        if verify_release(cfg, other["id"]):
+            continue
+        if not (cfg.release_dir(other["id"]) / "code" / "apps" / "fluid-web" / "dist" / "index.html").is_file():
+            continue
+        return {"release": other["id"], "built_from": src, "apps_fluid_web_tree": mine}
+    return None
+
+
 def cmd_build(cfg: Config, a) -> int:
     commit = _git(cfg, "rev-parse", f"{a.commit}^{{commit}}")
     subject = _git(cfg, "log", "-1", "--format=%s", commit)
@@ -1640,6 +1687,13 @@ def cmd_build(cfg: Config, a) -> int:
                 raise Refused("--dist-from adopts bytes this tool did not build: --dist-reason says why")
             shutil.copytree(a.dist_from, dist)
             dist_how = {"how": "adopted", "from": str(a.dist_from), "reason": a.dist_reason}
+        elif not getattr(a, "rebuild_dist", False) and (reuse := _reusable_dist(cfg, commit)):
+            # THE SAME INTERFACE SOURCE, ALREADY BUILT: the bytes an intact release built clean
+            # from a commit whose apps/fluid-web is this commit's tree. Nothing outside
+            # apps/fluid-web goes into the build, and frontend_matches_commit verifies exactly
+            # this (a digest an intact release built clean from the same tree).
+            shutil.copytree(cfg.release_dir(reuse["release"]) / "code" / "apps" / "fluid-web" / "dist", dist)
+            dist_how = {"how": "reused", **reuse}
         else:
             work = cfg.root / "build" / commit[:12]
             if work.exists():
@@ -3702,6 +3756,7 @@ class _EnvLock:
     def __init__(self, cfg: Config, name: str, what: str):
         self.path = cfg.state(name) / "switch.lock"
         self.what = what
+        self.busy = "another switch of this environment is in progress"
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -3714,14 +3769,14 @@ class _EnvLock:
                 if attempt == 1 and pid and not _pid_alive(int(pid)):
                     print(f"note: replacing a switch lock left by process {pid}, no longer running: "
                           f"{held}", file=sys.stderr)
-                    stale = self.path.with_name(f"switch.lock.stale-{os.getpid()}")
+                    stale = self.path.with_name(f"{self.path.name}.stale-{os.getpid()}")
                     try:
                         os.rename(self.path, stale)      # one process wins this
                         stale.unlink(missing_ok=True)
                     except OSError:
                         pass
                     continue
-                raise Refused(f"another switch of this environment is in progress: {held or self.path}. "
+                raise Refused(f"{self.busy}: {held or self.path}. "
                               f"Nothing was changed; try again when it has finished")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"pid": os.getpid(), "since": now(), "what": self.what}, f)
@@ -3731,6 +3786,14 @@ class _EnvLock:
     def __exit__(self, *exc):
         self.path.unlink(missing_ok=True)
         return False
+
+
+class _BuildLock(_EnvLock):
+    """One build of a component at a time: its cache (source path and target dir) is shared."""
+
+    def __init__(self, path: pathlib.Path, what: str):
+        self.path, self.what = path, what
+        self.busy = "another build of this component is in progress (its build cache is shared)"
 
 
 def _pid_alive(pid: int) -> bool:
@@ -4242,6 +4305,8 @@ def main(argv=None) -> int:
     b.add_argument("--front-from")
     b.add_argument("--mars-from")
     b.add_argument("--front-differs-ok")
+    b.add_argument("--rebuild-dist", action="store_true",
+                   help="build the interface even when an intact release already built the same apps/fluid-web tree")
     b.add_argument("--dist-from")
     b.add_argument("--dist-reason")
     b.add_argument("--node-from", action="append", default=[], metavar="PLATFORM=DIR",
@@ -4303,6 +4368,8 @@ def main(argv=None) -> int:
     bb = sub.add_parser("build-binaries")
     bb.add_argument("--component", required=True, choices=sorted(BINARIES))
     bb.add_argument("--commit", required=True)
+    bb.add_argument("--cold", action="store_true",
+                    help="build in a throwaway target dir instead of the component's build cache")
     ab = sub.add_parser("attest-binary")
     ab.add_argument("file")
     ab.add_argument("--component", required=True)

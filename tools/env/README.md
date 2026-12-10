@@ -173,7 +173,12 @@ known, and the deployment as incomplete.
 **Binaries.** `mentis_env.py build-binaries --component mars|front --commit <commit>` archives
 that one commit, runs `cargo build --release --locked`, and records beside the releases
 (`releases\BINARIES.json`) which commit each resulting file is. `build` refuses a binary it does
-not know the commit of.
+not know the commit of. Each component keeps a build cache (`<root>\build\cache\<component>`: its
+target dir), so third-party crates and bundled C libraries are compiled once, not on every
+build; the commit's own source is still re-extracted, given the current time (the archive's
+commit times would let Cargo take an older commit's crates as fresh) and rebuilt, and the
+binaries are removed from the target dir first. One build of a component at a time; `--cold`
+builds in a throwaway dir as before.
 
 **Failure.** Nothing reports success for a partial deployment. `production` and `promote` end
 non-zero and print the eight conditions with what is missing; each attempt is appended to
@@ -231,7 +236,10 @@ Build one (the description is required and is in plain words):
 
 The front and MARS are reused from the newest release unless `--front-from` / `--mars-from` name
 new ones. A reused front is refused when `crates/` at the commit differs from what it was built
-from, unless `--front-differs-ok "why"` says the older front is right.
+from, unless `--front-differs-ok "why"` says the older front is right. The interface is not rebuilt when an intact
+release already built it clean from a commit with the same `apps/fluid-web` tree: its bytes are
+taken and recorded as `reused` (the release and commit they came from), which is what the
+contract accepts; `--rebuild-dist` builds it anyway.
 
 ## Candidate to TEST
 

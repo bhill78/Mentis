@@ -11,6 +11,7 @@ replaced; the full path with real servers is the rehearsal.
 
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -318,6 +319,39 @@ def test_an_adopted_interface_counts_only_when_an_intact_release_built_the_same_
     assert any("adopted" in f["text"] for f in me.contract_findings(w.cfg, later))
 
 
+def test_build_reuses_an_interface_only_an_intact_release_built_clean_from_the_same_tree(w):
+    """Performance (2026-12-10): `build` takes the interface an intact release built clean from a
+    commit with this commit's apps/fluid-web tree, instead of npm ci && npm run build again.
+    Exactly what frontend_matches_commit accepts; anything else is built."""
+    first = head(w)
+    built = w.release(first, "r-ui-built", ui="<html>built once</html>")
+    rust_only = commit(w.mentis, {"crates/front.rs": "fn main() { rust_only() }\n"}, "Rust only")
+    assert me._reusable_dist(w.cfg, rust_only) == {
+        "release": built, "built_from": first,
+        "apps_fluid_web_tree": git(w.mentis, "rev-parse", f"{rust_only}:apps/fluid-web")}
+    # the reused bytes pass the contract's interface check for a release of the later commit
+    def copied(code):          # as `build` does: the built release's dist, byte for byte
+        target = code / "apps" / "fluid-web" / "dist"
+        me.shutil.rmtree(target)
+        me.shutil.copytree(w.cfg.release_dir(built) / "code" / "apps" / "fluid-web" / "dist", target)
+    later = w.release(rust_only, "r-ui-reused", dist="reused", tamper=copied)
+    assert not me.frontend_matches_commit(w.cfg, later)
+    # bytes that were adopted rather than built are passed over, and so is a release not intact
+    other = commit(w.mentis, {"mentis/a.py": "x = 3\n"}, "Python only")
+    w.release(other, "r-ui-adopted", dist="adopted")
+    assert me._reusable_dist(w.cfg, other)["release"] == built, "the adopted one is passed over"
+    index = w.cfg.release_dir(built) / "code" / "apps" / "fluid-web" / "dist" / "index.html"
+    index.chmod(0o666)
+    index.write_text("tampered", "utf-8")
+    found = me._reusable_dist(w.cfg, other)
+    assert found and found["release"] not in (built, "r-ui-reused", "r-ui-adopted"), \
+        "a release that is not intact is not a source (the older intact one is)"
+    assert not me.verify_release(w.cfg, found["release"])
+    # a different interface tree is never reused
+    ui_change = commit(w.mentis, {"apps/fluid-web/src.ts": "ui 2\n"}, "interface changed")
+    assert me._reusable_dist(w.cfg, ui_change) is None
+
+
 def test_a_front_older_than_the_commits_crates_needs_its_recorded_reason(w):
     c2 = commit(w.mentis, {"crates/front.rs": "fn main() { new() }\n"}, "front source changed")
     git(w.mentis, "push", "-q", "origin", "main")
@@ -570,6 +604,62 @@ def test_build_binaries_archives_one_commit_and_records_what_each_file_is(w, mon
     me.cmd_attest_binary(w.cfg, Args(file=str(w.mars / "rust" / "mars.rs"), component="mars", commit="main",
                                      owner_approved="this is the mars DAY-TO-DAY runs"))
     assert any(e.get("attested") for e in me.binaries(w.cfg).values()), "kept as an attestation, said so"
+
+
+def test_build_binaries_keeps_a_build_cache_that_cannot_serve_another_commit_s_artifacts(w, monkeypatch):
+    """Performance (2026-12-10): one target dir per component is kept between builds, so
+    third-party artifacts are reused. Each build still compiles exactly its commit: the source is
+    re-extracted, given the current time (the archive's commit times would let Cargo take an
+    older commit as fresh), and the binaries are removed before building. --cold is as before."""
+    seen = []
+    real_run = me.run
+
+    def fake(args, cwd=None, env=None, check=True, timeout=None):
+        args = [str(a) for a in args]
+        if args[0] == "cargo" and args[1] == "build":
+            target = pathlib.Path(env["CARGO_TARGET_DIR"])
+            out = target / "release"
+            src = pathlib.Path(cwd) / "mars.rs"
+            seen.append({"target": target, "binary_left": (out / "mars.exe").exists(),
+                         "mtime": src.stat().st_mtime, "source": src.read_text()})
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "mars.exe").write_bytes(b"built " + src.read_bytes())
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0] == "cargo":
+            return subprocess.CompletedProcess(args, 0, "cargo 1.0", "")
+        return real_run(args, cwd=cwd, env=env, check=check, timeout=timeout)
+    monkeypatch.setattr(me, "run", fake)
+    monkeypatch.setattr(me.shutil, "which", lambda name: "cargo")
+    started = me.time.time() - 1
+    first = w.mars_commit
+    assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=first)) == 0
+    second = commit(w.mars, {"rust/mars.rs": "fn main() { second() }\n"}, "a second commit")
+    assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=second)) == 0
+    assert seen[0]["target"] == seen[1]["target"], "the second build reuses the first's target dir"
+    assert seen[1]["binary_left"] is False, "a binary from an earlier build is never there to be taken"
+    assert all(s["mtime"] >= started for s in seen), "sources carry the build's time, not the commit's"
+    assert seen[1]["source"] == "fn main() { second() }\n"
+    assert not (seen[1]["target"].parent / "src").exists(), "the extracted source is removed"
+    assert (seen[1]["target"] / "release").exists(), "the target dir is kept"
+    # an OLDER commit after a newer one is rebuilt from its own source
+    w.cfg.root.joinpath("binaries", f"mars-{first[:12]}").rename(w.cfg.root / "binaries" / "moved-aside")
+    assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=first)) == 0
+    assert seen[2]["binary_left"] is False and seen[2]["source"] != seen[1]["source"]
+    assert me.binaries(w.cfg)[me.hashlib.sha256(b"built " + seen[2]["source"].encode()).hexdigest()]["commit"] == first
+    # --cold: a throwaway target dir, removed afterwards
+    third = commit(w.mars, {"rust/mars.rs": "fn main() { third() }\n"}, "a third commit")
+    assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=third, cold=True)) == 0
+    assert seen[3]["target"] != seen[0]["target"] and not seen[3]["target"].exists()
+
+
+def test_a_second_build_of_a_component_is_refused_while_one_is_running(w, monkeypatch):
+    lock = w.cfg.root / "build" / "cache" / "mars.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"pid": os.getpid(), "since": "now", "what": "a build"}), "utf-8")
+    monkeypatch.setattr(me.shutil, "which", lambda name: "cargo")
+    with pytest.raises(me.Refused, match="another build of this component is in progress"):
+        me.cmd_build_binaries(w.cfg, Args(component="mars", commit="main"))
+    assert lock.exists(), "the holder's lock is left alone"
 
 
 def windows_executable(imports=(), delayed=()) -> bytes:
