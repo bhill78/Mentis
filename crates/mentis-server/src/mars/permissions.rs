@@ -2232,7 +2232,7 @@ fn classify_command_text(
             });
             return match (bash, powershell) {
                 (Some(bash), Some(powershell))
-                    if bash == powershell
+                    if bash.1 == powershell.1
                         && same_program
                         && absolute
                         && wrapper_startup_is_outside(
@@ -2245,13 +2245,38 @@ fn classify_command_text(
                     let (inner, inner_shell) = bash;
                     let mut operation = classify_command_text(
                         &inner,
-                        cwd,
+                        cwd.clone(),
                         workspace,
                         brain,
                         consent,
                         inner_shell,
                         depth + 1,
                     );
+                    // THE TWO READINGS GIVE DIFFERENT SCRIPTS (wrapper repair 2): codex-acp quotes
+                    // a script holding a backslash or an apostrophe in double quotes, where Bash
+                    // takes `\\` as one backslash and PowerShell as two. Whichever reads the line,
+                    // it runs one of them: each is judged in its shell, and the line is read only
+                    // when both are read and judged alike (as a command whose shell is not
+                    // reported is, below).
+                    if inner != powershell.0 {
+                        let other = classify_command_text(
+                            &powershell.0,
+                            cwd.clone(),
+                            workspace,
+                            brain,
+                            consent,
+                            powershell.1,
+                            depth + 1,
+                        );
+                        if operation.category != other.category
+                            || operation.within != other.within
+                            || operation.outside != other.outside
+                            || unreadable_reading(&operation)
+                            || unreadable_reading(&other)
+                        {
+                            return unreadable_command(command.into(), cwd, "shell");
+                        }
+                    }
                     operation.command = Some(command.to_owned());
                     operation
                 }
@@ -2293,6 +2318,16 @@ fn classify_command_text(
         return unreadable_command(command.into(), cwd, "shell");
     }
     let powershell = shell == "powershell";
+    // A CARRIAGE RETURN WITHOUT A LINE FEED ends a PowerShell statement, and a PowerShell comment,
+    // while Bash keeps it in a word and this reader splits only at a line feed:
+    // `git status<CR>Remove-Item ..\v` removes in PowerShell. It is not read in either shell
+    // (wrapper repair 2).
+    if command
+        .char_indices()
+        .any(|(at, c)| c == '\r' && command.as_bytes().get(at + 1) != Some(&b'\n'))
+    {
+        return unreadable_command(command.into(), cwd, shell);
+    }
     if depth < 2 && looks_like_shell_wrapper(command, powershell) {
         let Some((inner, inner_shell)) = unwrap_shell_wrapper(command, powershell)
             .filter(|(_, inner_shell)| {
@@ -2328,6 +2363,9 @@ fn classify_command_text(
         return unreadable_command(command.into(), cwd, shell);
     };
     let command = uncommented.as_str();
+    if !line_breaks_end_statements(command, powershell) {
+        return unreadable_command(command.into(), cwd, shell);
+    }
     let Some(statements) = shell_statements(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
@@ -8606,24 +8644,31 @@ fn unreadable_command(command: String, cwd: Option<String>, shell: &str) -> Oper
 /// One wrapper command line as the plain words it passes, read as Bash (`posix`) or PowerShell
 /// would (Python's `_outer_argv` and `_unquoted`); `None` for anything that is not one simple
 /// command of literal words in that shell: a separator or redirect, a variable or substitution
-/// (`$` or a backtick, quoted or not), PowerShell's `''` escape, a glob, a line break, or any
-/// other character that is not plain.
+/// (`$` or a backtick, quoted or not), PowerShell's `''` and `""` escapes, a glob, or any other
+/// character that is not plain.
+///
+/// A LINE BREAK (wrapper repair 2): a line feed is read only INSIDE a quoted word, where both
+/// shells keep it as it stands (codex-acp quotes a multi-line script so); outside one it would
+/// end the command, and Bash drops a backslash-newline inside double quotes, so neither is read.
+/// A carriage return is never read (PowerShell ends a statement there, Bash keeps it in a word),
+/// nor any blank between words but a space or a tab. In PowerShell a quoted word ends at its
+/// closing quote (`"a"'b'` passes two words; Bash joins them), so more after one is not read.
 fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
-    if command.contains(['\n', '\r']) {
+    if command.contains('\r') {
         return None;
     }
-    let chars: Vec<char> = command.trim().chars().collect();
+    let chars: Vec<char> = command.trim_matches([' ', '\t']).chars().collect();
     let mut words = Vec::new();
     let mut at = 0;
     while at < chars.len() {
-        while at < chars.len() && chars[at].is_whitespace() {
+        while at < chars.len() && matches!(chars[at], ' ' | '\t') {
             at += 1;
         }
         if at >= chars.len() {
             break;
         }
         let mut word = String::new();
-        while at < chars.len() && !chars[at].is_whitespace() {
+        while at < chars.len() && !matches!(chars[at], ' ' | '\t') {
             match chars[at] {
                 '\'' => {
                     let close = (at + 1..chars.len()).find(|&j| chars[j] == '\'')?;
@@ -8632,6 +8677,9 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                     }
                     word.extend(&chars[at + 1..close]);
                     at = close + 1;
+                    if !posix && chars.get(at).is_some_and(|next| !matches!(next, ' ' | '\t')) {
+                        return None; // PowerShell: a quoted word ends at its closing quote
+                    }
                 }
                 '"' => {
                     let mut k = at + 1;
@@ -8640,10 +8688,11 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                         match character {
                             '"' => break,
                             '$' | '`' => return None,
-                            // a backslash escapes in Bash only (permsec follow-up 3)
+                            // a backslash escapes in Bash only (permsec follow-up 3); Bash drops
+                            // a backslash-newline
                             '\\' if posix => {
                                 let next = *chars.get(k + 1)?;
-                                if matches!(next, '$' | '`') {
+                                if matches!(next, '$' | '`' | '\n') {
                                     return None;
                                 }
                                 if next != '\\' && next != '"' {
@@ -8659,6 +8708,9 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                         }
                     }
                     at = k + 1;
+                    if !posix && chars.get(at).is_some_and(|next| !matches!(next, ' ' | '\t')) {
+                        return None; // PowerShell's "" escape, or more after a quoted word
+                    }
                 }
                 '\\' if !posix => {
                     word.push('\\');
@@ -9111,6 +9163,17 @@ fn shell_statements(command: &str, powershell: bool) -> Option<Vec<Statement>> {
             at += 1;
             continue;
         }
+        // A LINE THAT ENDS IN `|`, `&&` OR `||` GOES ON on the next line, in Bash and in
+        // PowerShell alike: the line break there joins, it does not separate (wrapper repair 2;
+        // `Get-ChildItem ..\o |<LF>Move-Item -Destination .` pipes into Move-Item).
+        if byte == b'\n'
+            && command[start..at].trim().is_empty()
+            && matches!(before, Link::Pipe | Link::And | Link::Or)
+        {
+            at += 1;
+            start = at;
+            continue;
+        }
         let two = bytes.get(at..at + 2);
         let link = match (two, byte) {
             (Some(b"&&"), _) => Some(Link::And),
@@ -9161,6 +9224,101 @@ fn shell_statements(command: &str, powershell: bool) -> Option<Vec<Statement>> {
         });
     }
     Some(statements)
+}
+
+/// PowerShell's operators that go on to the next line when they end one (`$a = $b -and<LF>$c`),
+/// spelt without their dash; the comparison ones also with a `c` or `i` in front.
+const POWERSHELL_OPERATORS: &[&str] = &[
+    "and", "or", "xor", "not", "band", "bor", "bxor", "bnot", "shl", "shr", "eq", "ne", "gt", "ge",
+    "lt", "le", "like", "notlike", "match", "notmatch", "contains", "notcontains", "in", "notin",
+    "replace", "split", "join", "is", "isnot", "as", "f",
+];
+
+/// WHETHER EVERY LINE BREAK OF A COMMAND (its comments taken out) ENDS A STATEMENT, as `;` does,
+/// in its shell (wrapper repair 2). A line break inside quotes is part of the string; one after
+/// `|`, `&&` or `||` joins (`shell_statements`); a Bash backslash-newline is joined before this
+/// (`without_comments`). In POWERSHELL a line break does not end a statement, and the line is not
+/// read, inside `(...)` or `[...]`, after a backtick (line continuation), after a trailing `,`
+/// (the array goes on), after a word ending in `=` (an assignment goes on), or after an operator
+/// standing alone (`+`, `-`, `*`, `/`, `%`, `!`, `..`, `-and`, `-eq`, `-f`, ...: an expression
+/// goes on), whether or not the statement is an expression.
+fn line_breaks_end_statements(command: &str, powershell: bool) -> bool {
+    if !command.contains('\n') {
+        return true;
+    }
+    let chars = command.chars().collect::<Vec<_>>();
+    let escape = if powershell { '`' } else { '\\' };
+    let mut quote = None;
+    let mut groups = 0usize;
+    let mut line = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let character = chars[at];
+        if let Some(held) = quote {
+            if character == held {
+                quote = None;
+            } else if held == '"' && character == escape && at + 1 < chars.len() {
+                line.push(character);
+                line.push(chars[at + 1]);
+                at += 2;
+                continue;
+            }
+            line.push(character);
+            at += 1;
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            c if c == escape => {
+                if chars.get(at + 1) == Some(&'\n')
+                    || chars.get(at + 1) == Some(&'\r') && chars.get(at + 2) == Some(&'\n')
+                {
+                    return false; // an escaped line break continues the line
+                }
+                line.push(c);
+                if let Some(next) = chars.get(at + 1) {
+                    line.push(*next);
+                }
+                at += 2;
+                continue;
+            }
+            '(' | '[' if powershell => groups += 1,
+            ')' | ']' if powershell => groups = groups.saturating_sub(1),
+            '\n' => {
+                if powershell && (groups > 0 || line_goes_on(&line)) {
+                    return false;
+                }
+                line.clear();
+                at += 1;
+                continue;
+            }
+            _ => {}
+        }
+        line.push(character);
+        at += 1;
+    }
+    true
+}
+
+/// Whether a PowerShell line (up to a line break outside quotes) goes on to the next one: its last
+/// word ends in `,`, `=` or a backtick, or is an operator standing alone.
+fn line_goes_on(line: &str) -> bool {
+    let Some(last) = line.split_whitespace().last() else {
+        return false;
+    };
+    if last.ends_with([',', '=', '`']) {
+        return true;
+    }
+    if matches!(last, "+" | "-" | "*" | "/" | "%" | "!" | "..") {
+        return true;
+    }
+    let Some(name) = last.strip_prefix('-').map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    POWERSHELL_OPERATORS.contains(&name.as_str())
+        || (name.len() > 1
+            && (name.starts_with('c') || name.starts_with('i'))
+            && POWERSHELL_OPERATORS.contains(&&name[1..]))
 }
 
 /// One simple statement as the words its shell passes: quotes removed, Bash's backslash escapes
