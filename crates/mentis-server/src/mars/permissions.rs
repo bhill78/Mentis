@@ -8748,14 +8748,27 @@ fn wrapper_startup_is_outside(
 }
 
 /// Where `path` really is: its nearest existing ancestor resolved (links, junctions, case) and
-/// the rest of it appended, so a file not yet written under a linked folder resolves too.
+/// the rest of it appended, so a file not yet written under a linked folder resolves too. A link
+/// whose target does not exist yet (which the run could create) is followed by hand.
 fn really(path: &Path) -> PathBuf {
+    really_within(path, 16)
+}
+
+fn really_within(path: &Path, hops: u8) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut rest = Vec::new();
     let mut at = absolute.as_path();
     loop {
-        if let Ok(real) = std::fs::canonicalize(at) {
-            let mut real = strip_verbatim(real);
+        let found = std::fs::canonicalize(at).map(strip_verbatim).ok().or_else(|| {
+            let linked = std::fs::symlink_metadata(at).ok()?.file_type().is_symlink();
+            let target = std::fs::read_link(at).ok().filter(|_| linked && hops > 0)?;
+            let target = match at.parent() {
+                Some(parent) if target.is_relative() => parent.join(target),
+                _ => target,
+            };
+            Some(really_within(&target, hops - 1))
+        });
+        if let Some(mut real) = found {
             for part in rest.iter().rev() {
                 real.push(part);
             }
