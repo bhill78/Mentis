@@ -2257,18 +2257,16 @@ fn classify_command_text(
                     // takes `\\` as one backslash and PowerShell as two. Whichever reads the line,
                     // it runs one of them: each is judged in its shell, and the line is read only
                     // when both are read and judged alike (as a command whose shell is not
-                    // reported is, below). Only on Windows, for a program named from a drive
-                    // (`C:\...`, as codex-acp names it): a rooted `/usr/bin/bash.exe` is there the
-                    // current drive's `\usr\bin`, which need not be the system's (CR10-2), and off
-                    // Windows `C:\...` is a name in the working directory.
+                    // reported is, below). Only for the program codex-acp names, Windows
+                    // PowerShell's own `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`
+                    // (or SysWOW64's), on Windows: a rooted `/usr/bin/bash.exe` is there the current
+                    // drive's (CR10-2), a path under Program Files may pass through a link into a
+                    // workspace (CR10-3), and off Windows `C:\...` is a name in the working directory.
                     if inner != powershell.0 {
-                        let drive = cfg!(windows)
-                            && wrapper_program(command, false).is_some_and(|program| {
-                            let path = wrapper_path(&program);
-                            path.as_bytes().get(1) == Some(&b':')
-                                && path.as_bytes().get(2) == Some(&b'/')
-                        });
-                        if !drive {
+                        let own = cfg!(windows)
+                            && wrapper_program(command, false)
+                                .is_some_and(|program| windows_powershell_itself(&program));
+                        if !own {
                             return unreadable_command(command.into(), cwd, "shell");
                         }
                         let other = classify_command_text(
@@ -9121,13 +9119,22 @@ fn wrapper_program_allowed(program: &str) -> bool {
     if !normalized.contains('/') {
         return true;
     }
+    system_program(&normalized) || windows_powershell_itself(program)
+}
+
+/// Windows PowerShell's own executable, by its full path under `%SystemRoot%`'s System32 or
+/// SysWOW64 (folders only an administrator writes).
+fn windows_powershell_itself(program: &str) -> bool {
+    if program.len() >= 2 && program.bytes().take(2).all(|byte| matches!(byte, b'/' | b'\\')) {
+        return false;
+    }
+    let normalized = wrapper_path(program);
     let system_root = wrapper_path(
         &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned()),
     );
-    system_program(&normalized)
-        || ["system32", "syswow64"].iter().any(|folder| {
-            normalized == format!("{system_root}/{folder}/windowspowershell/v1.0/powershell.exe")
-        })
+    ["system32", "syswow64"].iter().any(|folder| {
+        normalized == format!("{system_root}/{folder}/windowspowershell/v1.0/powershell.exe")
+    })
 }
 
 /// Python's bounded shell token boundary, reduced to the raw simple statements needed by the

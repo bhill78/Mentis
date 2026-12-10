@@ -360,6 +360,10 @@ fn a_wrapper_line_with_a_line_break_outside_its_script_is_not_read() {
         // a rooted program is, on Windows, the current drive's: two readings that differ are
         // not judged (CR10-2)
         r#"/usr/bin/bash.exe -c "git status # \\x""#.into(),
+        // nor any program but Windows PowerShell's own: a path under Program Files may pass
+        // through a link into the workspace (CR10-3)
+        r#""C:/Program Files/TrustedApp/link/bash.exe" -c "git status # \\x""#.into(),
+        r#""C:/Program Files/Git/bin/bash.exe" -c "git status # \\x""#.into(),
         format!("{} -Command 'git status'", shlex_quote(r"\\host\share\WindowsPowerShell\v1.0\powershell.exe")),
         format!("{} -Command 'git status'", shlex_quote(r"\\?\C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")),
         // a bare program word: PowerShell runs the line and passes each quoted piece as its own
