@@ -354,6 +354,11 @@ fn a_wrapper_line_with_a_line_break_outside_its_script_is_not_read() {
         codex_line("@'\nprint(1)\n'@ | python -"),
         // a nested wrapper is read once more and no further
         codex_line("bash -lc \"cmd /c git status\ngit diff\""),
+        // a bare program word: PowerShell runs the line and passes each quoted piece as its own
+        // argument (`git -C ..\outside status`), where Bash joins them (CR10 round 1)
+        format!("{} -Command \"git -C\"'..\\outside status'", POWERSHELL.replace('\\', "\\\\")),
+        "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -Command \"git -C\"'../outside status'".into(),
+        "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -Command \"git commit -m \"\"x\"\"\"".into(),
     ] {
         let operation = read(&codex(&line, &repo), &repo, DEV);
         assert!(

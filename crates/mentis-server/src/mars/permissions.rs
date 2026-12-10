@@ -8651,12 +8651,19 @@ fn unreadable_command(command: String, cwd: Option<String>, shell: &str) -> Oper
 /// shells keep it as it stands (codex-acp quotes a multi-line script so); outside one it would
 /// end the command, and Bash drops a backslash-newline inside double quotes, so neither is read.
 /// A carriage return is never read (PowerShell ends a statement there, Bash keeps it in a word),
-/// nor any blank between words but a space or a tab.
+/// nor any blank between words but a space or a tab. When the first word is bare (PowerShell can
+/// run the line), PowerShell passes a quoted piece as its own argument and reads `""` as a quote,
+/// so its reading reads neither; after a quoted first word (codex-acp's lines, a parse error in
+/// PowerShell) both readings join the pieces, as Bash does.
 fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
     if command.contains('\r') {
         return None;
     }
     let chars: Vec<char> = command.trim_matches([' ', '\t']).chars().collect();
+    // PowerShell runs a line whose first word is bare (a quoted first word is a string, and the
+    // line a parse error); there a quoted piece is its own argument (`"a"'b'` passes two, which
+    // `-Command` joins with a space) and `""` is a quote, so neither is read (CR10 round 1, R-1)
+    let pieces_stand_alone = !posix && !matches!(chars.first(), Some('\'' | '"'));
     let mut words = Vec::new();
     let mut at = 0;
     while at < chars.len() {
@@ -8676,6 +8683,9 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                     }
                     word.extend(&chars[at + 1..close]);
                     at = close + 1;
+                    if pieces_stand_alone && !matches!(chars.get(at), None | Some(' ' | '\t')) {
+                        return None;
+                    }
                 }
                 '"' => {
                     let mut k = at + 1;
@@ -8704,6 +8714,9 @@ fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
                         }
                     }
                     at = k + 1;
+                    if pieces_stand_alone && !matches!(chars.get(at), None | Some(' ' | '\t')) {
+                        return None;
+                    }
                 }
                 '\\' if !posix => {
                     word.push('\\');
