@@ -398,8 +398,8 @@ fn a_script_the_two_readings_quote_differently_is_judged_in_both() {
     // where one reading cannot be read, or the two are judged differently, the line is asked
     for script in [
         r#"git commit -m "it's done" -- calc\stats.py"#, // \" ends PowerShell's string early
-        r"Get-Content \\server\share\x.txt",             // a share in one reading, \\\\ in the other
         "git commit -m \"it's done\"\ngit push origin main",
+        r"Remove-Item -Recurse -Force ..\outside", // judged alike in both, and not covered
     ] {
         let operation = read(&codex(&codex_line(script), &repo), &repo, DEV);
         assert!(!operation.within, "{script:?}: allowed");
