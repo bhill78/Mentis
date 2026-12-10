@@ -357,6 +357,9 @@ fn a_wrapper_line_with_a_line_break_outside_its_script_is_not_read() {
         // a network or device path is not the system's shell, however it collapses (CR10-1)
         r#"//usr/bin/bash.exe -c "git status # \\x""#.into(),
         "//usr/bin/bash.exe -c 'git status'".into(),
+        // a rooted program is, on Windows, the current drive's: two readings that differ are
+        // not judged (CR10-2)
+        r#"/usr/bin/bash.exe -c "git status # \\x""#.into(),
         format!("{} -Command 'git status'", shlex_quote(r"\\host\share\WindowsPowerShell\v1.0\powershell.exe")),
         format!("{} -Command 'git status'", shlex_quote(r"\\?\C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")),
         // a bare program word: PowerShell runs the line and passes each quoted piece as its own
@@ -401,7 +404,13 @@ fn a_script_the_two_readings_quote_differently_is_judged_in_both() {
         assert_eq!(seen(&wrapped), seen(&alone), "{line}");
     }
     let simple = read(&codex(&codex_line(r"git add -- calc\stats.py"), &repo), &repo, DEV);
-    assert_eq!((simple.category.as_str(), simple.within), ("git", true));
+    if cfg!(windows) {
+        assert_eq!((simple.category.as_str(), simple.within), ("git", true));
+    } else {
+        // off Windows `C:\...` names a file in the working directory: only identical scripts
+        // are read there, as before this repair (CR10-2)
+        assert!(unreadable(&simple), "{simple:?}");
+    }
     // read as before this repair: codex splits its quoting around `!` (`'"'!x'"'`), and both
     // readings join the pieces
     let globs = codex_line("rg --files -g '!*.pyc' -g '!**/__pycache__/**'");
@@ -558,10 +567,12 @@ fn the_production_callback_allows_a_script_of_several_lines_only_when_every_comm
         "git add -- calc/stats.py tests/test_stats.py\ngit commit -m \"Implement restore drill runner\" -- calc/stats.py tests/test_stats.py",
         "git switch -c feature/restore-drill\ngit add -- calc/stats.py\ngit commit -m \"Add stats\" -- calc/stats.py",
         "git status --short --branch\ngit rev-parse HEAD",
-        r"git add -- calc\stats.py",
     ] {
         assert!(answered(&mut policy, &codex_line(script), &repo), "{script:?} was not allowed");
     }
+    // two readings judged alike: read on Windows only (CR10-2)
+    let backslash = codex_line(r"git add -- calc\stats.py");
+    assert_eq!(answered(&mut policy, &backslash, &repo), cfg!(windows), "{backslash:?}");
     for script in [
         "git add -- calc/stats.py\ngit push origin main".to_owned(),
         format!("git status\nSet-Content -Path '{outside}/probe.txt' -Value x"),

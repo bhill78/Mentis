@@ -2257,8 +2257,20 @@ fn classify_command_text(
                     // takes `\\` as one backslash and PowerShell as two. Whichever reads the line,
                     // it runs one of them: each is judged in its shell, and the line is read only
                     // when both are read and judged alike (as a command whose shell is not
-                    // reported is, below).
+                    // reported is, below). Only on Windows, for a program named from a drive
+                    // (`C:\...`, as codex-acp names it): a rooted `/usr/bin/bash.exe` is there the
+                    // current drive's `\usr\bin`, which need not be the system's (CR10-2), and off
+                    // Windows `C:\...` is a name in the working directory.
                     if inner != powershell.0 {
+                        let drive = cfg!(windows)
+                            && wrapper_program(command, false).is_some_and(|program| {
+                            let path = wrapper_path(&program);
+                            path.as_bytes().get(1) == Some(&b':')
+                                && path.as_bytes().get(2) == Some(&b'/')
+                        });
+                        if !drive {
+                            return unreadable_command(command.into(), cwd, "shell");
+                        }
                         let other = classify_command_text(
                             &powershell.0,
                             cwd.clone(),
