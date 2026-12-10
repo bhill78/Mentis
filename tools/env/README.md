@@ -173,12 +173,13 @@ known, and the deployment as incomplete.
 **Binaries.** `mentis_env.py build-binaries --component mars|front --commit <commit>` archives
 that one commit, runs `cargo build --release --locked`, and records beside the releases
 (`releases\BINARIES.json`) which commit each resulting file is. `build` refuses a binary it does
-not know the commit of. Each component keeps a build cache (`<root>\build\cache\<component>`: its
-target dir), so third-party crates and bundled C libraries are compiled once, not on every
-build; the commit's own source is still re-extracted, given the current time (the archive's
-commit times would let Cargo take an older commit's crates as fresh) and rebuilt, and the
-binaries are removed from the target dir first. One build of a component at a time; `--cold`
-builds in a throwaway dir as before.
+not know the commit of. Each component keeps a build cache (`<root>\build\cache\<component>`: a
+source copy and its target dir), so what did not change is not compiled again. Each build still
+compiles exactly its commit: the commit's archive is synced into the source copy, writing (with
+the current time) only files whose bytes differ and removing files the commit lacks, so Cargo
+reuses only crates none of whose files changed; the archive's commit times are never used, so an
+older commit built after a newer one is rebuilt. The binaries are removed from the target dir
+first. One build of a component at a time; `--cold` builds in a throwaway dir as before.
 
 **Failure.** Nothing reports success for a partial deployment. `production` and `promote` end
 non-zero and print the eight conditions with what is missing; each attempt is appended to

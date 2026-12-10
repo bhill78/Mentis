@@ -1408,6 +1408,35 @@ def cmd_production(cfg: "Config", a) -> int:
     return 0
 
 
+def _sync_tree(source: pathlib.Path, dest: pathlib.Path) -> dict:
+    """Make `dest` hold exactly `source`'s files: a file whose bytes differ (or is new) is written
+    and given the current time; a file `source` does not have is removed; an identical file is left
+    untouched, keeping its time. {'written', 'removed', 'kept'} counts."""
+    stamp = time.time()
+    want = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
+    have = {p.relative_to(dest) for p in dest.rglob("*") if p.is_file()} if dest.exists() else set()
+    written = kept = 0
+    for rel in want:
+        a, b = source / rel, dest / rel
+        if b.is_file() and b.stat().st_size == a.stat().st_size and b.read_bytes() == a.read_bytes():
+            kept += 1
+            continue
+        b.parent.mkdir(parents=True, exist_ok=True)
+        if b.exists():
+            os.chmod(b, stat.S_IWRITE | stat.S_IREAD)
+        shutil.copyfile(a, b)
+        os.utime(b, (stamp, stamp))
+        written += 1
+    for rel in have - want:
+        p = dest / rel
+        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+        p.unlink()
+    for d in sorted((p for p in dest.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        if not any(d.iterdir()):
+            d.rmdir()
+    return {"written": written, "removed": len(have - want), "kept": kept}
+
+
 def cmd_build_binaries(cfg: "Config", a) -> int:
     """Build one component's binaries from exactly one commit of its repository and record,
     beside the releases, which commit each resulting file is. `git archive` of the commit,
@@ -1427,34 +1456,40 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
     if not cargo:
         raise Refused("cargo is not on PATH")
     cold = bool(getattr(a, "cold", False))
-    # BUILD CACHE: by default one source path and one target dir per component are kept between
-    # builds, so third-party crates and bundled C libraries (SQLite, QuickJS-NG, OpenSSL) are
-    # compiled once rather than on every build. What is built is still exactly the commit: the
-    # source is re-extracted from `git archive` every time, `--locked`, and its files are given
-    # the current time, because the archive carries commit times and Cargo judges a local crate
-    # fresh by time -- an older commit built after a newer one would otherwise reuse the newer
-    # one's artifacts. The binaries are also removed from the target dir before building, so a
-    # file that was not rebuilt can never be taken. --cold builds in a throwaway dir, as before.
+    # BUILD CACHE: by default one source copy and one target dir per component are kept between
+    # builds, so what did not change is not compiled again. What is built is still exactly the
+    # commit (`git archive`, `--locked`): the archive is SYNCED into the kept copy, writing only
+    # the files whose bytes differ (and removing those the commit does not have), each written
+    # file getting the current time. Cargo judges a local crate fresh by time, so a crate none of
+    # whose files changed is reused, and one with any changed file is rebuilt -- including an
+    # older commit built after a newer one (the archive's own commit times are never used).
+    # The binaries are removed from the target dir before building, so a file that was not
+    # rebuilt can never be taken. --cold builds in a throwaway dir, as before.
     cache = cfg.root / "build" / "cache" / a.component
     work = cfg.root / "build" / f"{a.component}-{commit[:12]}" if cold else cache
     target = work / "target"
     with _BuildLock(cfg.root / "build" / "cache" / f"{a.component}.lock", f"build-binaries {a.component} {commit[:12]}"):
         if cold and work.exists():
             _rm_tree(work)
-        if (work / "src").exists():
+        if cold and (work / "src").exists():
             _rm_tree(work / "src")
-        (work / "src").mkdir(parents=True)
+        (work / "src").mkdir(parents=True, exist_ok=True)
         entries = {}
         try:
             tar = subprocess.run(["git", "-C", str(src["repo"]), "archive", "--format=tar", commit],
                                  capture_output=True, check=True).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as t:
-                t.extractall(work / "src", filter="data")
-            if not cold:
-                stamp = time.time()
-                for top, _dirs, names in os.walk(work / "src"):
-                    for n in names:
-                        os.utime(os.path.join(top, n), (stamp, stamp))
+            if cold:
+                with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+                    t.extractall(work / "src", filter="data")
+            else:
+                incoming = work / "incoming"
+                if incoming.exists():
+                    _rm_tree(incoming)
+                incoming.mkdir(parents=True)
+                with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+                    t.extractall(incoming, filter="data")
+                _sync_tree(incoming, work / "src")
+                _rm_tree(incoming)
                 for name in spec["files"].values():
                     (target / "release" / name).unlink(missing_ok=True)
             # The archive has no .git, so the commit is handed to build.rs (D8: a server and its linked
@@ -1488,8 +1523,8 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
         finally:
             if cold and work.exists():
                 _rm_tree(work)
-            elif (work / "src").exists():
-                _rm_tree(work / "src")
+            elif (work / "incoming").exists():
+                _rm_tree(work / "incoming")
     print(json.dumps({"built": str(out), "commit": commit,
                       "files": {v["file"]: k for k, v in entries.items()}}, indent=1))
     return 0

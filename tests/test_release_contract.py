@@ -594,7 +594,9 @@ def test_build_binaries_archives_one_commit_and_records_what_each_file_is(w, mon
     sha = me.hashlib.sha256(b"built mars").hexdigest()
     entry = me.binaries(w.cfg)[sha]
     assert entry["component"] == "mars" and entry["commit"] == w.mars_commit
-    assert "git archive" in entry["how"] and not pathlib.Path(built["cwd"]).exists(), "the build tree is removed"
+    assert "git archive" in entry["how"]
+    # the build cache keeps the synced source copy (and target dir); --cold removes its tree
+    assert pathlib.Path(built["cwd"]).is_relative_to(w.cfg.root / "build" / "cache" / "mars")
     # the archive has no .git: the commit is handed to build.rs, so the binary knows it (D8)
     assert built["commit"] == w.mars_commit
     with pytest.raises(me.Refused, match="already exists"):
@@ -607,10 +609,12 @@ def test_build_binaries_archives_one_commit_and_records_what_each_file_is(w, mon
 
 
 def test_build_binaries_keeps_a_build_cache_that_cannot_serve_another_commit_s_artifacts(w, monkeypatch):
-    """Performance (2026-12-10): one target dir per component is kept between builds, so
-    third-party artifacts are reused. Each build still compiles exactly its commit: the source is
-    re-extracted, given the current time (the archive's commit times would let Cargo take an
-    older commit as fresh), and the binaries are removed before building. --cold is as before."""
+    """Performance (2026-12-10): one source copy and one target dir per component are kept
+    between builds. Each build still compiles exactly its commit: the archive is synced into the
+    kept copy, writing (with the current time) only files whose bytes differ and removing those
+    the commit lacks, so Cargo reuses only crates none of whose files changed; the archive's
+    commit times are never used, so an older commit after a newer one is rebuilt. The binaries
+    are removed before building. --cold is as before."""
     seen = []
     real_run = me.run
 
@@ -620,8 +624,11 @@ def test_build_binaries_keeps_a_build_cache_that_cannot_serve_another_commit_s_a
             target = pathlib.Path(env["CARGO_TARGET_DIR"])
             out = target / "release"
             src = pathlib.Path(cwd) / "mars.rs"
-            seen.append({"target": target, "binary_left": (out / "mars.exe").exists(),
-                         "mtime": src.stat().st_mtime, "source": src.read_text()})
+            other = pathlib.Path(cwd) / "lib.rs"
+            seen.append({"target": target, "binary_left": (out / "mars.exe").exists(), "src": pathlib.Path(cwd),
+                         "mtime": src.stat().st_mtime, "source": src.read_text(),
+                         "other_mtime": other.stat().st_mtime if other.exists() else None,
+                         "files": sorted(p.name for p in pathlib.Path(cwd).iterdir())})
             out.mkdir(parents=True, exist_ok=True)
             (out / "mars.exe").write_bytes(b"built " + src.read_bytes())
             return subprocess.CompletedProcess(args, 0, "", "")
@@ -631,22 +638,28 @@ def test_build_binaries_keeps_a_build_cache_that_cannot_serve_another_commit_s_a
     monkeypatch.setattr(me, "run", fake)
     monkeypatch.setattr(me.shutil, "which", lambda name: "cargo")
     started = me.time.time() - 1
-    first = w.mars_commit
+    first = commit(w.mars, {"rust/lib.rs": "pub fn same() {}\n", "rust/gone.rs": "x\n"}, "with lib")
     assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=first)) == 0
+    lib_time = seen[0]["other_mtime"]
+    assert seen[0]["mtime"] >= started, "a written file carries the build's time, not the commit's"
+    git(w.mars, "rm", "-q", "rust/gone.rs")
     second = commit(w.mars, {"rust/mars.rs": "fn main() { second() }\n"}, "a second commit")
+    me.time.sleep(0.05)
     assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=second)) == 0
     assert seen[0]["target"] == seen[1]["target"], "the second build reuses the first's target dir"
     assert seen[1]["binary_left"] is False, "a binary from an earlier build is never there to be taken"
-    assert all(s["mtime"] >= started for s in seen), "sources carry the build's time, not the commit's"
-    assert seen[1]["source"] == "fn main() { second() }\n"
-    assert not (seen[1]["target"].parent / "src").exists(), "the extracted source is removed"
-    assert (seen[1]["target"] / "release").exists(), "the target dir is kept"
-    # an OLDER commit after a newer one is rebuilt from its own source
+    assert seen[1]["source"] == "fn main() { second() }\n" and seen[1]["mtime"] > seen[0]["mtime"]
+    assert seen[1]["other_mtime"] == lib_time, "an unchanged file keeps its time, so its crate is reused"
+    assert "gone.rs" not in seen[1]["files"], "a file the commit does not have is removed"
+    assert seen[1]["src"].exists() and (seen[1]["target"] / "release").exists(), "both are kept"
+    # an OLDER commit after a newer one is rebuilt from its own source, with a newer time
     w.cfg.root.joinpath("binaries", f"mars-{first[:12]}").rename(w.cfg.root / "binaries" / "moved-aside")
+    me.time.sleep(0.05)
     assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=first)) == 0
     assert seen[2]["binary_left"] is False and seen[2]["source"] != seen[1]["source"]
+    assert seen[2]["mtime"] > seen[1]["mtime"] and "gone.rs" in seen[2]["files"]
     assert me.binaries(w.cfg)[me.hashlib.sha256(b"built " + seen[2]["source"].encode()).hexdigest()]["commit"] == first
-    # --cold: a throwaway target dir, removed afterwards
+    # --cold: a throwaway dir, removed afterwards
     third = commit(w.mars, {"rust/mars.rs": "fn main() { third() }\n"}, "a third commit")
     assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=third, cold=True)) == 0
     assert seen[3]["target"] != seen[0]["target"] and not seen[3]["target"].exists()
