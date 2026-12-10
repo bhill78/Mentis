@@ -238,3 +238,33 @@ def test_a_refused_import_quotes_the_whole_commit_id(rt, capsys):
     assert rt.release_test(c, "opr-gate-x") == 2
     err = capsys.readouterr().err
     assert len(rt.base) == 40 and rt.base in err
+
+
+def test_a_gate_job_reported_in_another_configured_brain_qualifies_the_tree(rt, tmp_path, monkeypatch, capsys):
+    """Owner brief 2026-12-10 (B): Work is coordinated in DAY-TO-DAY, so a qualification job it
+    dispatched is reported in DAY-TO-DAY's Brain, not TEST's. The release tool looks in the
+    environment's Brain, then in each Brain the acceptance section reads reviews from (read-only)."""
+    empty = tmp_path / "empty-brain"
+    empty.mkdir()
+    con = sqlite3.connect(empty / "corpus.db")
+    con.execute(OPERATIONAL)
+    con.commit()
+    con.close()
+    monkeypatch.setattr(me, "_job_brains", lambda cfg, env: [("test", empty), ("day-to-day", rt.brain.parent)])
+    c = _integrated(rt)
+    rt.job("opr-dd-1", c[:12])
+    assert rt.release_test(c, "opr-dd-1") == 0
+    assert json.loads(capsys.readouterr().out)["qualified"] is True
+    monkeypatch.setattr(me, "_job_brains", lambda cfg, env: [("test", empty)])
+    c2 = _integrated(rt, "lane2")
+    assert rt.release_test(c2, "opr-dd-1") != 0
+    assert "on the Brains of test" in capsys.readouterr().err
+
+
+def test_the_brains_searched_for_a_job_are_the_environments_then_the_review_brains():
+    class C:
+        acceptance_doc = {"mentis_reviews": {"brains": [{"environment": "day-to-day", "brain": "X:/dd"},
+                                                        {"environment": "test", "brain": "X:/test"}]}}
+    assert [n for n, _p in me._job_brains(C(), {"name": "test", "brain": "X:/test"})] == ["test", "day-to-day"]
+    C.acceptance_doc = {}
+    assert [n for n, _p in me._job_brains(C(), {"name": "test", "brain": "X:/test"})] == ["test"]

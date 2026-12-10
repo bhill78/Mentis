@@ -57,6 +57,7 @@ import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -3346,8 +3347,20 @@ def qualification_job_spec(cfg: Config) -> dict:
     return doc
 
 
-def _job_brain(cfg: Config, env: dict) -> pathlib.Path:
-    return pathlib.Path(env["brain"])
+def _job_brains(cfg: Config, env: dict) -> list[tuple[str, pathlib.Path]]:
+    """Where a node job's report may be: the environment's own Brain first, then every Brain the
+    acceptance section reads reviews from (mentis_reviews: Work is coordinated in DAY-TO-DAY, so a
+    qualification job it dispatched is recorded there, not in TEST's Brain). Read-only."""
+    out = [(env["name"], pathlib.Path(env["brain"]))]
+    doc = getattr(cfg, "acceptance_doc", None) or {}
+    mr = doc.get("mentis_reviews") or {}
+    listed = mr.get("brains") or ([{"environment": mr.get("environment"), "brain": mr["brain"]}] if mr.get("brain") else [])
+    for b in listed:
+        if isinstance(b, dict) and b.get("brain"):
+            path = pathlib.Path(b["brain"])
+            if all(path.resolve() != p.resolve() for _n, p in out):
+                out.append((str(b.get("environment") or path), path))
+    return out
 
 
 def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dict | None) -> dict:
@@ -3356,12 +3369,23 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
     import ci_from_job as cj                                    # tools/env/ci_from_job.py
     spec = qualification_job_spec(cfg)
     tree = release_tree(cfg, rid)
-    con = cj.open_brain(_job_brain(cfg, env))
+    con, reports, looked = None, [], []
+    for name, brain in _job_brains(cfg, env):
+        try:
+            c = cj.open_brain(brain)
+        except (SystemExit, sqlite3.Error) as exc:
+            looked.append(f"{name} (not readable: {exc})")
+            continue
+        found = cj.job_reports(c, [op])
+        if found:
+            con, reports = c, found
+            break
+        c.close()
+        looked.append(name)
+    if con is None:
+        raise Refused(f"{op}: no report of a node job by that operation on the Brains of {', '.join(looked)} "
+                      f"(not ended yet, or not a job)")
     try:
-        reports = cj.job_reports(con, [op])
-        if not reports:
-            raise Refused(f"{op}: no report of a node job by that operation on {env['name']}'s Brain (not "
-                          f"ended yet, or not a job)")
         act_id, _seq, report = reports[-1]
         try:
             job = cj.armed_job(con, op)
