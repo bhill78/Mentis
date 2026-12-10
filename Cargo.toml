@@ -62,3 +62,17 @@ mentis-ops = { path = "crates/mentis-ops" }
 mentis-extract = { path = "crates/mentis-extract" }
 mentis-mcp = { path = "crates/mentis-mcp" }
 mentis-install = { path = "crates/mentis-install" }
+
+# Debug info for dev and test builds (verification performance, 2026-12-10): line tables only for
+# the workspace (panics and backtraces keep file:line), none for dependencies. Full debug info
+# (the default) made a workspace test build's target dir 50-85 GB and Windows links run out of
+# pagefile (os error 1455). Measured on mentis-record + mentis-ops tests: 5.4 GB / 57 s ->
+# 2.2 GB / 43 s. Release builds are unaffected; debug_assertions are unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
