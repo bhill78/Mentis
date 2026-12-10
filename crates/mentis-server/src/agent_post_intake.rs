@@ -66,8 +66,12 @@ pub(crate) fn permissions(raw: &Py) -> R<Result<Vec<(&'static str, Py)>, String>
                 "ask_mentis consent fields are mode, workspaces and categories".into(),
             ));
         }
+        // Refused here rather than handed to Python for its wording: the consent path is native
+        // only (execution simplification, 2026-12-10).
         let Ok(Some(consent)) = mentis_ops::consent::stated(consent) else {
-            return fwd("a consent Python words or judges");
+            return Ok(Err(
+                "consent is not valid: name a mode (ask, task, deny, all), absolute workspaces outside Mentis's own data, and known categories".into(),
+            ));
         };
         out.push(("consent", consent));
     }
