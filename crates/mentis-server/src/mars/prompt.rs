@@ -520,66 +520,11 @@ pub(super) fn follow_up_note(depth: Option<i128>, generation: i64) -> String {
     )
 }
 
-/// The owner's run consent and web research, as facts the run is told. `unasked` is
-/// unrestricted host execution on a runtime that does not ask there.
-pub fn consent_notes(consent: &Py, unasked: bool) -> String {
-    let text = |key: &str| consent.get(key).and_then(Py::as_str).unwrap_or("");
-    let joined = |key: &str| {
-        consent
-            .get(key)
-            .and_then(Py::as_list)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Py::as_str)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut said = String::new();
-    if consent.truthy() && text("source") != "none" {
-        let mut workspaces = joined("workspaces");
-        if workspaces.is_empty() {
-            workspaces = "none".into();
-        }
-        said.push_str(&format!(
-            "\n\n---\nRun consent (the owner's): {}. Approved workspaces: {workspaces}. Routine kinds of operation: {}. ",
-            text("label").to_lowercase(),
-            joined("categories")
-        ));
-        let mode = text("mode");
-        if unasked {
-            said.push_str("This run executes unrestricted on the host (Execution Mode unrestricted-host) and your runtime does not ask before operations in this mode: nothing enforces this consent while you work, so keep to it yourself. ");
-            said.push_str(match mode {
-                "task" | "deny" => "Anything outside it -- another directory, the network, a Git remote, credentials, a Brain -- is not consented: do not do it. ",
-                "all" => "The owner approved every operation. ",
-                _ => "",
-            });
-            said.push_str("This is not authority over Mentis: its operations are still checked against your grant. This is not permission to pursue side work.");
-        } else {
-            said.push_str(match mode {
-                "task" => "Inside those, operations proceed without a question; anything outside them -- another directory, the network, a Git remote, credentials, a Brain -- is still asked. ",
-                "deny" => "Inside those, operations proceed without a question; anything outside them is refused at once, without asking the owner, so do not wait for an answer. ",
-                "all" => "Every operation you ask permission for is approved without asking the owner and recorded. This is not authority over Mentis: its operations are still checked against your grant. The owner chose this and may change it during the run. ",
-                _ => "",
-            });
-            said.push_str("This is not permission to pursue side work.");
-        }
-    }
-    let research = consent.get("research");
-    let of = |key: &str| research.and_then(|research| research.get(key));
-    if of("authorized").is_some_and(Py::truthy) {
-        let because = match of("because").and_then(Py::as_str) {
-            Some(because)
-                if !because.is_empty() && of("source").and_then(Py::as_str) == Some("request") =>
-            {
-                format!(": \"{because}\"")
-            }
-            _ => String::new(),
-        };
-        said.push_str(&format!(
-            "\n\n---\nWeb research (the owner's request asks for it{because}): searching the web and reading public pages with your runtime's own web search and fetch tools proceed without a question, as many as the research needs. Shell network commands (curl, Invoke-WebRequest), sending local files or Brain content anywhere, logging in, posting to services and running anything downloaded are not research: they are still asked, or refused."
-        ));
-    }
-    said
+/// Plain boundary fact appended to the run prompt. Mentis no longer approves individual
+/// runtime commands; the signature is kept while `production.rs` (A1) still calls it on the base
+/// branch.
+pub fn consent_notes(_consent: &Py, _unasked: bool) -> String {
+    "\n\n---\nMentis does not approve your individual commands; work within your task, workspace and Execution Mode.".into()
 }
 
 fn render_resume(detail: &Py) -> Result<String, String> {
@@ -984,7 +929,6 @@ mod tests {
             consent_workspaces: Vec::new(),
             inherited: None,
             execution_mode: None,
-            consent_asks: true,
             managed: None,
             managed_opens: Vec::new(),
             need: model::Need {
@@ -1137,16 +1081,17 @@ mod tests {
         for mut supplied in [composed.full.clone(), continuation.clone()] {
             add_consent(&mut supplied, &notes);
             assert!(supplied.contains(
-                "\n\n---\nRun consent (the owner's): never wait. Approved workspaces: C:\\Work\\Repo. Routine kinds of operation: edit, test. Inside those"
+                "\n\n---\nMentis does not approve your individual commands; work within your task, workspace and Execution Mode."
             ));
-            assert!(supplied.contains("anything outside them is refused at once"));
-            assert!(supplied.contains("asks for it: \"look it up\"): searching the web"));
+            assert!(!supplied.contains("anything outside them is refused at once"));
             assert!(
-                supplied.find("Run consent").unwrap()
+                supplied
+                    .find("Mentis does not approve your individual commands")
+                    .unwrap()
                     < supplied.find("# Before you return").unwrap()
             );
         }
-        assert!(consent_notes(&consent, true).contains("is not consented: do not do it."));
+        assert_eq!(consent_notes(&consent, true), notes);
     }
 
     #[test]

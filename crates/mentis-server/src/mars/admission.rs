@@ -47,7 +47,8 @@ pub struct PreviousReply {
     pub turn: Option<String>,
 }
 
-/// A fresh run of work whose session was stopped for a narrowed consent (`work-restarted`).
+/// A fresh run of work restarted after context invalidation (`work-restarted`) or continued by
+/// supervision / bounded continuation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Restarted {
     /// What the run is told first.
@@ -238,10 +239,6 @@ pub struct Authored {
     /// a node (distaccept E-15): placement keeps the continuation there. Never authority.
     pub inherited: Option<WorkPlace>,
     pub execution_mode: Option<mode::Selection>,
-    /// Whether the consent this work stands under asks or refuses anything (every mode but
-    /// `all`; a consent that cannot be read counts as asking): such work goes only to a runtime
-    /// that enforces it (`chooser::ENFORCE_CONSENT`, R1.1).
-    pub consent_asks: bool,
     pub managed: Option<Py>,
     /// What the owner opened for this one managed exchange, each as the run is told it
     /// (`message_context.authorized`).
@@ -602,10 +599,6 @@ fn read_in(
         None => Vec::new(),
     };
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
-    let consent_asks = match super::workflow::request_consent(&mut rec, expectation) {
-        Ok(consent) => consent.get("mode").and_then(Py::as_str) != Some("all"),
-        Err(_) => true,
-    };
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
@@ -758,7 +751,6 @@ fn read_in(
         consent_workspaces,
         inherited,
         execution_mode,
-        consent_asks,
         managed,
         managed_opens,
         need,
@@ -1288,7 +1280,7 @@ fn restarted(
     };
     let act = children
         .iter()
-        .filter(|act| act.is(super::stale::RESTARTED))
+        .filter(|act| act.is("work-restarted"))
         .max_by_key(|act| act.seq);
     if let Some(relaunch) = continuation.filter(|r| act.is_none_or(|a| r.seq > a.seq)) {
         if children.iter().any(|later| {
@@ -1431,8 +1423,8 @@ fn restarted(
             }
         }
     }
-    // A RESTART FOR AN INVALIDATED EXECUTION CONTEXT (`dependency::restart`) says so; every
-    // other `work-restarted` is a consent restart.
+    // A restart for an invalidated execution context (`dependency::restart`) composes a fresh
+    // session. Historical consent-narrowing `work-restarted` acts are no longer re-composed.
     if text(act, "reason").as_deref() == Some("context-invalidated") {
         let cause = text(act, "invalidated_by")
             .map(|by| format!(" by {by}"))
@@ -1446,14 +1438,7 @@ fn restarted(
             because: format!("restarted fresh: context invalidated ({})", act.id),
         }));
     }
-    Ok(Some(Restarted {
-        notice: super::stale::notice(&act.id),
-        shown,
-        because: format!(
-            "restarted fresh after consent narrowed ({})",
-            text(act, "asked").unwrap_or_default()
-        ),
-    }))
+    Ok(None)
 }
 
 /// The latest earlier run of this work that returned, and what it replied as Mentis shows it

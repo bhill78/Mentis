@@ -1149,91 +1149,21 @@ mod tests {
         assert!(got.because[0].contains("chosen before"));
     }
 
-    /// R1.1 (owner, 2026-12-04): work whose consent asks or refuses requires
-    /// `enforce_consent`, which a runtime lacks when MARS reports tools of its own that run
-    /// with no permission request. Read from the reported capability, never the runtime's
-    /// name: automatic selection passes it over, a named one is refused with the reason, and
-    /// work that asks nothing may still go to it.
+    /// Runtime eligibility no longer filters on per-tool consent enforcement: a runtime that reports
+    /// unasked tools (such as web search) or runs under an older MARS contract without
+    /// `permission_enforcement.unasked` remains eligible based on capability and capacity.
     #[test]
-    fn work_whose_consent_asks_never_goes_to_a_runtime_that_runs_tools_unasked() {
+    fn runtime_with_unasked_tools_remains_eligible_for_selection() {
         let unasked = json!({"capabilities": {"permission_enforcement": {
             "state": "supported", "kind": "pre-turn",
             "unasked": [{"tool": "search_web", "does": "searches the web", "evidence": "live"}]}}});
         let offers = vec![offer(
             "local",
             1,
-            json!([{"id": "webby", "available": true, "contract": unasked.clone()},
-                   {"id": "codex", "available": true, "contract": reports_none()}]),
+            json!([{"id": "webby", "available": true, "contract": unasked},
+                   {"id": "codex", "available": true}]),
             json!({"webby": {"state": "available"}, "codex": {"state": "available"}}),
         )];
-        let asks = vec!["enforce_consent".to_owned()];
-        // automatic: never the runtime that runs tools unasked, whatever the order
-        let got = select(
-            &offers,
-            &Request {
-                requires: asks.clone(),
-                ..Request::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(got.placement.runtime, "codex");
-        // named: refused, saying what it runs unasked
-        let refused = select(
-            &offers,
-            &Request {
-                runtime: Some("webby".into()),
-                requires: asks.clone(),
-                ..Request::default()
-            },
-        )
-        .unwrap_err();
-        assert!(
-            refused.contains("search_web") && refused.contains("enforce_consent"),
-            "{refused}"
-        );
-        assert!(
-            declines(
-                &offers,
-                "webby",
-                &Request {
-                    requires: asks.clone(),
-                    ..Request::default()
-                },
-                0.0
-            )
-            .is_some_and(|why| why.contains("search_web"))
-        );
-        assert!(
-            declines(
-                &offers,
-                "codex",
-                &Request {
-                    requires: asks,
-                    ..Request::default()
-                },
-                0.0
-            )
-            .is_none()
-        );
-        // a declaration never outweighs what MARS reports it runs unasked
-        let declared = vec![offer(
-            "local",
-            1,
-            json!([{"id": "webby", "available": true, "contract": unasked,
-                    "capabilities": ["enforce_consent"]}]),
-            json!({"webby": {"state": "available"}}),
-        )];
-        assert!(
-            select(
-                &declared,
-                &Request {
-                    requires: vec!["enforce_consent".into()],
-                    ..Request::default()
-                }
-            )
-            .is_err()
-        );
-        // work that asks nothing may still be named there
         let got = select(
             &offers,
             &Request {
@@ -1243,82 +1173,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.placement.runtime, "webby");
-    }
-
-    /// A contract reporting that the runtime runs nothing unasked (`unasked: []`).
-    fn reports_none() -> Value {
-        json!({"capabilities": {"permission_enforcement": {
-            "state": "supported", "kind": "forwarded", "unasked": []}}})
-    }
-
-    /// N3 (rev2 on R1.1, 2026-12-04): a node whose MARS predates the enforcement report says
-    /// nothing about what its runtimes run unasked. That is not known to enforce, never held:
-    /// work whose consent asks is passed over there (automatic) or refused naming why (named),
-    /// whatever the runtime declares; work that asks nothing may still go there.
-    #[test]
-    fn a_runtime_whose_mars_does_not_report_enforcement_is_not_known_to_enforce_consent() {
-        let offers = vec![
-            // an older MARS: no permission_enforcement at all, or one without `unasked`
-            offer(
-                "node-old",
-                1,
-                json!([{"id": "claude", "available": true, "capabilities": ["enforce_consent"]},
-                       {"id": "codex", "available": true, "contract": {"capabilities": {
-                           "permission_enforcement": {"state": "supported", "kind": "forwarded"}}}}]),
-                json!({"claude": {"state": "available"}, "codex": {"state": "available"}}),
-            ),
-            offer(
-                "node-new",
-                2,
-                json!([{"id": "codex", "available": true, "contract": reports_none()}]),
-                json!({"codex": {"state": "available"}}),
-            ),
-        ];
-        let asks = || Request {
-            requires: vec!["enforce_consent".into()],
-            ..Request::default()
-        };
-        // automatic: only the node whose MARS reports it
-        let got = select(&offers, &asks()).unwrap();
-        assert_eq!(
-            (got.placement.node.as_str(), got.placement.runtime.as_str()),
-            ("node-new", "codex")
-        );
-        // named on the old node: refused, saying the report is missing
-        for runtime in ["claude", "codex"] {
-            let refused = select(
-                &offers,
-                &Request {
-                    node: Some("node-old".into()),
-                    runtime: Some(runtime.into()),
-                    ..asks()
-                },
-            )
-            .unwrap_err();
-            assert!(
-                refused.contains("does not report")
-                    && refused.contains("permission_enforcement.unasked")
-                    && refused.contains("not known to enforce"),
-                "{runtime}: {refused}"
-            );
-        }
-        let old_only = vec![offers[0].clone()];
-        assert!(
-            declines(&old_only, "claude", &asks(), 0.0)
-                .is_some_and(|why| why.contains("does not report"))
-        );
-        assert!(declines(&offers, "codex", &asks(), 0.0).is_none());
-        // work that asks nothing may still go to the old node
-        let got = select(
-            &offers,
-            &Request {
-                node: Some("node-old".into()),
-                runtime: Some("claude".into()),
-                ..Request::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(got.placement.node, "node-old");
+        assert!(declines(&offers, "webby", &Request::default(), 0.0).is_none());
     }
 
     #[test]
