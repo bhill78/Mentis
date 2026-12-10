@@ -8519,9 +8519,88 @@ fn unreadable_command(command: String, cwd: Option<String>, shell: &str) -> Oper
     operation
 }
 
+/// One wrapper command line as the plain words it passes, read as Bash (`posix`) or PowerShell
+/// would (Python's `_outer_argv` and `_unquoted`); `None` for anything that is not one simple
+/// command of literal words in that shell: a separator or redirect, a variable or substitution
+/// (`$` or a backtick, quoted or not), PowerShell's `''` escape, a glob, a line break, or any
+/// other character that is not plain.
+fn wrapper_line_words(command: &str, posix: bool) -> Option<Vec<String>> {
+    if command.contains(['\n', '\r']) {
+        return None;
+    }
+    let chars: Vec<char> = command.trim().chars().collect();
+    let mut words = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        while at < chars.len() && chars[at].is_whitespace() {
+            at += 1;
+        }
+        if at >= chars.len() {
+            break;
+        }
+        let mut word = String::new();
+        while at < chars.len() && !chars[at].is_whitespace() {
+            match chars[at] {
+                '\'' => {
+                    let close = (at + 1..chars.len()).find(|&j| chars[j] == '\'')?;
+                    if !posix && chars.get(close + 1) == Some(&'\'') {
+                        return None; // PowerShell's '' escape
+                    }
+                    word.extend(&chars[at + 1..close]);
+                    at = close + 1;
+                }
+                '"' => {
+                    let mut k = at + 1;
+                    loop {
+                        let character = *chars.get(k)?;
+                        match character {
+                            '"' => break,
+                            '$' | '`' => return None,
+                            // a backslash escapes in Bash only (permsec follow-up 3)
+                            '\\' if posix => {
+                                let next = *chars.get(k + 1)?;
+                                if matches!(next, '$' | '`') {
+                                    return None;
+                                }
+                                if next != '\\' && next != '"' {
+                                    word.push('\\');
+                                }
+                                word.push(next);
+                                k += 2;
+                            }
+                            _ => {
+                                word.push(character);
+                                k += 1;
+                            }
+                        }
+                    }
+                    at = k + 1;
+                }
+                '\\' if !posix => {
+                    word.push('\\');
+                    at += 1;
+                }
+                character
+                    if character.is_ascii_alphanumeric() || "_+=:,./-".contains(character) =>
+                {
+                    word.push(character);
+                    at += 1;
+                }
+                _ => return None,
+            }
+        }
+        words.push(word);
+    }
+    (!words.is_empty()).then_some(words)
+}
+
+/// WHAT A SHELL WRAPPER RUNS, read conservatively (Python's `_wrapped` over `_outer_argv`): the
+/// script and its shell, or `None` when the line is not the system's own shell given exactly one
+/// script by options that change nothing about it. `cmd` is never read (it runs a `.bat` of the
+/// program's name from the working directory before PATH's).
 fn unwrap_shell_wrapper(command: &str, powershell: bool) -> Option<(String, &'static str)> {
-    let words = simple_command_words(command, powershell)?;
-    let raw_program = words.first()?.trim_matches(['\'', '"']);
+    let words = wrapper_line_words(command, !powershell)?;
+    let raw_program = words.first()?.as_str();
     if !wrapper_program_allowed(raw_program) {
         return None;
     }
@@ -8560,7 +8639,9 @@ fn unwrap_shell_wrapper(command: &str, powershell: bool) -> Option<(String, &'st
         // familiar bare program may be workspace-authored. Python's oracle refuses to unwrap it.
         return None;
     }
-    (rest.len() == 1 && !rest[0].trim().is_empty()).then(|| (rest[0].clone(), shell))
+    let script = rest[0].trim();
+    (rest.len() == 1 && !script.is_empty() && !(shell == "powershell" && script == "-"))
+        .then(|| (rest[0].clone(), shell))
 }
 
 fn looks_like_shell_wrapper(command: &str, powershell: bool) -> bool {
@@ -8583,8 +8664,7 @@ fn looks_like_shell_wrapper(command: &str, powershell: bool) -> bool {
 
 /// A wrapper's program word as its reading of `command` gives it (quotes taken off).
 fn wrapper_program(command: &str, powershell: bool) -> Option<String> {
-    let words = simple_command_words(command, powershell)?;
-    Some(words.first()?.trim_matches(['\'', '"']).to_owned())
+    wrapper_line_words(command, !powershell)?.into_iter().next()
 }
 
 /// A program path as Windows resolves it: either separator, a run of separators read as one
