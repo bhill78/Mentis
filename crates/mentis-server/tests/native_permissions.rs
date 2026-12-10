@@ -184,14 +184,16 @@ print(json.dumps(out,separators=(",",":")))"#;
     // test process's own). Without it the native reader reads no wrapper (`bash -lc ...`) as its
     // script at all -- stricter than Python by design (tests/shell_wrapper_startup.rs); with it,
     // both readers must agree.
-    let vars = [
-        "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
-        "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles",
-    ]
-    .iter()
-    .map(|name| (name.to_string(), std::env::var(name).map_or(Value::Null, Value::String)))
-    .collect::<serde_json::Map<String, Value>>();
-    let startup_env = json!({"how": "declared", "vars": vars});
+    // a home of the runtime's own, outside the test's workspace (which may lie in the real one)
+    let home = std::env::temp_dir().join(format!("native-permissions-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let home = home.to_string_lossy().into_owned();
+    let system = |name: &str| std::env::var(name).map_or(Value::Null, Value::String);
+    let startup_env = json!({"how": "declared", "vars": {
+        "HOME": home, "USERPROFILE": home, "HOMEDRIVE": null, "HOMEPATH": null,
+        "BASH_ENV": null, "ENV": null, "PSModulePath": null, "XDG_CONFIG_HOME": null,
+        "XDG_DATA_HOME": null, "SystemRoot": system("SystemRoot"), "ProgramFiles": system("ProgramFiles")
+    }});
     for (command, expected) in commands.iter().copied().zip(oracle) {
         let request = json!({
             "startup_env": startup_env,

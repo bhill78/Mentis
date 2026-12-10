@@ -114,14 +114,24 @@ fn consent(repo: &Path, categories: &[&str]) -> Consent {
 
 /// The runtime's startup environment as MARS declares it (`mars/tooling.startup_env`): here the
 /// test process's own, as MARS's inherited layer gives a built-in runtime.
+/// The runtime's home in these tests: its own folder, so the test workspaces (under the
+/// temporary folder, itself inside the real home on Windows) are outside every home.
+fn home() -> PathBuf {
+    let home = std::env::temp_dir().join(format!("shell-wrappers-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+/// The runtime's startup environment as MARS declares it (`mars/tooling.startup_env`): its own
+/// home, nothing that redirects startup code, the system's folders.
 fn declared() -> Value {
-    let names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
-                 "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles"];
-    let vars: serde_json::Map<String, Value> = names
-        .iter()
-        .map(|name| (name.to_string(), std::env::var(name).map_or(Value::Null, Value::String)))
-        .collect();
-    json!({"how": "declared", "vars": vars})
+    let home = home().to_string_lossy().into_owned();
+    let system = |name: &str| std::env::var(name).map_or(Value::Null, Value::String);
+    json!({"how": "declared", "vars": {
+        "HOME": home, "USERPROFILE": home, "HOMEDRIVE": null, "HOMEPATH": null,
+        "BASH_ENV": null, "ENV": null, "PSModulePath": null, "XDG_CONFIG_HOME": null,
+        "XDG_DATA_HOME": null, "SystemRoot": system("SystemRoot"), "ProgramFiles": system("ProgramFiles")
+    }})
 }
 
 /// A permission request as codex-acp sends it: shell and where it starts not reported.
@@ -368,12 +378,15 @@ fn a_line_the_runtime_starts_itself_is_unwrapped_only_for_the_absolute_system_sh
 /// PowerShell profile folders), the script is not all that runs, and the line is not read.
 #[test]
 fn a_wrapper_whose_startup_files_a_workspace_holds_is_not_read() {
-    let home = PathBuf::from(
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .expect("a home folder"),
-    );
-    for place in [home.clone(), home.parent().unwrap().to_path_buf()] {
+    let home = home();
+    // CR9-8: anywhere in the home (its own profile and module folders among them), the home,
+    // and a folder holding it
+    let inside = home.join(".local/share/powershell/Modules/WorkspaceModule");
+    let projects = home.join("projects").join("repo");
+    for folder in [&inside, &projects] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    for place in [home.clone(), home.parent().unwrap().to_path_buf(), inside, projects] {
         for (request, label) in [
             (codex(&codex_line("git status"), &place), "codex powershell"),
             (direct("bash -lc 'git status'", &place, "bash"), "bash -lc"),

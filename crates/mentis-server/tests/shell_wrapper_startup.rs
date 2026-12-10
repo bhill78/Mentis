@@ -9,9 +9,9 @@ use mentis_server::mars::permissions::{Consent, OperationEvidence, describe_requ
 use serde_json::{Value, json};
 
 const DEV: &[&str] = &["read", "edit", "test", "build", "run", "git"];
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
     "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
-    "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "SystemRoot", "ProgramFiles",
 ];
 const BASH: &str = "/usr/bin/bash -lc 'git status'";
 const CODEX: &str =
@@ -108,6 +108,17 @@ fn startup_code_the_run_could_write_stops_the_reading() {
     assert!(!readable(&codex(declared)), "XDG_CONFIG_HOME is the workspace (codex)");
     let elsewhere = env(&[("HOME", &home), ("USERPROFILE", &other), ("XDG_CONFIG_HOME", &other)]);
     assert!(readable(&pwsh(elsewhere)), "XDG_CONFIG_HOME elsewhere");
+
+    // CR9-8: PowerShell's user modules under XDG_DATA_HOME, and any workspace inside a home
+    let declared = env(&[("HOME", &home), ("USERPROFILE", &other), ("XDG_DATA_HOME", &repo)]);
+    assert!(!readable(&pwsh(declared.clone())), "XDG_DATA_HOME is the workspace (pwsh)");
+    assert!(!readable(&codex(declared)), "XDG_DATA_HOME is the workspace (codex)");
+    let modules = home.join(".local/share/powershell/Modules/WorkspaceModule");
+    std::fs::create_dir_all(&modules).unwrap();
+    let in_home = read(PWSH, &modules, Some("bash"), homes.clone());
+    assert!(!readable(&in_home), "a workspace at the home's PowerShell module folder");
+    let in_home = read(BASH, &home.join(".local"), Some("bash"), homes.clone());
+    assert!(!readable(&in_home), "a workspace inside the home (bash)");
 
     #[cfg(unix)]
     {

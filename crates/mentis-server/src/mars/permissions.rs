@@ -8856,7 +8856,7 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
     let mut declared = std::collections::BTreeMap::new();
     for name in [
         "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
-        "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "SystemRoot", "ProgramFiles",
     ] {
         declared.insert(name, startup_var(name).ok()?);
     }
@@ -8919,6 +8919,7 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
                 }
             }
             places.push((home.join(".config").join("powershell"), true));
+            places.push((home.join(".local").join("share").join("powershell"), true));
         }
         if cfg!(windows) {
             documents.push(known_documents()?);
@@ -8955,6 +8956,28 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
             }
             places.push((etc.join("profile.d"), true));
         }
+    }
+    // WHOLE TREES THAT HOLD STARTUP CODE (CR9-8): every per-user profile, module and rc
+    // location lies under a home, an XDG folder or the Documents folder, and every shared one
+    // under a system tree; no workspace may lie in (or hold) one of them, whatever file a shell
+    // or its modules would look for there. Checked as folders: spelt, as they really are, and
+    // each entry's real target.
+    for home in &homes {
+        places.push((home.clone(), true));
+    }
+    for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        if let Some(folder) = var(name) {
+            places.push((PathBuf::from(&folder), true));
+            places.push((PathBuf::from(folder).join("powershell"), true));
+        }
+    }
+    if cfg!(windows) {
+        places.push((known_documents()?, true));
+    }
+    places.push((PathBuf::from(&system_root), true));
+    places.push((PathBuf::from(&program_files), true));
+    for tree in ["/etc", "/usr", "/opt"] {
+        places.push((PathBuf::from(tree), true));
     }
     Some(places)
 }
