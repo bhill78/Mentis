@@ -1,13 +1,22 @@
-//! SECURITY (CR9-1, -3, -4): a shell wrapper is read as its script only while no startup file its
-//! shell may load lies in a writable workspace, as spelt or as it really is, under every home the
-//! runtime may have. One test in its own binary: it sets the process's home variables.
+//! SECURITY (CR9-1, -3, -4, -5, -6): a shell wrapper is read as its script only while no startup
+//! file its shell may load lies in a writable workspace, as spelt or as it really is, under the
+//! RUNTIME's environment as MARS declared it (`mars/tooling.startup_env`), never the server's.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use mentis_server::mars::permissions::{Consent, OperationEvidence, describe_request};
 use serde_json::{Value, json};
 
 const DEV: &[&str] = &["read", "edit", "test", "build", "run", "git"];
+const NAMES: [&str; 10] = [
+    "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
+    "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles",
+];
+const BASH: &str = "/usr/bin/bash -lc 'git status'";
+const CODEX: &str =
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'git status'";
+const PWSH: &str = "/usr/bin/pwsh -Command 'git status'";
 
 fn consent(repo: &Path) -> Consent {
     Consent {
@@ -19,108 +28,109 @@ fn consent(repo: &Path) -> Consent {
     }
 }
 
-fn request(command: &str, repo: &Path, shell: Option<&str>) -> Value {
-    json!({
+/// A declared startup environment: every name, `null` unless given.
+fn env(given: &[(&str, &Path)]) -> Value {
+    let mut vars: BTreeMap<&str, Value> = NAMES.iter().map(|name| (*name, Value::Null)).collect();
+    for (name, value) in given {
+        vars.insert(name, json!(value.to_string_lossy()));
+    }
+    json!({"how": "declared", "vars": vars})
+}
+
+fn read(command: &str, repo: &Path, shell: Option<&str>, startup: Value) -> OperationEvidence {
+    let request = json!({
         "tool_call": {"kind": "execute", "title": command,
                       "raw_input": {"command": command, "cwd": repo.to_string_lossy()}},
         "options": [{"optionId": "allow_once", "kind": "allow_once"},
                     {"optionId": "cancel", "kind": "reject_once"}],
-        "shell": shell, "shell_cwd": shell.map(|_| repo.to_string_lossy())
-    })
-}
-
-fn read(command: &str, repo: &Path, shell: Option<&str>) -> OperationEvidence {
-    describe_request(
-        &request(command, repo, shell),
-        Some(repo),
-        &repo.with_file_name("brain"),
-        &consent(repo),
-    )
+        "shell": shell, "shell_cwd": shell.map(|_| repo.to_string_lossy()),
+        "startup_env": startup
+    });
+    describe_request(&request, Some(repo), &repo.with_file_name("brain"), &consent(repo))
 }
 
 fn readable(operation: &OperationEvidence) -> bool {
     operation.category == "read" && operation.within
 }
 
-/// SAFETY of `set_var`/`remove_var`: this binary holds this one test, so no other thread reads
-/// the environment while it changes.
-fn homes(home: Option<&Path>, userprofile: Option<&Path>) {
-    unsafe {
-        for name in ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath"] {
-            std::env::remove_var(name);
-        }
-        if let Some(home) = home {
-            std::env::set_var("HOME", home);
-        }
-        if let Some(userprofile) = userprofile {
-            std::env::set_var("USERPROFILE", userprofile);
-        }
-    }
-}
-
 #[test]
-fn startup_files_in_a_workspace_by_any_home_spelling_or_link_stop_the_reading() {
+fn startup_code_the_run_could_write_stops_the_reading() {
     let root = std::env::temp_dir().join(format!("wrapper-startup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (home, other, repo) = (root.join("home"), root.join("other"), root.join("repo"));
     for folder in [&home, &other, &repo] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    let bash = "/usr/bin/bash -lc 'git status'";
-    let codex = "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'git status'";
+    let homes = env(&[("HOME", &home), ("USERPROFILE", &other)]);
+    let bash = |startup: Value| read(BASH, &repo, Some("bash"), startup);
+    let codex = |startup: Value| read(CODEX, &repo, None, startup);
+    let pwsh = |startup: Value| read(PWSH, &repo, Some("bash"), startup);
 
     // control: homes outside the workspace -- read
-    homes(Some(&home), Some(&other));
-    assert!(readable(&read(bash, &repo, Some("bash"))), "control bash");
+    assert!(readable(&bash(homes.clone())), "control bash");
+    assert!(readable(&pwsh(homes.clone())), "control pwsh");
     if !cfg!(windows) {
-        assert!(readable(&read(codex, &repo, None)), "control codex");
+        // (on Windows the real Documents folder is consulted as well)
+        assert!(readable(&codex(homes.clone())), "control codex");
     }
 
-    // no home at all -- nothing is read
-    homes(None, None);
-    assert!(!readable(&read(bash, &repo, Some("bash"))), "no home");
+    // CR9-5: nothing declared, declared not-reported, or a name left out -- nothing is read
+    for startup in [
+        Value::Null,
+        json!({"how": "not-reported", "vars": null}),
+        json!({"how": "declared", "vars": {"HOME": home.to_string_lossy()}}),
+        json!({"how": "observed", "vars": homes["vars"].clone()}),
+    ] {
+        assert!(!readable(&bash(startup.clone())), "bash with {startup}");
+        assert!(!readable(&codex(startup.clone())), "codex with {startup}");
+    }
+    // no home at all
+    assert!(!readable(&bash(env(&[]))), "no home");
 
-    // CR9-4: HOME is the workspace while USERPROFILE is elsewhere (and the other way round)
-    homes(Some(&repo), Some(&other));
-    assert!(!readable(&read(bash, &repo, Some("bash"))), "HOME is the workspace");
-    homes(Some(&other), Some(&repo));
-    assert!(!readable(&read(bash, &repo, Some("bash"))), "USERPROFILE is the workspace");
-    assert!(!readable(&read(codex, &repo, None)), "USERPROFILE is the workspace (codex)");
-
-    // BASH_ENV / ENV name a file any script runs first
-    homes(Some(&home), Some(&other));
+    // CR9-5: the runtime entry's own environment, whatever the server's: BASH_ENV / ENV into
+    // the workspace, HOME the workspace, PSModulePath in the workspace
+    let startup = repo.join("startup.sh");
     for name in ["BASH_ENV", "ENV"] {
-        unsafe { std::env::set_var(name, "/somewhere/env.sh") };
-        assert!(!readable(&read(bash, &repo, Some("bash"))), "{name} set");
-        unsafe { std::env::remove_var(name) };
+        let declared = env(&[("HOME", &home), ("USERPROFILE", &other), (name, &startup)]);
+        assert!(!readable(&bash(declared)), "{name} declared");
     }
+    // CR9-4: HOME is the workspace while USERPROFILE is elsewhere, and the other way round
+    assert!(!readable(&bash(env(&[("HOME", &repo), ("USERPROFILE", &other)]))), "HOME is the workspace");
+    assert!(!readable(&bash(env(&[("HOME", &other), ("USERPROFILE", &repo)]))), "USERPROFILE is the workspace");
+    assert!(!readable(&codex(env(&[("HOME", &other), ("USERPROFILE", &repo)]))), "USERPROFILE (codex)");
+    let modules = repo.join("Modules");
+    let declared = env(&[("HOME", &home), ("USERPROFILE", &other), ("PSModulePath", &modules)]);
+    assert!(!readable(&codex(declared)), "PSModulePath in the workspace");
 
-    // a PSModulePath folder in the workspace
-    unsafe { std::env::set_var("PSModulePath", repo.join("Modules")) };
-    assert!(!readable(&read(codex, &repo, None)), "PSModulePath in the workspace");
-    unsafe { std::env::remove_var("PSModulePath") };
+    // CR9-6: PowerShell on Unix reads its profiles under XDG_CONFIG_HOME
+    let declared = env(&[("HOME", &home), ("USERPROFILE", &other), ("XDG_CONFIG_HOME", &repo)]);
+    assert!(!readable(&pwsh(declared.clone())), "XDG_CONFIG_HOME is the workspace (pwsh)");
+    assert!(!readable(&codex(declared)), "XDG_CONFIG_HOME is the workspace (codex)");
+    let elsewhere = env(&[("HOME", &home), ("USERPROFILE", &other), ("XDG_CONFIG_HOME", &other)]);
+    assert!(readable(&pwsh(elsewhere)), "XDG_CONFIG_HOME elsewhere");
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        // CR9-3: a login file that links into the workspace (the link the owner's, its target not)
+        // CR9-3: a login file that links into the workspace (the link the owner's, its target
+        // not, and not yet written)
         symlink(repo.join("startup"), home.join(".bash_profile")).unwrap();
-        assert!(!readable(&read(bash, &repo, Some("bash"))), ".bash_profile links into the workspace");
+        assert!(!readable(&bash(homes.clone())), ".bash_profile links into the workspace");
         std::fs::remove_file(home.join(".bash_profile")).unwrap();
-        assert!(readable(&read(bash, &repo, Some("bash"))), "link removed");
+        assert!(readable(&bash(homes.clone())), "link removed");
 
         // a Documents folder redirected (linked) into the workspace: its profiles are the run's
         std::fs::create_dir_all(repo.join("docs")).unwrap();
         symlink(repo.join("docs"), home.join("Documents")).unwrap();
-        assert!(!readable(&read(codex, &repo, None)), "Documents links into the workspace");
+        assert!(!readable(&codex(homes.clone())), "Documents links into the workspace");
         std::fs::remove_file(home.join("Documents")).unwrap();
 
         // a link inside a startup folder that leads into the workspace
         std::fs::create_dir_all(home.join(".config").join("powershell")).unwrap();
         symlink(repo.join("mod"), home.join(".config").join("powershell").join("mod")).unwrap();
-        assert!(!readable(&read(codex, &repo, None)), "a link in a startup folder");
+        assert!(!readable(&codex(homes.clone())), "a link in a startup folder");
         std::fs::remove_file(home.join(".config").join("powershell").join("mod")).unwrap();
-        assert!(readable(&read(codex, &repo, None)), "startup folder link removed");
+        assert!(readable(&codex(homes.clone())), "startup folder link removed");
     }
     let _ = std::fs::remove_dir_all(root);
 }

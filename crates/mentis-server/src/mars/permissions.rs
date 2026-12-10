@@ -1707,6 +1707,59 @@ thread_local! {
     /// [`classify`] sets it for one request). A READ strictly inside one is the run reading back
     /// what it was handed, not a protected location (Python's `_OWN_FILES`).
     static OWN_FILES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// THE RUNTIME'S STARTUP ENVIRONMENT for the request being read, as MARS declared it for the
+    /// session (`startup_env`: the process's own values of the variables that decide what a
+    /// shell it starts runs first); `None` when not declared ([`classify`] sets it for one
+    /// request). Not the server's environment: MARS lays a runtime entry's own `env` over what
+    /// it inherits (CR9-5).
+    static STARTUP_ENV: std::cell::RefCell<Option<Vec<(String, Option<String>)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Sets [`STARTUP_ENV`] for one request and restores the previous value when dropped.
+struct StartupEnv(Option<Vec<(String, Option<String>)>>);
+
+impl StartupEnv {
+    fn set(vars: Option<Vec<(String, Option<String>)>>) -> Self {
+        Self(STARTUP_ENV.with(|env| env.replace(vars)))
+    }
+}
+
+impl Drop for StartupEnv {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        STARTUP_ENV.with(|env| *env.borrow_mut() = previous);
+    }
+}
+
+/// `startup_env` as MARS declares it (`{"how": "declared", "vars": {name: value | null}}`), or
+/// `None` for anything else: then no wrapper is read as its script.
+fn startup_env_of(value: Option<&Value>) -> Option<Vec<(String, Option<String>)>> {
+    let value = value?;
+    if value.get("how").and_then(Value::as_str) != Some("declared") {
+        return None;
+    }
+    let vars = value.get("vars")?.as_object()?;
+    vars.iter()
+        .map(|(name, value)| match value {
+            Value::Null => Some((name.clone(), None)),
+            Value::String(text) => Some((name.clone(), Some(text.clone()))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The runtime's value of `name` (`Ok(None)` when it has none), or `Err` when its startup
+/// environment was not declared or does not name `name`.
+fn startup_var(name: &str) -> Result<Option<String>, ()> {
+    STARTUP_ENV.with(|env| {
+        let env = env.borrow();
+        let vars = env.as_ref().ok_or(())?;
+        let found = vars.iter().find(|(key, _)| {
+            if cfg!(windows) { key.eq_ignore_ascii_case(name) } else { key == name }
+        });
+        found.map(|(_, value)| value.clone().filter(|value| !value.is_empty())).ok_or(())
+    })
 }
 
 /// Names that make a location protected wherever they are ([`protected_spelling`]).
@@ -1859,6 +1912,8 @@ fn classify(
 ) -> OperationEvidence {
     // THE RUN'S OWN FILES as MARS declared them for its session (accept6 D2)
     let _own = OwnFiles::set(own_file_dirs(request.get("own_files"), brain));
+    // ...and its startup environment, as MARS declared it (CR9-5)
+    let _startup = StartupEnv::set(startup_env_of(request.get("startup_env")));
     classify_request(request, workspace, brain, consent)
 }
 
@@ -8796,15 +8851,22 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 /// The startup files (`false`) and folders (`true`) `shell` may load, or `None` when they cannot
 /// be told (no home, `BASH_ENV`/`ENV` set, Windows' Documents folder unknown).
 fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, bool)>> {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    // the RUNTIME's environment as MARS declared it; undeclared (or a name it leaves out):
+    // nothing is read
+    let mut declared = std::collections::BTreeMap::new();
+    for name in [
+        "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
+        "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles",
+    ] {
+        declared.insert(name, startup_var(name).ok()?);
+    }
+    let var = |name: &str| declared.get(name).cloned().flatten();
     let mut homes = ["HOME", "USERPROFILE"]
         .into_iter()
         .filter_map(|name| var(name).map(PathBuf::from))
         .collect::<Vec<_>>();
     if let (Some(drive), Some(path)) = (var("HOMEDRIVE"), var("HOMEPATH")) {
-        let mut home = drive;
-        home.push(path);
-        homes.push(PathBuf::from(home));
+        homes.push(PathBuf::from(format!("{drive}{path}")));
     }
     if homes.is_empty() {
         return None;
@@ -8815,10 +8877,9 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
         .filter(|program| program.is_absolute() || wrapper_path(&program.to_string_lossy()).as_bytes().get(1) == Some(&b':'))
         .and_then(|program| program.parent().map(Path::to_path_buf));
     let mut places = Vec::new();
+    let system_root = var("SystemRoot").unwrap_or_else(|| r"C:\Windows".to_owned());
+    let program_files = var("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".to_owned());
     if shell == "powershell" {
-        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        let program_files =
-            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned());
         let mut pshomes = match &program_folder {
             Some(folder) => vec![folder.clone()],
             None => {
@@ -8838,6 +8899,14 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
             for name in ["profile.ps1", "Microsoft.PowerShell_profile.ps1"] {
                 places.push((pshome.join(name), false));
             }
+            places.push((pshome.join("Modules"), true));
+        }
+        // the module folders PowerShell searches when PSModulePath does not name them
+        places.push((Path::new(&program_files).join("WindowsPowerShell").join("Modules"), true));
+        places.push((Path::new(&program_files).join("PowerShell").join("Modules"), true));
+        // PowerShell on Unix: its profiles under XDG_CONFIG_HOME when set (CR9-6)
+        if let Some(config) = var("XDG_CONFIG_HOME") {
+            places.push((PathBuf::from(config).join("powershell"), true));
         }
         let mut documents = Vec::new();
         for home in &homes {
@@ -8859,7 +8928,7 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
             places.push((folder.join("PowerShell"), true));
         }
         if let Some(modules) = var("PSModulePath") {
-            places.extend(std::env::split_paths(&modules).filter(|p| !p.as_os_str().is_empty()).map(|p| (p, true)));
+            places.extend(std::env::split_paths(std::ffi::OsStr::new(&modules)).filter(|p| !p.as_os_str().is_empty()).map(|p| (p, true)));
         }
     } else {
         if var("BASH_ENV").is_some() || var("ENV").is_some() {
@@ -8878,8 +8947,6 @@ fn wrapper_startup(program: Option<&str>, shell: &str) -> Option<Vec<(PathBuf, b
             }
         }
         if cfg!(windows) {
-            let program_files =
-                std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned());
             etcs.push(Path::new(&program_files).join("Git").join("etc"));
         }
         for etc in etcs {
@@ -9631,6 +9698,9 @@ pub struct SessionFacts {
     /// Where the runtime saves this session's own oversize tool results, as MARS declared it
     /// (`own_files`, `how: declared`; accept6 D2): Python's `_RunState.own_files`.
     own_files: Vec<String>,
+    /// The runtime's startup environment as MARS declared it (`startup_env`, `how: declared`),
+    /// passed on unchanged; `Null` when not declared.
+    startup_env: Value,
 }
 
 impl SessionFacts {
@@ -9657,12 +9727,18 @@ impl SessionFacts {
             .filter(|path| !path.is_empty())
             .map(str::to_owned)
             .collect();
+        let startup_env = reported
+            .and_then(|reported| reported.get("startup_env"))
+            .filter(|fact| fact.get("how").and_then(Value::as_str) == Some("declared"))
+            .cloned()
+            .unwrap_or(Value::Null);
         Self {
             workspace: workspace.map(str::to_owned),
             shell,
             commands_start_in_session,
             executed: Vec::new(),
             own_files,
+            startup_env,
         }
     }
 
@@ -9717,6 +9793,7 @@ impl SessionFacts {
             "shell": self.shell,
             "shell_cwd": self.shell_cwd(call),
             "own_files": self.own_files,
+            "startup_env": self.startup_env,
         })
     }
 }
