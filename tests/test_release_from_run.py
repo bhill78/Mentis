@@ -268,3 +268,28 @@ def test_the_brains_searched_for_a_job_are_the_environments_then_the_review_brai
     assert [n for n, _p in me._job_brains(C(), {"name": "test", "brain": "X:/test"})] == ["test", "day-to-day"]
     C.acceptance_doc = {}
     assert [n for n, _p in me._job_brains(C(), {"name": "test", "brain": "X:/test"})] == ["test"]
+
+
+def test_release_test_follows_the_roles_acceptance_requires(rt, capsys):
+    """Review B1 (2026-12-10): release-test (the governed initiate_release build door) applies
+    acceptance as `deploy test` does: with required_for naming only production, an unreviewed
+    integrated commit is built for TEST; a recorded, unanswered rejection still refuses."""
+    doc = json.loads(rt.config.read_text("utf-8"))
+    doc["acceptance"]["required_for"] = ["production"]
+    doc["qualification"]["required_for"] = []
+    rt.config.write_text(json.dumps(doc), "utf-8")
+    h = rt.lane("lane1")
+    rt.merge(h)
+    # test/integration is no longer a protected ref under this configuration (A); the fixture's
+    # hook was installed with the older settings, so this push stands in for an ungated one
+    _git(rt.repo, "push", "-q", "--no-verify", "origin", "HEAD:test/integration")
+    c = _git(rt.repo, "rev-parse", "HEAD").stdout.strip()
+    assert rt.release_test(c) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    rt.verdict(h, "CHANGES NEEDED")
+    rt.built.clear()
+    for r in me.Config(rt.config).all_releases():
+        me.shutil.rmtree(me.Config(rt.config).release_dir(r["id"]))
+    assert rt.release_test(c) == 2
+    assert "a reviewer rejected a commit" in capsys.readouterr().err
+    assert rt.built == []

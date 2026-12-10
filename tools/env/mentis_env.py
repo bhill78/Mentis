@@ -745,7 +745,8 @@ def _acceptance_required(cfg: "Config", role: str) -> bool:
     doc = getattr(cfg, "acceptance_doc", None)
     if doc is None:
         return False
-    return role in (doc.get("required_for") or ["test", "production"])
+    req = doc.get("required_for")
+    return role in (["test", "production"] if req is None else req)
 
 
 def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None,
@@ -1412,11 +1413,22 @@ def _sync_tree(source: pathlib.Path, dest: pathlib.Path) -> dict:
     """Make `dest` hold exactly `source`'s files: a file whose bytes differ (or is new) is written
     and given the current time; a file `source` does not have is removed; an identical file is left
     untouched, keeping its time. {'written', 'removed', 'kept'} counts."""
-    stamp = time.time()
     want = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
     have = {p.relative_to(dest) for p in dest.rglob("*") if p.is_file()} if dest.exists() else set()
+    # stale files first (review N1): a path that is a file in one commit and a directory in the
+    # other is cleared before anything is written there
+    for rel in have - want:
+        p = dest / rel
+        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+        p.unlink()
+    for d in sorted((p for p in dest.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        if not any(d.iterdir()):
+            d.rmdir()
+    # strictly newer than anything kept, even if the clock stepped back
+    newest = max(((dest / r).stat().st_mtime for r in have & want), default=0.0)
+    stamp = max(time.time(), newest + 1.0)
     written = kept = 0
-    for rel in want:
+    for rel in sorted(want):
         a, b = source / rel, dest / rel
         if b.is_file() and b.stat().st_size == a.stat().st_size and b.read_bytes() == a.read_bytes():
             kept += 1
@@ -1427,13 +1439,6 @@ def _sync_tree(source: pathlib.Path, dest: pathlib.Path) -> dict:
         shutil.copyfile(a, b)
         os.utime(b, (stamp, stamp))
         written += 1
-    for rel in have - want:
-        p = dest / rel
-        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
-        p.unlink()
-    for d in sorted((p for p in dest.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-        if not any(d.iterdir()):
-            d.rmdir()
     return {"written": written, "removed": len(have - want), "kept": kept}
 
 
@@ -3701,7 +3706,8 @@ def _focused_basis(cfg: "Config", rid: str, job: dict) -> dict:
 
 def _mars_integration_head(cfg: Config, env: dict, s) -> str | None:
     """The head of MARS's integration branch a TEST release takes its MARS from, covered by current
-    acceptance and local CI like Mentis; None when no MARS repository is configured."""
+    acceptance like Mentis (full acceptance and local CI where required_for names the role, else
+    only a recorded rejection refuses); None when no MARS repository is configured."""
     mars = cfg.sources.get("mars") or {}
     if not mars.get("repo"):
         return None
@@ -3714,10 +3720,13 @@ def _mars_integration_head(cfg: Config, env: dict, s) -> str | None:
         raise Refused(f"MARS {mb} could not be read. Nothing was built")
     if s is not None:
         acc_mod = _acceptance_module()
-        why = acc_mod.uncovered(s, mars["repo"], m) + acc_mod.ci_blockers(s, mars["repo"], m)
+        need = s.requires(env.get("role") or "test")
+        why = acc_mod.uncovered(s, mars["repo"], m, rejections_only=not need) + (
+            acc_mod.ci_blockers(s, mars["repo"], m) if need else [])
         if why:
-            raise Refused(f"MARS {mb} ({m[:12]}) is not covered by current acceptance: " + "; ".join(why)
-                          + ". Nothing was built")
+            raise Refused((f"MARS {mb} ({m[:12]}) is not covered by current acceptance: " if need else
+                           f"a reviewer rejected a commit in MARS {mb} ({m[:12]}), unanswered: ")
+                          + "; ".join(why) + ". Nothing was built")
     return m
 
 
@@ -3743,9 +3752,14 @@ def cmd_release_test(cfg: Config, a) -> int:
                       f"only from the pushed integration line. Integrate it first. Nothing was built")
     if getattr(cfg, "acceptance_doc", None) is not None:
         s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
-        why = acc_mod.uncovered(s, str(cfg.repo), commit) + acc_mod.ci_blockers(s, str(cfg.repo), commit)
+        # as `deploy test` (review B1): full acceptance and local CI only where the section's
+        # required_for names the role; elsewhere only a recorded, unanswered rejection refuses
+        need = s.requires(env.get("role") or "test")
+        why = acc_mod.uncovered(s, str(cfg.repo), commit, rejections_only=not need) + (
+            acc_mod.ci_blockers(s, str(cfg.repo), commit) if need else [])
         if why:
-            raise Refused(f"{commit[:12]} is not covered by current acceptance: " + "; ".join(why)
+            raise Refused((f"{commit[:12]} is not covered by current acceptance: " if need else
+                           f"a reviewer rejected a commit in {commit[:12]}, unanswered: ") + "; ".join(why)
                           + ". Nothing was built")
     else:
         s = None

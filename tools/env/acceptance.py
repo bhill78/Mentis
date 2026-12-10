@@ -203,7 +203,11 @@ class Settings:
         #: refuses in every role whatever this says (owner, 2026-12-04: a rejected candidate is
         #: never deployed). Which roles is governance's to say (owner brief 2026-12-10: review and
         #: full regression are not prerequisites for TEST, Workflow ent-55a49d75d857).
-        self.required_for = list(doc.get("required_for") or ["test", "production"])
+        #: An explicit [] means no role (review B2); only an ABSENT key keeps the earlier behaviour.
+        #: (`protected_refs` keeps its older fallback: an empty list there still protects the
+        #: defaults, so a blank setting never drops push protection silently.)
+        self.required_for = (["test", "production"] if doc.get("required_for") is None
+                             else list(doc["required_for"]))
         mr = doc.get("mentis_reviews")
         if mr is not None and not (isinstance(mr, dict) and (mr.get("brain") or mr.get("brains"))):
             raise NotCovered(f"{source}: mentis_reviews names no Brain (resolve_section fills it from the "

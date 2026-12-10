@@ -1068,3 +1068,26 @@ def test_the_guard_fails_closed_when_what_test_serves_cannot_be_identified(w, mo
     # down, and nothing was ever served there: a first deploy has nothing to drop
     me.write_json(w.cfg.state("test") / "serving.json", {"environment": "test", "current": None, "history": []})
     assert me.integration_dropped(w.cfg, "test", candidate) is None
+
+
+def test_the_build_cache_sync_handles_a_file_that_becomes_a_directory_and_back(tmp_path):
+    """Review N1: stale paths are cleared before writing, and written files are newer than kept."""
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    (src / "foo").parent.mkdir(parents=True)
+    (src / "foo").write_text("file\n")
+    (src / "keep.rs").write_text("same\n")
+    me._sync_tree(src, dest)
+    kept_time = (dest / "keep.rs").stat().st_mtime
+    me.shutil.rmtree(src)
+    (src / "foo").mkdir(parents=True)
+    (src / "foo" / "bar.rs").write_text("now a dir\n")
+    (src / "keep.rs").write_text("same\n")
+    r = me._sync_tree(src, dest)
+    assert (dest / "foo" / "bar.rs").read_text() == "now a dir\n" and r["kept"] == 1
+    assert (dest / "foo" / "bar.rs").stat().st_mtime > kept_time
+    assert (dest / "keep.rs").stat().st_mtime == kept_time
+    me.shutil.rmtree(src)
+    src.mkdir()
+    (src / "foo").write_text("file again\n")
+    me._sync_tree(src, dest)
+    assert (dest / "foo").read_text() == "file again\n" and not (dest / "keep.rs").exists()

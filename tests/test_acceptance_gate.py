@@ -895,3 +895,15 @@ def test_mentis_reviews_of_the_accepted_baseline_line_decide_nothing(mworld):
     m = mworld.merge(h)
     mworld.verdict(h, "ACCEPT")
     assert ac.uncovered(mworld.s, mworld.repo, m, exclude=[line]) == []
+
+
+def test_an_explicit_empty_required_for_means_no_role(world):
+    """Review B2: [] is a choice (no role needs full acceptance), not a missing key."""
+    assert not ac.Settings({**world.doc, "required_for": []}, "t").requires("test")
+    assert not ac.Settings({**world.doc, "required_for": []}, "t").requires("production")
+    assert ac.Settings(world.doc, "t").requires("production"), "absent: every role, as before"
+    cfg = _Cfg(world, world.base)
+    cfg.acceptance_doc = {**world.doc, "required_for": []}
+    assert me._acceptance_required(cfg, "production") is False
+    cfg.acceptance_doc = dict(world.doc)
+    assert me._acceptance_required(cfg, "production") is True
