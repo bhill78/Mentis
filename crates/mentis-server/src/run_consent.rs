@@ -4,16 +4,18 @@
 //! for the run (`consent.of_run`), what enforces it (`permissions.enforcement`), how a change reaches
 //! the run (`permissions.change_effect`), every permission question answered (`consent.answered`)
 //! and the run's execution mode (`mode.report`). A POST records the owner's change as `consent-set`
-//! acts (the task's consent, public research, or tools for this run only), exactly as
-//! `consent.set_task` / `set_research` / `set_run_tools` do, and calls `consent_changed()` inside
-//! each writer job, so a question the run waits on is decided again under the new mode; a run whose
-//! compiled rules are now too wide is stopped and restarted by `mars/stale.rs` after the commit.
+//! acts (the task's consent, public research, or tools for this run only), as
+//! `consent.set_task` / `set_research` / `set_run_tools` do.
+//!
+//! Since execution simplification (2026-12-10) the record has no live effect on a run's
+//! operations: Mentis no longer decides them per call, so nothing waits on a change and no run is
+//! stopped or restarted for one. The GET keeps answering, so earlier runs' permission history stays
+//! readable; the consent's workspaces remain the run's additional directories.
 //!
 //! Authority is the route's: the owner's (the front gates every state-changing owner route before it
 //! gets here), never a worker grant.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use mentis_ops::overlay::RunObservation;
 use mentis_record::pyjson::{self, Py, dict};
@@ -23,8 +25,6 @@ use serde_json::Value;
 use crate::artifacts::{InTxn, Rec, Stop};
 use crate::mars::stale::RESTART_ASKED;
 
-/// `permissions.RECHECK_S`: how long a change waits for the questions the run was asking.
-const RECHECK: Duration = Duration::from_secs(3);
 
 /// A refusal: the status and `{"error": ...}` words.
 pub type Refused = (u16, String);
@@ -134,12 +134,6 @@ pub fn post(
             }
         }
     };
-    // What the run was asking when the change came: decided again by its own wait.
-    let waiting = if changed {
-        open_forms(writer, root, run)?
-    } else {
-        Vec::new()
-    };
     let start_ref = start.clone();
     let record = |detail: Py, caused_by: String, id: String| -> Result<(), Refused> {
         let owner = owner.clone();
@@ -147,7 +141,6 @@ pub fn post(
         let start = start_ref.clone();
         writer
             .run(move |tx| {
-                crate::mars::permissions::consent_changed();
                 tx.append_act(&ActRecord {
                     id,
                     at,
@@ -269,14 +262,10 @@ pub fn post(
             ids(),
         )?;
     }
-    // A QUESTION THE RUN WAS WAITING ON is decided again under the change, by its own wait; the
-    // answer says what became of it, read from the record.
-    let waited = if changed {
-        wait_decided(writer, root, run, &waiting)?
-    } else {
-        Vec::new()
-    };
-    answer(writer, root, run, held, &waited)
+    // Nothing waits on the change: since execution simplification (2026-12-10) a run's
+    // operations are not decided per call, so no question is open for it to decide again.
+    let _ = changed;
+    answer(writer, root, run, held, &[])
 }
 
 #[derive(Clone)]
@@ -350,69 +339,6 @@ fn consent_of(_root: &Path, writer: &Writer, run: &str) -> Result<Py, Refused> {
             Ok(asked.get("consent").cloned().unwrap_or(Py::None))
         })
         .map_err(read_error)
-}
-
-/// The permission forms of the run no answer has yet been recorded for.
-fn open_forms(writer: &Writer, root: &Path, run: &str) -> Result<Vec<String>, Refused> {
-    let (run_id, root) = (run.to_owned(), root.to_owned());
-    writer
-        .run(move |tx| {
-            let mut rec = Rec::new(tx, &root);
-            let acts = rec
-                .children(&run_id)
-                .map_err(rd)?;
-            let answered: Vec<String> = acts
-                .iter()
-                .filter(|act| act.is("operation-answered"))
-                .filter_map(|act| act.detail_text("form").ok().flatten())
-                .collect();
-            let mut forms = Vec::new();
-            for form in rec
-                .of_kind("decision-form")
-                .map_err(rd)?
-            {
-                let ours = form
-                    .detail_text("run")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|said| said == run_id);
-                let permission = form
-                    .detail_get("permission")
-                    .ok()
-                    .flatten()
-                    .is_some_and(Py::truthy);
-                if ours && permission && !answered.contains(&form.id) {
-                    forms.push(form.id);
-                }
-            }
-            Ok(forms)
-        })
-        .map_err(read_error)
-}
-
-/// `permissions.rechecked`: wait, at most `RECHECK`, until each form has been decided again.
-fn wait_decided(
-    writer: &Writer,
-    root: &Path,
-    run: &str,
-    forms: &[String],
-) -> Result<Vec<String>, Refused> {
-    if forms.is_empty() {
-        return Ok(Vec::new());
-    }
-    let end = Instant::now() + RECHECK;
-    loop {
-        let position = writer.commit_position();
-        let open = open_forms(writer, root, run)?;
-        if !forms.iter().any(|form| open.contains(form)) {
-            break;
-        }
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() || writer.wait_for_commit_after(position, left).is_none() {
-            break;
-        }
-    }
-    Ok(forms.to_vec())
 }
 
 struct Read {

@@ -1542,13 +1542,20 @@ fn planned(
     let consent = match &spec.consent {
         Some(raw) => match mentis_ops::consent::stated(raw) {
             Ok(Some(consent)) => Some(consent),
-            _ => return fwd("a consent Python words or judges"),
+            // Refused here rather than handed to Python for its wording: the consent path is
+            // native only (execution simplification, 2026-12-10).
+            Ok(None) => {
+                return refused(dict([(
+                    "error",
+                    Py::str(
+                        "consent is not valid: name a mode (ask, task, deny, all), absolute workspaces outside Mentis's own data, and known categories",
+                    ),
+                )]));
+            }
+            Err(error) => return refused(dict([("error", Py::str(format!("consent could not be read: {error}")))])),
         },
         None => None,
     };
-    // (A continuation that says what the work may do reaches the runs still carrying it: a run
-    // that watches its compiled rules reads the consent after any commit, and a question waiting
-    // for the owner decides again when `consent_changed` moves, below.)
     let planned_mode = if spec.execution_mode.is_some() || spec.execution_mode_ack.is_some() {
         if let Some(mode_raw) = &spec.execution_mode {
             const MODES: [&str; 3] = ["sandboxed", "unrestricted-host", "container"];
@@ -2354,11 +2361,6 @@ fn ask_mentis(
         }
         _ => None,
     };
-    // The owner's Permission Mode on a follow-up governs the work from then on, and live runs of
-    // it are rechecked against it (`consent._after_set`): the commit moves the consent stamp.
-    if target.is_some() && plan.permissions.iter().any(|(key, _)| *key == "consent") {
-        crate::mars::permissions::consent_changed();
-    }
     let expectation = act(
         rec,
         world,
@@ -2882,11 +2884,6 @@ fn decide_post(
             "requirement_warnings",
             Py::List(warnings.into_iter().map(Py::str).collect()),
         );
-    }
-    // A continuation that says what the work may do reaches the runs still carrying it
-    // (`consent._after_set`): the commit moves the stamp the waiting questions watch.
-    if asked.specs.iter().any(|spec| spec.consent.is_some()) {
-        crate::mars::permissions::consent_changed();
     }
     let mut resumed = Vec::new();
     if let Some(plan) = &unaddressed {

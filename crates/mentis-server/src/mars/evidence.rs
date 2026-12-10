@@ -676,7 +676,7 @@ impl EndIdentity {
             if !matches!(call.status.as_deref(), Some("pending" | "in_progress")) {
                 continue;
             }
-            let (redacted_title, _) = super::permissions::redact(&call.title);
+            let (redacted_title, _) = super::redact::redact(&call.title);
             let names = killed_names(&redacted_title);
             let hit = hits_runtime(&names, &self.runtime);
             if !hit.is_empty() {
@@ -684,7 +684,7 @@ impl EndIdentity {
             }
         }
         let (call, hit) = matched?;
-        let (redacted_title, _) = super::permissions::redact(&call.title);
+        let (redacted_title, _) = super::redact::redact(&call.title);
         let command_trunc: String = redacted_title.chars().take(300).collect();
         let names_words = hit
             .iter()
@@ -961,7 +961,7 @@ fn stderr_tail(outcome: &NativeOutcome) -> Option<String> {
     let chars: Vec<char> = tail.chars().collect();
     let start = chars.len().saturating_sub(2000);
     let bounded: String = chars[start..].iter().collect();
-    let (redacted, _) = super::permissions::redact(&bounded);
+    let (redacted, _) = super::redact::redact(&bounded);
     Some(redacted)
 }
 
@@ -1760,7 +1760,7 @@ impl Measured {
         let mut tool_calls = Vec::new();
         let mut native_workers = Vec::new();
         for call in &tool_calls_map {
-            let (redacted_title, title_redacted) = super::permissions::redact(&call.title);
+            let (redacted_title, title_redacted) = super::redact::redact(&call.title);
             let mut fields = vec![
                 ("id".into(), Py::str(&call.id)),
                 ("title".into(), Py::str(&redacted_title)),

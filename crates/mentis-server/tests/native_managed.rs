@@ -1871,7 +1871,7 @@ fn resumed_work_is_not_met_by_its_older_pending_claim() {
     );
     assert_eq!(count(&writer, "expectation-met", None), 0);
 
-    // The second run starts; the owner narrows consent on it, it is halted and ends cancelled.
+    // The second run starts and ends cancelled.
     let second = start(
         &writer,
         &root,
@@ -1880,19 +1880,6 @@ fn resumed_work_is_not_met_by_its_older_pending_claim() {
         "exe-resumed-second",
     );
     writer.append_act(second.clone()).unwrap();
-    writer
-        .append_act(ActRecord {
-            id: "opr-resumed-second-restart".into(),
-            at: 1_796_300_220.0,
-            actor: "mentis".into(),
-            act: mentis_server::mars::stale::RESTART_ASKED.into(),
-            conversation: second.conversation.clone(),
-            execution: second.execution.clone(),
-            caused_by: Some(second.id.clone()),
-            because: Some("the owner narrowed consent".into()),
-            ..ActRecord::default()
-        })
-        .unwrap();
     writer
         .append_act(ActRecord {
             id: "opr-resumed-second-end".into(),
@@ -1907,16 +1894,6 @@ fn resumed_work_is_not_met_by_its_older_pending_claim() {
             ..ActRecord::default()
         })
         .unwrap();
-    assert_eq!(
-        mentis_server::mars::stale::restart_if_asked(&writer, &second.id).unwrap(),
-        mentis_server::mars::stale::Restart::Again {
-            request: request.clone()
-        }
-    );
-    assert_eq!(
-        count(&writer, mentis_server::mars::stale::RESTARTED, None),
-        1
-    );
     assert_eq!(count(&writer, "expectation-met", None), 0);
     drop(writer);
     task.join();

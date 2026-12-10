@@ -60,6 +60,7 @@ pub mod node_update;
 pub mod outcome;
 pub mod owed;
 pub mod permissions;
+pub mod redact;
 pub mod policy;
 pub mod production;
 pub mod prompt;

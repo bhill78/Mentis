@@ -21,7 +21,7 @@ use super::durable::{DurableStart, StartCommit};
 use super::failure::{self, BeforeStartFailure, FailureIdentity};
 use super::managed;
 use super::mode;
-use super::permissions::{self, LivePolicy, RunIdentity};
+use super::permissions;
 use super::policy::NativeStartPolicy;
 use super::runs::Runs;
 use super::selection;
@@ -134,8 +134,6 @@ pub struct PreparedLifecycle {
     after_start_steps: Vec<(String, Py)>,
     tooling: (super::tooling::Facts, super::tooling::ConsentOptions),
     replacement_allowed: bool,
-    /// Set for a run whose session is sent rules a narrowed consent would leave stale.
-    watch: Option<(LivePolicy, super::stale::Compiled)>,
     /// The spans of both payloads as the lifecycle left them, for the sent receipt.
     observed: super::observe::Observed,
     /// The model the prompt is sent to, for the sent receipt.
@@ -249,7 +247,6 @@ impl PreparedLifecycle {
         let writer = self.start.writer.clone();
         let run = start.id.clone();
         let request = start.caused_by.clone().unwrap_or_default();
-        let workspace = self.run.cwd.clone();
         let replacement_allowed = self.replacement_allowed;
         // Where the composition's sources are committed to the run's grant after its receipt.
         let delivery = self
@@ -304,32 +301,6 @@ impl PreparedLifecycle {
                         .as_ref()
                         .and_then(|opened| opened.pointer("/result/_meta")),
                 );
-                // EACH PERMISSION REQUEST IS READ AS PYTHON READS IT: the runtime's message made
-                // into the reader's request, with the session's shell and where its commands
-                // start, from what MARS reported and the shell calls the session has made.
-                let session_facts = std::sync::Arc::new(std::sync::Mutex::new(
-                    permissions::SessionFacts::new(Some(&workspace), reported.as_ref()),
-                ));
-                let observed = session_facts.clone();
-                let mut on_update = std::mem::replace(&mut prompt.on_update, Box::new(|_| {}));
-                prompt.on_update = Box::new(move |update| {
-                    if let Ok(mut facts) = observed.lock() {
-                        facts.observe(&update.message);
-                    }
-                    on_update(update)
-                });
-                let mut permission = std::mem::replace(
-                    &mut prompt.permission,
-                    Box::new(|_| unreachable!("replaced before the prompt is sent")),
-                );
-                prompt.permission = Box::new(move |message| {
-                    let request = match session_facts.lock() {
-                        Ok(facts) => facts.request(message),
-                        // Unreadable facts: where a shell command starts is not known.
-                        Err(_) => permissions::SessionFacts::default().request(message),
-                    };
-                    permission(&request)
-                });
                 let effective = super::tooling::effective(reported.as_ref(), &facts, &options);
                 prompt.prompt = super::tooling::with_tooling_traced(
                     &prompt.prompt,
@@ -385,7 +356,6 @@ impl PreparedLifecycle {
                         return before_start_outcome(writer, &start, outcome, error, false);
                     }
                 };
-                let halt = cancellation.clone();
                 let controlled = match control.register_charged(
                     &run,
                     &request,
@@ -398,31 +368,10 @@ impl PreparedLifecycle {
                         return before_start_outcome(writer, &start, outcome, error, false);
                     }
                 };
-                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let watching = self.watch.map(|(policy, compiled)| {
-                    let watch = super::stale::Watch {
-                        writer: writer.clone(),
-                        policy,
-                        run: run.clone(),
-                        compiled,
-                        cancellation: halt,
-                    };
-                    let done = done.clone();
-                    tokio::task::spawn_blocking(move || watch.until(done))
-                });
                 let mut coordinated = super::coordinator::perform(
                     controlled, admission, session, self.start, prompt, end,
                 )
                 .await;
-                done.store(true, std::sync::atomic::Ordering::SeqCst);
-                if let Some(watching) = watching {
-                    let watched = watching.await.unwrap_or_else(|error| {
-                        Err(format!("the consent watch panicked: {error}"))
-                    });
-                    if let Err(error) = watched {
-                        coordinated.record_error.get_or_insert(error);
-                    }
-                }
                 if coordinated.record_error.is_none()
                     && let Some(end) = coordinated.end.as_ref()
                 {
@@ -695,46 +644,6 @@ impl PreparedDispatch {
         self
     }
 
-    /// Construct the only production permission callback from this exact decided start.
-    fn permissions(
-        &self,
-        writer: mentis_record::write::Writer,
-        root: impl AsRef<std::path::Path>,
-        wait: Duration,
-    ) -> Result<LivePolicy, String> {
-        LivePolicy::new(
-            writer,
-            root,
-            RunIdentity {
-                run: self.start.id.clone(),
-                at: self.start.at,
-                actor: self.start.actor.clone(),
-                conversation: self
-                    .start
-                    .conversation
-                    .clone()
-                    .ok_or("the composed start has no Conversation")?,
-                turn: self
-                    .start
-                    .turn
-                    .clone()
-                    .ok_or("the composed start has no Turn")?,
-                execution: self
-                    .start
-                    .execution
-                    .clone()
-                    .ok_or("the composed start has no execution")?,
-                runtime: self
-                    .start
-                    .runtime
-                    .clone()
-                    .ok_or("the composed start has no runtime")?,
-            },
-            Some(std::path::Path::new(&self.workspace)),
-            wait,
-        )
-    }
-
     /// Bind the already-decided pre-open facts to the one durable lifecycle. This consumes the
     /// dispatch so its grant, placement, admission hooks and RunSpec cannot be split across runs.
     pub fn lifecycle(
@@ -742,26 +651,19 @@ impl PreparedDispatch {
         writer: Writer,
         runs: Arc<Runs>,
         root: impl AsRef<std::path::Path>,
-        permission_wait: Duration,
+        // Unused since runtime permission requests are answered at once (2026-12-10).
+        _permission_wait: Duration,
         mut request: PromptRequest,
     ) -> Result<PreparedLifecycle, String> {
         let root = root.as_ref().to_path_buf();
-        let permission = self.permissions(writer.clone(), &root, permission_wait)?;
         let (consent, consent_projection) = permissions::initial_consent(&writer, &self.start)?;
-        let watch = match super::stale::Compiled::watched(&self.placement.runtime, &consent) {
-            Some(compiled) => Some((
-                self.permissions(writer.clone(), &root, permission_wait)?,
-                compiled,
-            )),
-            None => None,
-        };
         let continuity = super::continuity::decide(
             &mut self.start,
             &mut self.run.meta,
             self.continuity_previous,
             self.resumed_from,
             &self.workspace,
-            &consent,
+            &consent.workspaces,
         )?;
         self.run.meta.insert(
             "mars/consent".into(),
@@ -941,7 +843,7 @@ impl PreparedDispatch {
             prompt: request.prompt,
             reservation,
             turn_timeout: request.turn_timeout,
-            permission: permission.callback(),
+            permission: Box::new(|request: &Value| permissions::runtime_answer(request)),
             on_update: request.on_update,
             gate: None,
             on_delivery,
@@ -958,7 +860,6 @@ impl PreparedDispatch {
             after_start_steps: self.after_start_steps,
             tooling: (facts, consent_options),
             replacement_allowed: self.replacement_allowed,
-            watch,
             observed,
             model: self.window.0.clone(),
             fit_window: self.window.1,

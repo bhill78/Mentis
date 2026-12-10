@@ -1,7 +1,7 @@
 //! Record-only runtime-session continuity for native production dispatch.
 //!
 //! A continuation may prefer the placement that produced its latest resumable session, but the
-//! opaque token is not sent until selection and initial consent have produced the exact new basis.
+//! opaque token is not sent until selection has produced the exact new basis.
 //! The end record retains both MARS's new token and whether an attempted resume actually happened.
 
 use std::path::Path;
@@ -12,7 +12,6 @@ use mentis_record::{Flow, Param};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::permissions::Consent;
 use super::{NativeOutcome, NodeOffer, Placement};
 
 #[derive(Clone, Debug)]
@@ -214,7 +213,7 @@ pub fn decide(
     previous: Previous,
     resumed_from: bool,
     workspace: &str,
-    consent: &Consent,
+    directories: &[String],
 ) -> Result<Decision, String> {
     let participant = start.actor.clone();
     let backend = start.runtime.clone();
@@ -229,7 +228,7 @@ pub fn decide(
         &conversation,
         detail,
         workspace,
-        consent,
+        directories,
     )?;
     let mut asked = false;
     let decided = if !resumed_from {
@@ -365,7 +364,7 @@ fn basis(
     conversation: &str,
     detail: &Py,
     workspace: &str,
-    consent: &Consent,
+    directories: &[String],
 ) -> Result<Py, String> {
     let admission = detail
         .get("dispatch_admission")
@@ -414,27 +413,11 @@ fn basis(
         .or_else(|| detail.get("selected_model"))
         .cloned()
         .unwrap_or(Py::None);
-    let directories = sorted_strings(consent.workspaces.iter().map(|path| normalized(path)));
+    let directories = sorted_strings(directories.iter().map(|path| normalized(path)));
     let authority = pyjson::dict([
         ("scope", authority.get("scope").cloned().unwrap_or(Py::None)),
         ("organising", sorted_py_strings(authority.get("organising"))),
         ("permitted", sorted_py_strings(authority.get("permitted"))),
-    ]);
-    let consent_basis = pyjson::dict([
-        ("mode", Py::str(&consent.mode)),
-        (
-            "workspaces",
-            Py::List(sorted_strings(consent.workspaces.iter().cloned())),
-        ),
-        (
-            "categories",
-            Py::List(sorted_strings(consent.categories.iter().cloned())),
-        ),
-        (
-            "tools",
-            Py::List(sorted_strings(consent.tools.iter().cloned())),
-        ),
-        ("research", Py::Bool(consent.research)),
     ]);
     let holding = admission
         .get("governing_components")
@@ -477,7 +460,6 @@ fn basis(
         ("workspace".into(), Py::str(normalized(workspace))),
         ("directories".into(), Py::List(directories)),
         ("authority".into(), Py::str(signature(&authority))),
-        ("consent".into(), Py::str(signature(&consent_basis))),
         ("workflow".into(), Py::str(signature(&workflow))),
     ];
     if let Some(managed) = managed {
@@ -497,7 +479,6 @@ fn mismatch(held: &Py, now: &Py) -> Option<&'static str> {
         ("managed_context", "the managed request context changed"),
         ("workflow", "the Workflow changed"),
         ("authority", "what the work may do changed"),
-        ("consent", "the run consent changed"),
     ] {
         if held.get(key) != now.get(key) {
             return Some(words);
@@ -607,14 +588,8 @@ mod tests {
         }
     }
 
-    fn consent() -> Consent {
-        Consent {
-            mode: "task".into(),
-            workspaces: vec!["C:\\Work\\Repo".into()],
-            categories: vec!["test".into(), "build".into()],
-            tools: Vec::new(),
-            research: false,
-        }
+    fn directories() -> Vec<String> {
+        vec!["C:\\Work\\Repo".into()]
     }
 
     #[test]
@@ -626,7 +601,7 @@ mod tests {
             Previous::default(),
             false,
             "C:\\Work\\Repo",
-            &consent(),
+            &directories(),
         )
         .unwrap();
         let mut held = initial.basis;
@@ -649,7 +624,7 @@ mod tests {
             previous,
             true,
             "C:\\Work\\Repo",
-            &consent(),
+            &directories(),
         )
         .unwrap();
         assert!(decision.asked);
@@ -661,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_consent_forces_fresh_and_end_evidence_reports_mars_truth() {
+    fn changed_directories_force_fresh_and_end_evidence_reports_mars_truth() {
         let mut first = start();
         let initial = decide(
             &mut first,
@@ -669,7 +644,7 @@ mod tests {
             Previous::default(),
             false,
             "C:\\Work\\Repo",
-            &consent(),
+            &directories(),
         )
         .unwrap();
         let mut held = initial.basis.clone();
@@ -679,8 +654,8 @@ mod tests {
             held: Some(held),
             why: String::new(),
         };
-        let mut narrowed = consent();
-        narrowed.mode = "deny".into();
+        let mut narrowed = directories();
+        narrowed.push("C:\\Work\\Other".into());
         let mut continued = start();
         let mut meta = Map::new();
         let fresh = decide(
@@ -694,7 +669,7 @@ mod tests {
         .unwrap();
         assert!(!fresh.asked);
         assert!(meta.get("mars/resume").is_none());
-        assert_eq!(fresh.decided, "fresh session: the run consent changed");
+        assert_eq!(fresh.decided, "fresh session: different additional directories");
 
         let asked = Decision {
             basis: initial.basis,

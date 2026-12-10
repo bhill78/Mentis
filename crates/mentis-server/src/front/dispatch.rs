@@ -12,7 +12,6 @@ use super::{Shared, say};
 use crate::mars::Cancellation;
 use crate::mars::handoff::{self, CallerSaid};
 use crate::mars::production::{self, PromptAdmission, PromptRequest};
-use crate::mars::stale::Restart;
 
 pub const PATH: &str = "/private/dispatch";
 pub const DRAIN_PATH: &str = "/api/server/drain";
@@ -1299,19 +1298,8 @@ async fn perform(
         }
     }
     match &ended {
-        // Halted for a narrowed consent: its work has not ended, so nothing waiting on it
-        // resumes and no claim it holds is reconciled; it may run again at once.
-        Ok(Ran::Held) | Ok(Ran::Ended(Restart::Held, _)) => {}
-        Ok(Ran::Ended(Restart::Again { request }, _)) => spawn(
-            writer,
-            request.clone(),
-            launch,
-            Vec::new(),
-            None,
-            CallerSaid::default(),
-            format!("restart {request} under the consent now in force"),
-        ),
-        Ok(Ran::Ended(Restart::Ordinary, started)) => {
+        Ok(Ran::Held) => {}
+        Ok(Ran::Ended(started)) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
             coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), started.clone()).await;
@@ -1567,8 +1555,8 @@ enum Ran {
     Held,
     /// A remote node failed before start; select once more without that node.
     Replacement(String),
-    /// How it ended, and the run's `execution-started` act where one was committed.
-    Ended(Restart, Option<String>),
+    /// It ended; the run's `execution-started` act where one was committed.
+    Ended(Option<String>),
 }
 
 /// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Read after what resumes
@@ -1888,22 +1876,7 @@ async fn run_once(
                 }
             }
             let started = outcome.start.is_some().then(|| run.clone());
-            let restart = if outcome.start.is_some() {
-                let writer = writer.clone();
-                tokio::task::spawn_blocking(move || {
-                    crate::mars::stale::restart_if_asked(&writer, &run)
-                })
-                .await
-                .map_err(|error| format!("the restart decision panicked: {error}"))
-                .and_then(|decided| decided)
-                .unwrap_or_else(|error| {
-                    say(&error);
-                    Restart::Ordinary
-                })
-            } else {
-                Restart::Ordinary
-            };
-            (Ran::Ended(restart, started), expired)
+            (Ran::Ended(started), expired)
         }
         production::DispatchOutcome::Held { expired, .. } => (Ran::Held, expired),
     };
