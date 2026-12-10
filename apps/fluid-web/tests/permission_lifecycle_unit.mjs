@@ -103,8 +103,8 @@ const BRAIN_B = 'corpus-1@9f8e7d6c5b4a3921'
 const OWNER_A = 'ent-owner-a'
 const OWNER_B = 'ent-owner-b'
 const SCOPE_A = `${BRAIN_A}|${OWNER_A}`
-const ALL = { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, followUp: 1 }
-const TASK = { consent: { mode: 'task', workspaces: ['C:\\Work\\MARS'] } }
+const ALL = { coordinate: true, followUp: 1 }
+const TASK = { followUp: 2 }
 const worker = (over = {}) => ({ participant: 'ent-worker', alias: '@Worker', dispatch: true, ...over })
 
 /* ---- the lifecycle, mounted --------------------------------------------- */
@@ -170,8 +170,8 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
   ok(seen.draft.seeded, 'and the fresh draft is filled in')
   eq(seen.draft.askMentis, ALL, 'with exactly what was saved')
   is(seen.draft.seededIn, SCOPE_A, 'marked with the Brain and owner it was filled in for')
-  eq(sent(seen), { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, follow_up: { depth: 1 } },
-    'and the submission carries the three concrete values')
+  eq(sent(seen), { coordinate: true, follow_up: { depth: 1 } },
+    'and the submission carries the saved authority and side-work values')
   ok(seen.preference && seen.preference.matches, 'the panel can say that what is saved is what is chosen')
   /* FILLED IN ONCE: the owner clears a setting and it stays cleared. */
   const after = mount({ storage, binding: (() => { const b = createBinding(); b.saw(BRAIN_A); return b })() })
@@ -260,7 +260,8 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
   eq(seen.draft.askMentis, ALL, 'a fresh post is filled in')
   /* somebody marked for work takes a copy of it, as they should on new Work */
   edit((d) => ({ ...d, to: [worker()] }))
-  eq(seen.draft.to[0].consent, ALL.consent, 'whoever is marked for work takes a copy')
+  eq(seen.draft.to[0].coordinate, ALL.coordinate, 'whoever is marked for work takes a copy of authority')
+  eq(seen.draft.to[0].followUp, ALL.followUp, 'and side-work permission')
   ok(seen.draft.to[0].seeded, 'marked as having taken it')
   /* THE OWNER CHOOSES REPLY. A reply carries the permissions already
      recorded for what it continues; this default was for new Work. */
@@ -317,17 +318,17 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
   const binding = createBinding()
   const { seen, edit } = mount({ storage, binding, confirm: async () => null })
   is(seen.scope, undefined, 'the Brain has not answered yet')
-  /* the owner marks somebody for work and chooses, by hand, the two
-     selections that say what they say by being ABSENT */
-  edit((d) => ({ ...d, to: [withDecision(withDecision(worker(), 'consent'), 'followUp')] }))
+  /* the owner marks somebody for work and chooses, by hand, the selection
+     that says what it says by being ABSENT */
+  edit((d) => ({ ...d, to: [withDecision(worker(), 'followUp')] }))
   /* ... and the answer arrives now */
   R.act(() => { binding.saw(BRAIN_A) })
   eq(seen.draft.askMentis, ALL, 'the draft itself is filled in when the answer arrives')
-  is(seen.draft.to[0].consent, undefined, 'the explicit "Ask for permission" stands: it is not filled in')
-  is(seen.draft.to[0].followUp, undefined, 'and so does "Asks before pursuing side work"')
+  is(seen.draft.to[0].consent, undefined, 'no Permission Mode is filled in')
+  is(seen.draft.to[0].followUp, undefined, 'the explicit "Asks before pursuing side work" stands: it is not filled in')
   is(seen.draft.to[0].coordinate, true, 'what the owner said nothing about is filled in, as populate does')
   const one = bodyOf(seen.sending, OWNER_A, []).dispatch[0]
-  no('consent' in one, 'so the dispatch asks for permission, as the owner chose')
+  no('consent' in one, 'no Permission Mode is sent')
   no('follow_up' in one, 'and asks before pursuing side work')
   is(one.coordinate, true, 'while carrying what was filled in')
   /* AN EXPLICIT "DOES THIS WORK ONLY" IS A VALUE, and is equally kept. */
@@ -350,8 +351,8 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
   is(asks, 1, 'the composer asks which Brain the server serves, once')
   is(seen.scope, SCOPE_A, 'and so has a scope on a page that never bound itself')
   eq(seen.draft.askMentis, ALL, 'new Work started from there is filled in like any other')
-  eq(sent(seen), { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, follow_up: { depth: 1 } },
-    'and its submission carries the three concrete values')
+  eq(sent(seen), { coordinate: true, follow_up: { depth: 1 } },
+    'and its submission carries the saved authority and side-work values')
   /* NOT ASKED WHERE IT WOULD BE POINTLESS OR UNWANTED */
   const bound = createBinding()
   bound.saw(BRAIN_A)
@@ -391,10 +392,10 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
   const binding = createBinding()
   binding.saw(BRAIN_A)
   const { seen, edit } = mount({ storage, binding })
-  edit((d) => ({ ...d, seeded: true, seededIn: SCOPE_A, askMentis: { ...TASK, decided: ['consent'] } }))
+  edit((d) => ({ ...d, seeded: true, seededIn: SCOPE_A, askMentis: { ...TASK, decided: ['followUp'] } }))
   R.act(() => { seen.preference.save() })
   is(seen.saved.state, 'saved', 'what the panel chose is saved for this Brain and owner')
-  eq(seen.saved.saved, TASK, 'as the three selections and nothing else: a decision is not part of a saved configuration')
+  eq(seen.saved.saved, TASK, 'as the saved selections and nothing else: a decision is not part of a saved configuration')
   ok(seen.preference.matches, 'and the panel says that what is saved is what is chosen')
   R.act(() => { seen.preference.clear() })
   is(seen.saved.state, 'none', 'and clearing it leaves nothing saved')
@@ -476,7 +477,7 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
     const brain = held(binding, BRAIN_B)
     const draft = keptOnA({ to: [worker({ ...ALL, seeded: true })] })
     const { seen } = mount({ storage, binding, draft, confirm: brain.confirm })
-    eq(seen.draft.to[0].consent, ALL.consent, 'the named recipient still holds the copy it took on the other Brain')
+    eq(seen.draft.to[0].coordinate, ALL.coordinate, 'the named recipient still holds the copy it took on the other Brain')
     const ready = await send(seen, brain.answer)
     ok(ready.ok, 'the named submission is placed too')
     const one = bodyOf(ready.draft, OWNER_A, []).dispatch[0]
@@ -497,7 +498,7 @@ const sent = (seen) => bodyOf(seen.sending, OWNER_A, []).ask_mentis
     ok(ready.ok, 'the answer names the Brain the draft was filled in on')
     is(ready.scope, SCOPE_A, 'which is where this submission is recorded')
     eq(bodyOf(ready.draft, OWNER_A, []).ask_mentis,
-      { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, follow_up: { depth: 1 } },
+      { coordinate: true, follow_up: { depth: 1 } },
       'so what the owner has been looking at is exactly what is sent')
   }
 

@@ -17,10 +17,8 @@
  * execution node by its id; the server places the run there or refuses,
  * never elsewhere. Unset is Mentis placing it.
  *
- * THE WORK'S REPOSITORY (E-2). An absolute directory: the run works there, is
- * placed only on a machine that holds it, and Permission Mode's approved
- * workspaces always include it -- so routine operations in it are not asked
- * one by one. */
+ * THE WORK'S REPOSITORY (E-2). An absolute directory: the run works there and
+ * is placed only on a machine that holds it. */
 
 import { grantedAuthority, type Addressee } from '../../composer/draft'
 import { useApi } from '../../api'

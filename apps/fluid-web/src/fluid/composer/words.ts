@@ -42,10 +42,10 @@ export function tokenOf(a: Addressee, declared: Declared[], personaName?: (id: s
   if (a.coordinate) said.push('coordinates')
   said.push(a.followUp === undefined ? 'asks before side work'
     : a.followUp === 'unrestricted' ? 'side work: free' : `side work: ${a.followUp} deep`)
-  /* THE EFFECTIVE PERMISSION AND EXECUTION MODES, last, in a few words
-     ("routine · host"): Permission always, Execution where the runtime's
-     default or a choice is known. */
-  said.push(modesWords(a, w.runtime, info))
+  /* The effective Execution Mode, last, where the runtime's default or a
+     choice is known. */
+  const modes = modesWords(a, w.runtime, info)
+  if (modes) said.push(modes)
   return said.join(' · ')
 }
 

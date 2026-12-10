@@ -21,7 +21,7 @@
  * presented quietly: it is a decision about what sending MEANS, which no
  * amount of addressing answers.
  *
- * Runtime/model/effort, Persona, authority and consent choices continue to be
+ * Runtime/model/effort, Persona, authority and execution choices continue to be
  * made by the shared `Settings` component, opened from the addressee's chip.
  * The drafts record, the settling keys, `bodyOf` and `ACTION_WHY` are all
  * unchanged. */
@@ -37,8 +37,7 @@ import Settings from '../../fluid/composer/Settings'
 import SlashPalette from '../../fluid/composer/SlashPalette'
 import { routeKey } from '../../fluid/composer/sendKey'
 import { useAddressable } from '../../fluid/composer/useAddressable'
-import { tokenOf, whereOf } from '../../fluid/composer/words'
-import { enforcementNote } from '../../fluid/composer/execmode'
+import { tokenOf } from '../../fluid/composer/words'
 import { dropToken } from '../../fluid/composer/workflows'
 import WorkflowSelector from '../../fluid/composer/WorkflowSelector'
 import { getJson, refreshPeopleAndTopics, usePeopleAndTopics, type Person } from '../../fluid/conversation/facts'
@@ -358,7 +357,7 @@ export default function Composer({ conversation, topic, me, reply, draft, setDra
           <span key={a.participant} className={'qc-compose-to' + (a.dispatch ? ' qc-working' : '')}>
             <button type="button"
               aria-expanded={opened === a.participant} aria-controls="qc-compose-settings"
-              title={a.dispatch ? 'Will be asked to work: open to choose runtime, model, effort, permission and execution'
+              title={a.dispatch ? 'Will be asked to work: open to choose runtime, model, effort, authority and execution'
                 : 'Only addressed: open to ask them to work'}
               onClick={(e) => {
                 settingsButton.current = e.currentTarget
@@ -370,11 +369,6 @@ export default function Composer({ conversation, topic, me, reply, draft, setDra
               onClick={() => { write({ ...draft, to: to.filter((x) => x.participant !== a.participant) }); setOpened(null) }}>×</button>
           </span>
         ))}
-        {to.filter((a) => a.dispatch).map((a) => {
-          /* where it matters, how Permission is enforced (the server's words) */
-          const note = enforcementNote(a, whereOf(a, declared).runtime, ex.data)
-          return note ? <p key={'en' + a.participant} className="qc-compose-note">{a.alias}: {note}</p> : null
-        })}
         {topics.map((t) => (
           <span key={t} className="qc-compose-topic">
             <span>under #{topicName(t)}</span>

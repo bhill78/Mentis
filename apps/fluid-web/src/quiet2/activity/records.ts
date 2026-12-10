@@ -22,9 +22,9 @@
  * the run's: an ended run is said as ended, in a neutral ink. */
 import { useEffect, useSyncExternalStore, useCallback } from 'react'
 import { read } from '../../api'
-import { EXECUTION_MODES, type RunConsent, type RuntimeCapacity, type RuntimeChoice } from '../../composer/execution'
+import { EXECUTION_MODES, type RuntimeCapacity, type RuntimeChoice } from '../../composer/execution'
 import { availability, EXECUTION_WORDS } from '../../fluid/composer/execmode'
-import { consentLine, executionLine, type ConsentRead } from '../../fluid/runs/consent'
+import { executionLine, type ConsentRead } from '../../fluid/runs/consent'
 import { store, type Id, type Post, type RunItem } from '../../fluid/store'
 import { repairText } from '../text'
 
@@ -105,35 +105,24 @@ export function firstLine(p: Post | undefined, max = 160): string | null {
   return null
 }
 
-/* -- a run's Permission and Execution -----------------------------------------
-   `GET /api/runs/<run>/consent`: the Permission Mode in force, the Execution
-   Mode the run has (selected or the runtime's default, its mechanism and the
-   isolation MARS reported), and how its consent is enforced. Said with
-   Fluid's own words for them (fluid/runs/consent.ts `consentLine`,
-   `executionLine`); the enforcement sentence is the server's, and it is never
-   said as enforced unless `enforced` is true. Read once per run while shown;
-   an older server that says none of it shows nothing. */
+/* -- a run's Execution Mode ---------------------------------------------------
+   `GET /api/runs/<run>/consent`: the Execution Mode the run has (selected or
+   the runtime's default, its mechanism and the isolation MARS reported).
+   Permission Mode is no longer shown here. */
 
-/** The server's enforcement, as `consent.enforcement` carries it. */
+/** Kept for callers expecting the RunModes shape; always null now. */
 export interface Enforcement { by: string | null; enforced: boolean; words: string }
 
 export interface RunModes {
-  /** "Permission: Ask for permission", "Execution: Sandboxed (runtime's default) · in a sandbox · …" */
+  /** "Execution: Sandboxed (runtime's default) · in a sandbox · …" */
   lines: string[]
   enforcement: Enforcement | null
 }
 
-/** What a consent read says of a run's modes, as lines. */
+/** What a consent read says of a run's Execution Mode, as lines. */
 export function runModesOf(c: ConsentRead | null | undefined): RunModes | null {
-  if (!c) return null
-  const consent = c.consent as (RunConsent & { enforcement?: Enforcement | null }) | null
-  const lines = [
-    consent ? `Permission: ${consentLine(consent)}` : null,
-    c.execution ? executionLine(c.execution) : null,
-  ].filter((s): s is string => !!s)
-  const e = consent?.enforcement
-  const enforcement = e && typeof e.words === 'string' ? { by: e.by ?? null, enforced: e.enforced === true, words: repairText(e.words) } : null
-  return lines.length || enforcement ? { lines, enforcement } : null
+  if (!c || !c.execution) return null
+  return { lines: [executionLine(c.execution)], enforcement: null }
 }
 
 const modesHeld = new Map<Id, RunModes | null>()

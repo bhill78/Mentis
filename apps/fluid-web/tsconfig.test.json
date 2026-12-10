@@ -27,7 +27,6 @@
     "tests/quiet2_status_unit.ts",
     "tests/quiet2_composer_pills_unit.ts",
     "tests/quiet2_usability_unit.ts",
-    "tests/quiet2_permission_unit.ts",
     "tests/quiet2_convmgmt_unit.ts",
     "tests/brain_unit.ts",
     "tests/brain_author_unit.ts",

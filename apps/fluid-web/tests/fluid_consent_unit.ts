@@ -28,21 +28,21 @@ assert.deepEqual(spec({ ...who, followUp: 1, consent: { mode: 'task', workspaces
 // record-only dispatches nothing, consent included
 assert.deepEqual(bodyOf({ ...emptyDraft(), text: 'x', action: 'record-only', to: [{ ...who, consent: { mode: 'task', workspaces: [] } }] }, 'p-me', []).dispatch, [])
 
-// the chip: the effective Permission Mode always, after side work (round 3)
-assert.equal(tokenOf({ ...who, runtime: 'claude' }, []), 'claude · asks before side work · ask')
-assert.equal(tokenOf({ ...who, runtime: 'claude', consent: { mode: 'task', workspaces: [] } }, []), 'claude · asks before side work · routine')
-assert.equal(tokenOf({ ...who, runtime: 'claude', consent: { mode: 'deny', workspaces: [] } }, []), 'claude · asks before side work · never waits')
+// the chip: runtime and side work, without Permission Mode
+assert.equal(tokenOf({ ...who, runtime: 'claude' }, []), 'claude · asks before side work')
+assert.equal(tokenOf({ ...who, runtime: 'claude', consent: { mode: 'task', workspaces: [] } }, []), 'claude · asks before side work')
+assert.equal(tokenOf({ ...who, runtime: 'claude', consent: { mode: 'deny', workspaces: [] } }, []), 'claude · asks before side work')
 
-// a run's line: consent last, nothing for ask or an older server
+// a run's line: participant, runtime, side work (no Permission Mode)
 assert.equal(runLine({ participant_name: 'Orbit', runtime: 'codex', follow_up: 'ask', consent: { mode: 'task' } }),
-  'Orbit · codex · Asks before pursuing side work · routine work proceeds')
+  'Orbit · codex · Asks before pursuing side work')
 assert.equal(runLine({ participant_name: 'Orbit', runtime: 'codex', follow_up: 'ask', consent: { mode: 'ask' } }), 'Orbit · codex · Asks before pursuing side work')
 assert.equal(runLine({ participant_name: 'Orbit', runtime: 'codex', follow_up: 'ask' }), 'Orbit · codex · Asks before pursuing side work')
 
-// the panel's line
-assert.equal(consentLine({ mode: 'task', label: 'Routine work in the approved workspaces proceeds', workspaces: [MARS, WT] }),
-  'Routine work in the approved workspaces proceeds · 2 workspaces')
-assert.equal(consentLine({ mode: 'ask', workspaces: [MARS] }), 'Ask for permission')
+// historical consent line formatting
+assert.equal(consentLine({ mode: 'task', label: 'Recorded preference: task (historical)', workspaces: [MARS, WT] }),
+  'Recorded preference: task (historical) · 2 workspaces')
+assert.equal(consentLine({ mode: 'ask', workspaces: [MARS] }), 'Recorded preference: ask')
 
 // workspaces as typed: one per line or comma-separated; only absolute directories pass
 assert.deepEqual(workspacesOf(`${MARS}\n\n ${WT} , /c/x`), [MARS, WT, '/c/x'])

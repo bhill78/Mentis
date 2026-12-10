@@ -33,19 +33,17 @@
  * and a preference that silently did not save is worse than none: every write
  * here answers whether it happened, and the panel says so. */
 
-import { OPTIONAL, type AskMentis, type Consent, type Draft, type PermissionField } from '../../composer/draft'
-import { CONSENT_MODES, notAbsolute } from '../runs/consent'
+import type { AskMentis, Draft, PermissionField } from '../../composer/draft'
 import { followUpOf, gravityWords } from '../runs/gravity'
 
 export const PERMISSION_DEFAULT_KEY = 'mentis.fluid.permission-default'
 export const PERMISSION_DEFAULT_VERSION = 1
 
-/** THE SELECTIONS A SAVED CONFIGURATION HOLDS: exactly the fields a request
- *  already carries (`Addressee`, `AskMentis`), so nothing is translated on
- *  the way in or out and the saved shape cannot drift from the sent shape.
- *  A field that is absent was not chosen and is not populated. */
+/** THE SELECTIONS A SAVED CONFIGURATION HOLDS: the authority and side-work
+ *  fields a request carries (`Addressee`, `AskMentis`). Permission Mode is no
+ *  longer controlled or persisted here. A field that is absent was not chosen
+ *  and is not populated. */
 export interface SavedPermissions {
-  consent?: Consent
   coordinate?: boolean
   followUp?: number | 'unrestricted'
 }
@@ -86,7 +84,7 @@ export const NO_STORAGE_WHY = 'This browser did not let the page keep anything, 
 export const NOT_BOUND_WHY = 'This page cannot yet say which Brain it is on, so nothing was saved. Try again in a moment.'
 
 export const NOTHING_TO_SAVE_WHY = 'There is nothing to save: these are already what every new piece of Work starts at. '
-  + 'Choose a Permission Mode, authority or side-work permission first.'
+  + 'Choose an authority or side-work setting first.'
 
 const storageOf = (given?: Storage): Storage | null => {
   try {
@@ -97,43 +95,14 @@ const storageOf = (given?: Storage): Storage | null => {
   }
 }
 
-const MODES = CONSENT_MODES.map((m) => m.mode).filter((m) => m !== 'ask')
-
 /** WHAT IS ACTUALLY A CONFIGURATION, checked field by field against what the
  *  composer can choose. Null for anything else -- the whole of it, never a
- *  part: a configuration read half-way is not a configuration.
- *
- *  Used on the way OUT as well as in, so an invalid selection is refused
- *  before it is saved rather than discovered when it is read back. */
+ *  part: a configuration read half-way is not a configuration. Legacy
+ *  `consent` entries from older versions are ignored rather than re-applied. */
 export function readable(x: unknown): SavedPermissions | null {
   if (!x || typeof x !== 'object' || Array.isArray(x)) return null
   const e = x as Record<string, unknown>
   const out: SavedPermissions = {}
-  if (e.consent !== undefined && e.consent !== null) {
-    const c = e.consent
-    if (!c || typeof c !== 'object' || Array.isArray(c)) return null
-    const r = c as Record<string, unknown>
-    /* `ask` is the absence of a consent, never a saved one: a saved "ask"
-       would be a configuration that populates the control with the default
-       it already has, and the composer sends nothing for it. */
-    if (typeof r.mode !== 'string' || !(MODES as string[]).includes(r.mode)) return null
-    if (!Array.isArray(r.workspaces)) return null
-    if (r.workspaces.some((w) => typeof w !== 'string')) return null
-    const workspaces = (r.workspaces as string[]).map((w) => w.trim()).filter(Boolean)
-    /* A WORKSPACE THAT IS NOT AN ABSOLUTE DIRECTORY is what the composer
-       itself marks as wrong and what the server refuses; it is not quietly
-       dropped here, because dropping it would widen nothing but would make
-       the saved configuration mean something the owner did not save. */
-    if (notAbsolute(workspaces).length > 0) return null
-    let extra: string[] | undefined
-    if (r.extra !== undefined && r.extra !== null) {
-      if (!Array.isArray(r.extra)) return null
-      if (r.extra.some((y) => typeof y !== 'string' || !OPTIONAL.includes(y as string))) return null
-      const kept = [...new Set(r.extra as string[])]
-      extra = kept.length ? kept : undefined
-    }
-    out.consent = { mode: r.mode as Consent['mode'], workspaces, ...(extra ? { extra } : {}) }
-  }
   if (e.coordinate !== undefined && e.coordinate !== null) {
     if (typeof e.coordinate !== 'boolean') return null
     out.coordinate = e.coordinate
@@ -150,23 +119,12 @@ export function readable(x: unknown): SavedPermissions | null {
 /** Whether a configuration says anything at all. An empty one is the same as
  *  none, and is not saved: it would populate nothing. */
 export const says = (s: SavedPermissions): boolean =>
-  s.consent !== undefined || s.coordinate !== undefined || s.followUp !== undefined
+  s.coordinate !== undefined || s.followUp !== undefined
 
-/** WHAT IS CHOSEN NOW, as a configuration: the three permission selections
+/** WHAT IS CHOSEN NOW, as a configuration: authority and side-work selections
  *  off whatever holds them (an addressee, or the draft's Ask Mentis), copied
- *  rather than shared. Runtime, model, effort, Persona, instance and
- *  Execution Mode are deliberately NOT here: the owner's approval is for
- *  permissions, and nothing else is remembered. */
+ *  rather than shared. */
 export const savedOf = (x: SavedPermissions): SavedPermissions => ({
-  ...(x.consent
-    ? {
-        consent: {
-          mode: x.consent.mode,
-          workspaces: [...x.consent.workspaces],
-          ...(x.consent.extra?.length ? { extra: [...x.consent.extra] } : {}),
-        },
-      }
-    : {}),
   ...(x.coordinate === undefined ? {} : { coordinate: x.coordinate }),
   ...(x.followUp === undefined ? {} : { followUp: x.followUp }),
 })
@@ -212,7 +170,6 @@ export const withDecision = <T extends Deciding>(x: T, f: PermissionField): T =>
  *  overwritten by the saved default. */
 export function populate<T extends SavedPermissions & Deciding>(x: T, s: SavedPermissions): T {
   const next = { ...x }
-  if (next.consent === undefined && !decidedOn(next, 'consent') && s.consent) next.consent = savedOf(s).consent
   if (next.coordinate === undefined && !decidedOn(next, 'coordinate') && s.coordinate !== undefined) next.coordinate = s.coordinate
   if (next.followUp === undefined && !decidedOn(next, 'followUp') && s.followUp !== undefined) next.followUp = s.followUp
   return next
@@ -224,29 +181,25 @@ export function populate<T extends SavedPermissions & Deciding>(x: T, s: SavedPe
  *  any further -- into another Brain's or owner's work (`forScope`), or past
  *  the boundary of the new Work it was for (`leftFreshWork`). */
 export function onlyDecided<T extends SavedPermissions & Deciding>(x: T): T {
-  const next = { ...x }
-  if (!decidedOn(next, 'consent')) delete next.consent
+  const next = { ...x } as T & { consent?: unknown }
+  delete next.consent
   if (!decidedOn(next, 'coordinate')) delete next.coordinate
   if (!decidedOn(next, 'followUp')) delete next.followUp
   return next
 }
 
 /** WHAT THE OWNER CHOSE IN THE PERMISSION PANEL, as the draft keeps it: the
- *  three selections, copied, and which of them they decided by hand.
- *  `savedOf` alone is what a SAVED configuration holds, where a decision has
- *  no meaning -- everything in it was chosen. */
+ *  authority and side-work selections, copied, and which of them they decided
+ *  by hand. */
 export const askOf = (x: AskMentis): AskMentis => ({
   ...savedOf(x),
   ...(x.decided?.length ? { decided: [...x.decided] } : {}),
 })
 
-/** The selections in a few words, for the control that opens them: Permission
- *  Mode always (it is the one with consequences), then authority where
- *  anything was said about it, then side work. */
+/** The selections in a few words, for the control that opens them: authority
+ *  where anything was said about it, then side work. */
 export function chosenWords(x: SavedPermissions): string {
-  const mode = x.consent?.mode ?? 'ask'
   const said = [
-    (CONSENT_MODES.find((m) => m.mode === mode)?.words ?? CONSENT_MODES[0].words).replace(/ \(.*\)$/, ''),
     x.coordinate === undefined ? null : x.coordinate ? 'may coordinate' : 'this work only',
     gravityWords(followUpOf(x.followUp)).replace(/^May pursue side work/, 'side work').replace(/^Asks before pursuing side work/, 'asks before side work'),
   ]
@@ -294,8 +247,17 @@ export function readDefault(scope: string | null, storage?: Storage): DefaultRea
   const entry = held.by[scope]
   if (entry === undefined || entry === null) return { state: 'none' }
   if (typeof entry !== 'object' || Array.isArray(entry)) return { state: 'unreadable', why: UNREADABLE_WHY }
-  const saved = readable((entry as { saved?: unknown }).saved)
-  if (!saved || !says(saved)) return { state: 'unreadable', why: UNREADABLE_WHY }
+  const rawSaved = (entry as { saved?: unknown }).saved
+  const saved = readable(rawSaved)
+  if (!saved) return { state: 'unreadable', why: UNREADABLE_WHY }
+  if (!says(saved)) {
+    /* A legacy entry that stored only Permission Mode (`consent`) has nothing
+       left to apply now that Permission Mode is gone: treat as none rather than
+       showing an unreadable error. */
+    const legacyConsentOnly = typeof rawSaved === 'object' && rawSaved !== null && !Array.isArray(rawSaved)
+      && 'consent' in (rawSaved as Record<string, unknown>)
+    return legacyConsentOnly ? { state: 'none' } : { state: 'unreadable', why: UNREADABLE_WHY }
+  }
   const at = (entry as { at?: unknown }).at
   return { state: 'saved', saved, at: typeof at === 'number' ? at : null }
 }
@@ -326,12 +288,9 @@ export function saveDefault(scope: string | null, saved: SavedPermissions, stora
   if (!s) return { ok: false, why: NO_STORAGE_WHY }
   const clean = readable(savedOf(saved))
   if (!clean) {
-    const bad = saved.consent ? notAbsolute(saved.consent.workspaces) : []
     return {
       ok: false,
-      why: bad.length
-        ? `Not saved: ${bad.join(', ')} ${bad.length === 1 ? 'is not' : 'are not'} an absolute directory.`
-        : 'Not saved: these selections are not ones this page can keep.',
+      why: 'Not saved: these selections are not ones this page can keep.',
     }
   }
   if (!says(clean)) return { ok: false, why: NOTHING_TO_SAVE_WHY }

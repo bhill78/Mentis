@@ -51,8 +51,8 @@ assert.equal(altTargetOf([], null), undefined)
 /* -- warnings on the pill ----------------------------------------------------- */
 assert.deepEqual(pillWarnings(caretaker), [], 'defaults say nothing')
 assert.deepEqual(pillWarnings({ ...caretaker, runtime: 'codex', model: 'x', persona: 'p' }), [], 'runtime/model/Persona are not warnings')
-assert.deepEqual(pillWarnings(c1), ['coordinates', 'routine', 'sandboxed'])
-assert.deepEqual(pillWarnings({ ...builder, consent: { mode: 'all', workspaces: [] } }), ['allow all'])
+assert.deepEqual(pillWarnings(c1), ['coordinates', 'sandboxed'])
+assert.deepEqual(pillWarnings({ ...builder, consent: { mode: 'all', workspaces: [] } }), [], 'legacy consent is no longer surfaced as a pill warning')
 assert.deepEqual(pillWarnings({ ...builder, coordinate: true, dispatch: false }), [], 'addressed only: nothing runs')
 /* an unaccepted Unrestricted Host is not carried, so not said */
 assert.deepEqual(pillWarnings({ ...builder, executionMode: 'unrestricted-host' }), [])

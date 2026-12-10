@@ -124,7 +124,7 @@ const BRAIN_A = 'corpus-1@a1b2c3d4e5f60718'
 const BRAIN_B = 'corpus-1@9f8e7d6c5b4a3921'
 const OWNER = 'ent-owner-a'
 const SCOPE_A = `${BRAIN_A}|${OWNER}`
-const ALL = { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, followUp: 1 }
+const ALL = { coordinate: true, followUp: 1 }
 const WORDS = 'look at the overnight run'
 
 /** THE DRAFT THE TAB KEPT, filled in on Brain A: words of the owner's own,
@@ -261,8 +261,8 @@ const settle = () => new Promise((res) => setImmediate(res))
   ok(out.sent, 'the ask goes once the Brain answers')
   const req = left.find((r) => r.url.endsWith('/fluid/api/requests'))
   eq(req.body.ask_mentis,
-    { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, follow_up: { depth: 1 } },
-    'carrying the three concrete values the owner chose, for the Brain they chose them on')
+    { coordinate: true, follow_up: { depth: 1 } },
+    'carrying the authority and side-work values the owner chose, for the Brain they chose them on')
   is(req.brain, BRAIN_A, 'and naming the Brain those values belong to, on the write itself')
   serving = null
   left.length = 0
@@ -370,8 +370,8 @@ const settle = () => new Promise((res) => setImmediate(res))
   ok(req, 'the request did leave')
   is(req.brain, BRAIN_A, 'naming the Brain its values were placed against, which is how the server could refuse it')
   eq(req.body.ask_mentis,
-    { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, follow_up: { depth: 1 } },
-    'the body carried A\'s own three values, and nothing accepted them')
+    { coordinate: true, follow_up: { depth: 1 } },
+    'the body carried A\'s own values, and nothing accepted them')
   is(seen.draft.text, WORDS, 'the owner\'s words are kept: nothing of theirs is lost by the refusal')
   serving = null
   left.length = 0
@@ -406,8 +406,8 @@ const settle = () => new Promise((res) => setImmediate(res))
   is(req.body.conversation, CONV, 'into the conversation it was written in')
   is(req.body.text, WORDS, 'carrying the owner\'s words')
   eq(req.body.ask_mentis,
-    { consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, follow_up: { depth: 1 } },
-    'and the three concrete values the owner chose on this Brain')
+    { coordinate: true, follow_up: { depth: 1 } },
+    'and the authority and side-work values the owner chose on this Brain')
   is(req.brain, BRAIN_A, 'and the write NAMES that Brain, which is what R1 found missing')
   serving = null
   left.length = 0
@@ -442,7 +442,7 @@ const settle = () => new Promise((res) => setImmediate(res))
   const req = left.find((r) => r.url.endsWith('/fluid/api/posts'))
   ok(req, 'the post did leave, naming what it was placed against')
   is(req.brain, BRAIN_A, 'which is how the server could refuse it before reading the body')
-  is(req.body.ask_mentis.consent.mode, 'all', 'the body carried A\'s own values, and nothing accepted them')
+  is(req.body.ask_mentis.follow_up.depth, 1, 'the body carried A\'s own values, and nothing accepted them')
   ok(page.moved(), 'the page is moved: nothing scoped goes again until it is reloaded')
   is(seen.draft.text, WORDS, 'the owner\'s words are kept')
   is(seen.draft.attached.length, 1, 'the held attachment is kept')
@@ -549,7 +549,7 @@ const settle = () => new Promise((res) => setImmediate(res))
   saveDefault(SCOPE_A, ALL, storage, 1000)
   const binding = createBinding()
   const brain = heldAnswer(binding, BRAIN_B)
-  const worker = { participant: 'ent-worker', alias: '@Worker', dispatch: true, ...ALL, seeded: true }
+  const worker = { participant: 'ent-worker', alias: '@Worker', dispatch: true, ...ALL, consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, seeded: true }
   const seen = mount({ draft: keptOnA({ to: [worker] }), storage, binding, confirm: brain.confirm })
   const sending = press(seen)
   await settle()
@@ -597,7 +597,7 @@ const settle = () => new Promise((res) => setImmediate(res))
   const posts = left.filter((r) => r.url.endsWith('/fluid/api/posts'))
   is(posts.length, 1, 'once')
   is(posts[0].brain, BRAIN_B, 'naming the Brain the page is bound to and the body was placed against')
-  is(posts[0].body.ask_mentis.consent.mode, 'all', 'carrying that Brain\'s own values')
+  is(posts[0].body.ask_mentis.coordinate, true, 'carrying that Brain\'s own values')
   serving = null
   left.length = 0
 }

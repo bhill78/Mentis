@@ -1,53 +1,27 @@
-/* EXECUTION CONSENT, SAID THE SAME WAY EVERYWHERE (docs/run-consent.md).
+/* HISTORICAL RUN CONSENT AND EXECUTION MODE FORMATTING.
  *
- * Which OPERATIONS of authorized work need the owner's asking: the composer's
- * choice, the addressee's chip, a run's line and its panel all word it here,
- * so the consent asked with and the consent shown cannot drift apart.
- *
- * NOT TASK GRAVITY. `follow_up` says whether side work may be pursued;
- * consent says which operations of this work need asking. Neither implies
- * the other, and each is said on its own. */
+ * Mentis no longer approves individual runtime commands or offers active
+ * Permission Mode controls. This module keeps the read-only formatters for
+ * Execution Mode (`executionLine`) and historical recorded consent/operations
+ * (`consentLine`, `BY_WORDS`, `ConsentRead`), plus directory helpers. */
 
-import type { ConsentMode } from '../../composer/draft'
 import type { RunConsent } from '../../composer/execution'
 
-/** The four choices, in the composer's words: PERMISSION MODE, in the
- *  owner's wording (round 3). Same values, same meaning; the never-wait
- *  choice is kept as it was. */
-export const CONSENT_MODES: { mode: ConsentMode; words: string }[] = [
-  { mode: 'ask', words: 'Ask for permission' },
-  { mode: 'task', words: 'Allow routine operations' },
-  { mode: 'deny', words: 'Never wait for me (refuses what would be asked)' },
-  { mode: 'all', words: 'Allow all operations' },
-]
+const MODE_LABELS: Record<string, string> = {
+  ask: 'Recorded preference: ask',
+  task: 'Recorded preference: task',
+  deny: 'Recorded preference: deny',
+  all: 'Recorded preference: all',
+}
 
-export const CONSENT_TIP = 'Which operations need asking. Routine work inside the task\'s workspaces may proceed; '
-  + 'anything outside them is still asked, or refused when it would never wait for you. '
-  + 'This is not side work: whether discovered side work may be pursued is Task Gravity, set on its own.'
-
-/** The chip's and a run line's few words; nothing for "ask", the default. */
-export const consentShort = (mode?: string | null): string | null =>
-  mode === 'task' ? 'routine work proceeds' : mode === 'deny' ? 'never waits' : mode === 'all' ? 'approves all' : null
-
-/** Said wherever Approve All is chosen or in force. */
-export const APPROVE_ALL_RISK = 'Approve all: every permission the runtime asks for is granted without asking you, '
-  + "including deleting files, network access, Git pushes, installs, and reading or writing a Brain, MARS's data "
-  + 'and credentials, for this task and the work it delegates. Each one is recorded. It grants no Mentis authority. '
-  + 'Change it at any time during the run.'
-
-/** The button's word for each mode. */
-export const consentButton = (mode: string): string =>
-  mode === 'ask' ? 'ask' : mode === 'task' ? 'routine proceeds' : mode === 'deny' ? 'never wait' : 'approve all'
-
-/** The run panel's line: the server's label, how many workspaces, the tools
- *  allowed for this run. Anything unreadable is "ask", as the server reads it. */
+/** Historical consent line for reading past runs. */
 export function consentLine(c: RunConsent): string {
-  const label = c.label || CONSENT_MODES.find((m) => m.mode === c.mode)?.words || CONSENT_MODES[0].words
+  const label = c.label || MODE_LABELS[c.mode] || MODE_LABELS.ask
   const n = c.workspaces?.length ?? 0
   return [label, c.mode !== 'ask' && n ? `${n} workspace${n === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ')
 }
 
-/** Who answered an operation, in words. */
+/** Who answered a historical operation, in words. */
 export const BY_WORDS: Record<string, string> = {
   grant: 'the run\'s grant',
   task: 'the task\'s consent',
@@ -59,7 +33,7 @@ export const BY_WORDS: Record<string, string> = {
   unanswered: 'nobody answered',
 }
 
-/** One operation answered, as `GET /api/runs/<run>/consent` lists it. */
+/** One historical operation answered, as `GET /api/runs/<run>/consent` lists it. */
 export interface Answered {
   at: number
   operation: { summary?: string; category?: string; tool?: string; within?: boolean; command?: string }
@@ -67,10 +41,9 @@ export interface Answered {
   by: string
 }
 
-/** THE EXECUTION MODE A RUN HAS (round 3), as `GET /api/runs/<run>/consent`
- *  says it: what applies, whether the owner selected it or it is the
- *  runtime's default, the runtime's mechanism, the isolation MARS reports,
- *  and how Permission is enforced in it. Absent from an older server. */
+/** THE EXECUTION MODE A RUN HAS, as `GET /api/runs/<run>/consent` says it:
+ *  what applies, whether the owner selected it or it is the runtime's default,
+ *  the runtime's mechanism, and the isolation MARS reports. */
 export interface RunExecution {
   mode: string
   source: 'selected' | 'runtime-default'
