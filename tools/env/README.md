@@ -235,9 +235,12 @@ Build one (the description is required and is in plain words):
 
     mentis_env.py build --commit <commit> --describe "what this contains, in plain words"
 
-The front and MARS are reused from the newest release unless `--front-from` / `--mars-from` name
-new ones. A reused front is refused when `crates/` at the commit differs from what it was built
-from, unless `--front-differs-ok "why"` says the older front is right. The interface is not rebuilt when an intact
+Unless `--front-from` names one, the front is one `build-binaries` already built from a commit
+with the same front inputs (`crates/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`,
+`rust-toolchain.toml`), so a change to docs, tools, tests outside `crates/` or the interface
+reuses it; otherwise TEST's front. MARS is TEST's unless `--mars-from` names one. A reused front
+is refused when any front input at the commit differs from what it was built from (the release
+contract says the same), unless `--front-differs-ok "why"` says the older front is right. The interface is not rebuilt when an intact
 release already built it clean from a commit with the same `apps/fluid-web` tree: its bytes are
 taken and recorded as `reused` (the release and commit they came from), which is what the
 contract accepts; `--rebuild-dist` builds it anyway.

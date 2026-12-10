@@ -356,8 +356,23 @@ def test_a_front_older_than_the_commits_crates_needs_its_recorded_reason(w):
     c2 = commit(w.mentis, {"crates/front.rs": "fn main() { new() }\n"}, "front source changed")
     git(w.mentis, "push", "-q", "origin", "main")
     rid = w.release(c2, "r-old-front")
-    assert any("crates/ at the release's commit is different" in f["text"]
+    assert any("at the release's commit is different" in f["text"]
                for f in me.contract_findings(w.cfg, rid))
+
+
+@pytest.mark.parametrize("path", ["Cargo.lock", "Cargo.toml", ".cargo/config.toml", "rust-toolchain.toml"])
+def test_a_front_is_another_commits_only_when_everything_it_is_built_from_is_the_same(w, path):
+    """Verification performance (2026-12-10): crates/ alone was compared, so a dependency bump
+    (Cargo.lock) or a changed crt-static setting (.cargo/config.toml) kept an older front as this
+    commit's. Every FRONT_INPUTS path counts; a change outside them (docs) does not."""
+    base = head(w)
+    docs = commit(w.mentis, {"docs/x.md": "words\n"}, "docs only")
+    assert me.same_front_inputs(w.mentis, base, docs) is True
+    changed = commit(w.mentis, {path: "changed\n"}, f"{path} changed")
+    assert me.same_front_inputs(w.mentis, base, changed) is False
+    git(w.mentis, "push", "-q", "origin", "main")
+    rid = w.release(changed, "r-inputs")
+    assert any("at the release's commit is different" in f["text"] for f in me.contract_findings(w.cfg, rid))
 
 
 # -- 3. gates -------------------------------------------------------------------------
@@ -1091,3 +1106,33 @@ def test_the_build_cache_sync_handles_a_file_that_becomes_a_directory_and_back(t
     (src / "foo").write_text("file again\n")
     me._sync_tree(src, dest)
     assert (dest / "foo").read_text() == "file again\n" and not (dest / "keep.rs").exists()
+
+
+def test_an_unnamed_front_is_one_already_built_from_the_same_inputs(w):
+    """Verification performance (2026-12-10): `build` and `release-test` reuse any front this tool
+    built from a commit with the same FRONT_INPUTS, not only the one TEST serves; a front whose
+    inputs differ, or whose binaries are gone, is never taken."""
+    a = head(w)
+
+    def built(c):
+        folder = w.cfg.root / "binaries" / f"front-{c[:12]}"
+        folder.mkdir(parents=True, exist_ok=True)
+        index = me.binaries(w.cfg)
+        for name in ("mentis-server.exe", "mentis-launch.exe"):
+            (folder / name).write_bytes(f"{name} {c}".encode())
+            index[me.sha_file(folder / name)] = {"component": "front" if name == "mentis-server.exe"
+                                                 else "launcher", "commit": c}
+        w.cfg.releases.mkdir(parents=True, exist_ok=True)
+        (w.cfg.releases / "BINARIES.json").write_text(json.dumps(index), "utf-8")
+        return folder
+
+    assert me.matching_front(w.cfg, a) is None
+    fa = built(a)
+    docs = commit(w.mentis, {"docs/y.md": "only words\n"}, "docs")
+    assert me.matching_front(w.cfg, docs) == fa, "docs-only: the front built from a is this commit's"
+    lock = commit(w.mentis, {"Cargo.lock": "bumped\n"}, "dependency bump")
+    assert me.matching_front(w.cfg, lock) is None, "a lock-file change needs its own front"
+    fl = built(lock)
+    assert me.matching_front(w.cfg, lock) == fl
+    (fa / "mentis-launch.exe").unlink()
+    assert me.matching_front(w.cfg, docs) is None, "a folder missing a binary is never taken"

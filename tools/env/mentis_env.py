@@ -1037,6 +1037,54 @@ def binaries(cfg: "Config") -> dict:
     return read_json(cfg.releases / "BINARIES.json", {})
 
 
+#: What a release front (mentis-server, mentis-launch) is built from: crates/ alone is not it --
+#: the workspace manifest and lock file, Cargo's configuration (crt-static) and the toolchain pin
+#: change the binary too. (Paths include_str!'d from outside crates/ are read only by tests.)
+FRONT_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml")
+
+
+def front_inputs(repo, commit: str) -> tuple | None:
+    """The git object ids of FRONT_INPUTS at `commit` ('' for a path the commit lacks); None when
+    the commit cannot be read."""
+    if not commit or _gitr(repo, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
+        return None
+    out = []
+    for path in FRONT_INPUTS:
+        r = _gitr(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{path}")
+        out.append(r.stdout.strip() if r.returncode == 0 else "")
+    return tuple(out)
+
+
+def same_front_inputs(repo, a: str, b: str) -> bool | None:
+    """True when a front built from `a` is the front `b` builds; None when either is unreadable."""
+    ia, ib = front_inputs(repo, a), front_inputs(repo, b)
+    if ia is None or ib is None or not ia[0]:
+        return None
+    return ia == ib
+
+
+def matching_front(cfg: "Config", commit: str) -> pathlib.Path | None:
+    """A front this tool already built (`build-binaries`, in BINARIES.json) from a commit whose
+    FRONT_INPUTS are `commit`'s, with both binaries still in its folder: this commit's own first."""
+    repo = cfg.sources["mentis"]["repo"] if (cfg.sources.get("mentis") or {}).get("repo") else cfg.repo
+    want = front_inputs(repo, commit)
+    if want is None or not want[0]:
+        return None
+    seen = []
+    for entry in binaries(cfg).values():
+        c = str(entry.get("commit") or "")
+        if entry.get("component") == "front" and re.fullmatch(r"[0-9a-f]{40}", c) and c not in seen:
+            seen.append(c)
+    seen.sort(key=lambda c: c != commit)
+    for c in seen:
+        folder = cfg.root / "binaries" / f"front-{c[:12]}"
+        if not ((folder / "mentis-server.exe").is_file() and (folder / "mentis-launch.exe").is_file()):
+            continue
+        if c == commit or front_inputs(repo, c) == want:
+            return folder
+    return None
+
+
 def code_matches_commit(cfg: "Config", rid: str) -> list[str]:
     """The release's `code/` against `git archive` of its commit, file by file. Only the built
     interface and BUILD.json may be there beyond the commit, and nothing may be missing."""
@@ -1142,12 +1190,12 @@ def contract_findings(cfg: "Config", rid: str) -> list[dict]:
         source(f"{comp} (built from {str(entry.get('commit'))[:12]})", name, entry.get("commit"))
         if name == "mentis" and commit and entry.get("commit"):
             repo = cfg.sources["mentis"]["repo"]
-            t1 = _gitr(repo, "rev-parse", f"{entry['commit']}:crates").stdout.strip()
-            t2 = _gitr(repo, "rev-parse", f"{commit}:crates").stdout.strip()
-            if not (t1 and t1 == t2) and not (comps.get("front") or {}).get("differs_ok"):
+            if same_front_inputs(repo, entry["commit"], commit) is not True and not (
+                    comps.get("front") or {}).get("differs_ok"):
                 out.append({"kind": "artifact", "text":
-                            f"{comp} was built from {entry['commit'][:12]}, and crates/ at the release's "
-                            f"commit is different, with no reason recorded for keeping the older one"})
+                            f"{comp} was built from {entry['commit'][:12]}, and what a front is built from "
+                            f"({', '.join(FRONT_INPUTS)}) at the release's commit is different, with no "
+                            f"reason recorded for keeping the older one"})
     return out
 
 
@@ -1714,8 +1762,10 @@ def cmd_build(cfg: Config, a) -> int:
     test_name = next((n for n, e in cfg.envs.items() if e.get("role") == "test"), None)
     base = ((cfg.serving(test_name).get("current") or {}).get("release") if test_name else None) \
         or (prior[-1]["id"] if prior else None)
+    # FRONT REUSE: unnamed, the front is one already built from these same inputs (FRONT_INPUTS),
+    # if there is one; otherwise TEST's (then checked below, as before)
     front_from = pathlib.Path(a.front_from) if a.front_from else (
-        cfg.release_dir(base) / "bin" if base else None)
+        matching_front(cfg, commit) or (cfg.release_dir(base) / "bin" if base else None))
     mars_from = pathlib.Path(a.mars_from) if a.mars_from else (
         cfg.release_dir(base) / "bin" / "mars.exe" if base else None)
     if not front_from or not mars_from:
@@ -1790,7 +1840,7 @@ def cmd_build(cfg: Config, a) -> int:
             mars_prov = read_json(mars_from.parent / "MARS-PROVENANCE.json") or {}
         write_json(bindir / "FRONT-PROVENANCE.json", front_prov)
         write_json(bindir / "MARS-PROVENANCE.json", mars_prov)
-        # the front is built from crates/: it is THIS commit's front only if crates/ is the same tree
+        # the front is THIS commit's front only if everything it is built from (FRONT_INPUTS) is the same
         known = binaries(cfg)
         named = {}
         for comp, name in (("front", "mentis-server.exe"), ("launcher", "mentis-launch.exe"),
@@ -1806,12 +1856,11 @@ def cmd_build(cfg: Config, a) -> int:
         front_src = named["front"]["commit"]
         same = None
         if front_src:
-            t1 = _git(cfg, "rev-parse", f"{front_src}:crates", check=False)
-            t2 = _git(cfg, "rev-parse", f"{commit}:crates", check=False)
-            same = bool(t1) and t1 == t2
+            same = same_front_inputs(cfg.repo, front_src, commit)
         if same is not True and not (a.front_differs_ok or "").strip():
             raise Refused(
-                f"the reused front was built from {front_src or 'an unrecorded commit'}, and crates/ at "
+                f"the reused front was built from {front_src or 'an unrecorded commit'}, and what a front is "
+                f"built from ({', '.join(FRONT_INPUTS)}) at "
                 f"{commit[:12]} is {'different' if same is False else 'not comparable'}: build the front "
                 f"from this commit and pass --front-from, or say why the older front is right with "
                 f"--front-differs-ok")
@@ -3776,16 +3825,8 @@ def cmd_release_test(cfg: Config, a) -> int:
         rid = existing[-1]["id"]
         how = "reused: a release from exactly this commit exists and is intact"
     else:
-        # the front: reused when crates/ at C is the tree the serving release's front was built from
-        serving = (cfg.serving(name).get("current") or {}).get("release")
-        front = None
-        if serving:
-            prov = read_json(cfg.release_dir(serving) / "bin" / "FRONT-PROVENANCE.json") or {}
-            was = str(prov.get("commit") or "")
-            t1 = _gitr(cfg.repo, "rev-parse", f"{was}:crates").stdout.strip() if was else ""
-            t2 = _gitr(cfg.repo, "rev-parse", f"{commit}:crates").stdout.strip()
-            if t1 and t1 == t2 and (cfg.root / "binaries" / f"front-{was[:12]}").is_dir():
-                front = cfg.root / "binaries" / f"front-{was[:12]}"
+        # the front: reused when one was already built from the same inputs (FRONT_INPUTS), else built
+        front = matching_front(cfg, commit)
         if front is None:
             front = cfg.root / "binaries" / f"front-{commit[:12]}"
             if not front.is_dir():
