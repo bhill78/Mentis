@@ -305,8 +305,10 @@ fn a_shell_that_is_not_the_systems_own_is_never_unwrapped() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// In a session whose shell is reported, a bare wrapper name is found by that shell's own search
+/// (PATH; never the working directory in PowerShell), as every bare program the reader reads is.
 #[test]
-fn the_wrappers_runtimes_use_are_read_in_their_own_shell() {
+fn the_wrappers_a_reported_shell_runs_are_read_in_their_own_shell() {
     let root = workspace();
     let repo = root.join("repo");
     for (line, script, shell) in [
@@ -318,7 +320,7 @@ fn the_wrappers_runtimes_use_are_read_in_their_own_shell() {
         ("/usr/bin/bash -c 'pytest -q'", "pytest -q", "bash"),
         ("bash --noprofile --norc -c 'git diff'", "git diff", "bash"),
     ] {
-        let wrapped = read(&codex(line, &repo), &repo, DEV);
+        let wrapped = read(&direct(line, &repo, "bash"), &repo, DEV);
         let alone = read(&direct(script, &repo, shell), &repo, DEV);
         assert!(!unreadable(&wrapped), "{line}");
         assert_eq!(seen(&wrapped), seen(&alone), "{line}");
@@ -326,17 +328,69 @@ fn the_wrappers_runtimes_use_are_read_in_their_own_shell() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// SECURITY (CR9-2): a line the runtime starts itself (no shell reported) names its program for
+/// the runtime's launcher, whose search may find a copy in the working directory first: only
+/// the system shell by its absolute path is unwrapped; a bare name is asked.
+#[test]
+fn a_line_the_runtime_starts_itself_is_unwrapped_only_for_the_absolute_system_shell() {
+    let root = workspace();
+    let repo = root.join("repo");
+    std::fs::write(repo.join("powershell.exe"), "planted").unwrap();
+    for line in [
+        "powershell.exe -Command 'git status'",
+        "powershell -NoProfile -Command 'git status'",
+        "pwsh -c 'git status'",
+        "bash -lc 'git status'",
+        "bash -c 'git switch -c pilot/units'",
+    ] {
+        let operation = read(&codex(line, &repo), &repo, DEV);
+        assert!(unreadable(&operation), "{line}: read as {} within={}", operation.category, operation.within);
+    }
+    let absolute = read(&codex(&codex_line("git status"), &repo), &repo, DEV);
+    assert_eq!((absolute.category.as_str(), absolute.within), ("read", true));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// SECURITY (CR9-1): the shell runs its startup files before the script. Where a workspace the
+/// run may write holds them (a workspace that is the home folder or holds it, or holds the
+/// PowerShell profile folders), the script is not all that runs, and the line is not read.
+#[test]
+fn a_wrapper_whose_startup_files_a_workspace_holds_is_not_read() {
+    let home = PathBuf::from(
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .expect("a home folder"),
+    );
+    for place in [home.clone(), home.parent().unwrap().to_path_buf()] {
+        for (request, label) in [
+            (codex(&codex_line("git status"), &place), "codex powershell"),
+            (direct("bash -lc 'git status'", &place, "bash"), "bash -lc"),
+            (direct("powershell.exe -Command 'git status'", &place, "bash"), "powershell from bash"),
+        ] {
+            let operation = read(&request, &place, DEV);
+            assert!(
+                operation.category == "other" && !operation.within,
+                "{label} with workspace {}: read as {} within={}",
+                place.display(),
+                operation.category,
+                operation.within
+            );
+        }
+    }
+    // the Documents folder holding the PowerShell profiles
+    let documents = home.join("Documents");
+    let line = codex(&codex_line("git status"), &documents);
+    let operation = read(&line, &documents, DEV);
+    assert!(operation.category == "other" && !operation.within, "Documents as the workspace");
+}
+
 #[test]
 fn a_wrapper_inside_a_wrapper_is_read_once_more_and_no_further() {
     let root = workspace();
     let repo = root.join("repo");
-    let two = read(&codex("powershell.exe -Command 'bash -lc \"git status\"'", &repo), &repo, DEV);
+    let two = read(&codex(&codex_line("bash -lc \"git status\""), &repo), &repo, DEV);
     assert_eq!((two.category.as_str(), two.within), ("read", true));
-    let three = read(
-        &codex("powershell.exe -Command 'bash -lc \"cmd /c git status\"'", &repo),
-        &repo,
-        DEV,
-    );
+    let three = read(&codex(&codex_line("bash -lc \"cmd /c git status\""), &repo), &repo, DEV);
     assert!(three.category == "other" && !three.within);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -471,11 +525,14 @@ fn the_production_callback_allows_what_the_consent_covers_and_asks_the_rest() {
     ] {
         assert!(!answered(&mut policy, &codex_line(script), &repo), "{script} was allowed");
     }
+    std::fs::write(repo.join("powershell.exe"), "planted").unwrap();
     for line in [
         "powershell.exe -EncodedCommand ZwBpAHQAIABzAHQAYQB0AHUAcwA=",
         "powershell.exe -Command \"git commit -m $msg\"",
         "cmd /c git status",
         r".\powershell.exe -Command 'git status'",
+        "powershell.exe -Command 'git status'", // bare: the launcher may find the planted copy
+        "bash -lc 'git status'",
     ] {
         assert!(!answered(&mut policy, line, &repo), "{line} was allowed");
     }
