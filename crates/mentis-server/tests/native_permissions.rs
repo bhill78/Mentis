@@ -180,8 +180,21 @@ print(json.dumps(out,separators=(",",":")))"#;
     );
     let oracle: Vec<Value> = serde_json::from_slice(&oracle.stdout).unwrap();
     let consent = Consent::ask();
+    // The session's startup environment as MARS declares it (`mars/tooling.startup_env`; here the
+    // test process's own). Without it the native reader reads no wrapper (`bash -lc ...`) as its
+    // script at all -- stricter than Python by design (tests/shell_wrapper_startup.rs); with it,
+    // both readers must agree.
+    let vars = [
+        "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "BASH_ENV", "ENV", "PSModulePath",
+        "XDG_CONFIG_HOME", "SystemRoot", "ProgramFiles",
+    ]
+    .iter()
+    .map(|name| (name.to_string(), std::env::var(name).map_or(Value::Null, Value::String)))
+    .collect::<serde_json::Map<String, Value>>();
+    let startup_env = json!({"how": "declared", "vars": vars});
     for (command, expected) in commands.iter().copied().zip(oracle) {
         let request = json!({
+            "startup_env": startup_env,
             "shell_cwd": workspace,
             "shell": "bash",
             "tool_call": {
