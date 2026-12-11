@@ -16,6 +16,17 @@ alias is ASCII letters, digits, `-` and `_` (owner decision opr-938e0fa58007,
 `participant_names.alias_problem`), so the default alias is
 `@<Runtime>-CLI-<HOST>`. The readable form is the Participant's `about`.
 
+A PARTICIPANT IS AN AUTHOR; HOW IT WAS LAUNCHED IS PROVENANCE (owner brief
+2026-12-11, D2). `@<Runtime>-CLI-<HOST>` is "the <Runtime> agent on <HOST>":
+its native sessions and the runs Mentis dispatches as it ON ITS OWN RUNTIME are
+the same author, told apart per act by the act's `execution` (a session's
+`manual-session-started`, a run's `execution-started`; `provenance`). Work
+addressed to it, a run of it on its own runtime, or a runtime default naming
+its own runtime therefore never make its next session somebody else. What does:
+being the owner, not having been created by the session route, a Persona or
+the intake designation, a dispatched run on ANOTHER runtime, or an act in an
+execution that is neither one of its sessions nor one of its runs.
+
 WHO AUTHORIZED IT IS NOT WHO DID IT. `authorized_by` records where the
 authority for a write came from -- the owner in the chat that started the
 session, a recorded request, or nothing -- apart from the actor that executed
@@ -77,10 +88,9 @@ def _refused(why: str, **kw):
 def is_cli_participant(cv, pid: str | None) -> bool:
     """Whether `pid` names independently launched CLI sessions -- one created
     as such by the session route, or the shared @ManualSession from before
-    WS-I. Such a Participant is NOT A DISPATCHABLE AGENT: nothing may start a
-    runtime as it (`dispatch._dispatch`, `delegate`), since its acts would then
-    read as the sessions' and, before this, every later session on that
-    runtime and host was locked out of it (review finding)."""
+    WS-I. Mentis may run such a Participant only on ITS OWN runtime
+    (`own_runtime`, `dispatch_refusal`): a run of it on another runtime would
+    be a different author speaking as it."""
     if not pid:
         return False
     got = cv.corpus.read([pid])
@@ -95,101 +105,143 @@ def is_cli_participant(cv, pid: str | None) -> bool:
     return body.get("alias") == SESSION_PARTICIPANT
 
 
-def not_dispatchable(cv, pid: str):
-    """The structured refusal for starting a runtime as a CLI participant."""
+def own_runtime(cv, pid: str | None) -> str | None:
+    """The runtime a CLI Participant is the agent of: the one runtime every
+    session it started was recorded with (`manual-session-started`), or None
+    -- no session yet, sessions on more than one runtime, or the shared
+    @ManualSession, which names no runtime of its own."""
+    if not pid:
+        return None
+    from mentis.worker import SESSION_PARTICIPANT
+    got = cv.corpus.read([pid])
+    if got and (got[0].get("body") or {}).get("alias") == SESSION_PARTICIPANT:
+        return None                     # as stored, as `is_cli_participant` reads it
+    runtimes = {a.get("runtime") for a in cv.corpus.operational(
+        actor=pid, act="manual-session-started")}
+    if len(runtimes) != 1:
+        return None
+    (runtime,) = runtimes
+    return runtime or None
+
+
+def not_dispatchable(cv, pid: str, *, runtime: str | None = None,
+                     own: str | None = None):
+    """The structured refusal for starting a CLI Participant on a runtime that
+    is not its own (`runtime`), or when it has no runtime of its own."""
     from mentis.worker import NotPermitted
-    return NotPermitted(
-        op="dispatch", boundary="ownership",
-        why=f"{cv.alias(pid) or pid} names independently launched CLI "
-            f"sessions, not an agent Mentis runs: starting a runtime as it "
-            f"would record that run's work as those sessions'",
-        recovery=["address, or delegate to, an agent participant instead",
-                  "say in the Conversation what the CLI session should do; "
-                  "its next session reads it"],
-        who="the owner, by addressing an agent participant")
+    name = cv.alias(pid) or pid
+    if own and runtime and runtime != own:
+        why = (f"{name} is the {own} agent its sessions are: running it on "
+               f"{runtime} would record another runtime's work as its own")
+        recovery = [f"run it on its own runtime, {own} (name no runtime, or "
+                    f"name {own})",
+                    "address, or delegate to, another participant for work "
+                    f"on {runtime}"]
+    else:
+        why = (f"{name} names independently launched CLI sessions on no one "
+               f"runtime of its own, so Mentis cannot run it as itself")
+        recovery = ["address, or delegate to, an agent participant instead",
+                    "say in the Conversation what the CLI session should do; "
+                    "its next session reads it"]
+    return NotPermitted(op="dispatch", boundary="ownership", why=why,
+                        recovery=recovery,
+                        who="the owner, by addressing another participant")
 
 
-def bindable_problem(cv, pid: str) -> str | None:
-    """Why a session may not be bound to this existing Participant, or None.
+def dispatch_refusal(cv, pid: str, runtime: str | None = None):
+    """For a CLI Participant: `(own runtime, None)` when Mentis may run it --
+    on that runtime, and on no other -- else `(own, refusal)`. Not a CLI
+    Participant: `(None, None)`, nothing here applies."""
+    if not is_cli_participant(cv, pid):
+        return None, None
+    own = own_runtime(cv, pid)
+    if not runtime:
+        # A DEFAULT THE OWNER DECLARED FOR IT is the runtime it would run on.
+        declared = cv.runtime_default_of(pid)
+        runtime = (declared or {}).get("runtime") or None
+    if own is None or (runtime and runtime != own):
+        return own, not_dispatchable(cv, pid, runtime=runtime, own=own)
+    return own, None
+
+
+def bindable_problem(cv, pid: str, runtime: str | None = None) -> str | None:
+    """Why a session (on `runtime`, when said) may not be bound to this
+    existing Participant, or None.
 
     REVIEW FINDING (HIGH, impersonation): binding to any existing non-owner
     Participant let a session be @Caretaker -- write as it, withdraw its
     challenges, release its leases. A session may only be a Participant that
     was CREATED AS A SESSION PARTICIPANT (this route wrote its entry, described
-    as an independently launched CLI agent) and that nothing but hand-started
-    sessions ever acted as: every act of it that names an execution names one
-    of its own sessions. A dispatched run as it (`execution-started`), or any
-    act from another execution, makes it somebody else's."""
+    as an independently launched CLI agent) whose every act names one of its
+    own sessions or one of its own runs ON ITS OWN RUNTIME (`own_runtime`).
+
+    NOT A REASON (D2, 2026-12-11): work addressed to it by anybody, a run
+    Mentis dispatched as it on its own runtime, or a runtime default naming
+    its own runtime. Each is the same author working; refusing them sent its
+    next session to a new `-2` identity."""
     got = cv.corpus.read([pid])
     entry = got[0] if got else None
     body = (entry or {}).get("body") or {}
+    name = cv.alias(pid) or pid
     if (not entry or not str(body.get("about") or "").startswith(ABOUT)
             or entry.get("written_by") != WRITTEN_BY):
-        return (f"{cv.alias(pid) or pid} is not a participant created for "
+        return (f"{name} is not a participant created for "
                 f"independently launched CLI sessions; a session may not act "
                 f"as another participant")
     acts = cv.corpus.operational(actor=pid)
     sessions = {a.get("execution") for a in acts
                 if a.get("act") in ("manual-session-started",
                                     "manual-session-renewed")}
+    started = {a.get("runtime") for a in acts
+               if a.get("act") == "manual-session-started"}
+    own = next(iter(started)) if len(started) == 1 else None
+    if not started:
+        own = runtime          # created here, before its first session's act
+    runs = {a.get("execution"): a.get("runtime") for a in acts
+            if a.get("act") == "execution-started"}
+    for ran_on in runs.values():
+        if not own or ran_on != own:
+            return (f"{name} was run by Mentis on "
+                    f"{ran_on or 'an unnamed runtime'}, not as the "
+                    f"{own or 'one'} agent its sessions are, so a session may "
+                    f"not act as it")
+    if runs and runtime and runtime != own:
+        return (f"{name} is the {own} agent Mentis runs and its sessions are; "
+                f"a {runtime} session may not act as it")
     for a in acts:
-        if a.get("act") == "execution-started" or (
-                a.get("execution") and a["execution"] not in sessions):
-            return (f"{cv.alias(pid) or pid} has acted outside hand-started "
-                    f"sessions (a dispatched run or another execution), so a "
-                    f"session may not act as it")
-    # CONFIGURED AS AN AGENT BY THE OWNER (second review): a runtime default
-    # declared, a Persona designated, the intake carrier -- or work addressed
-    # to it by anybody but its own sessions. Each makes it an agent somebody
-    # relies on, not a label for CLI sessions.
-    name = cv.alias(pid) or pid
-    if cv.runtime_default_of(pid) is not None:
-        return f"{name} has a default runtime declared: it is configured as an agent"
+        if a.get("execution") and a["execution"] not in sessions \
+                and a["execution"] not in runs:
+            return (f"{name} has acted outside its own sessions and runs "
+                    f"(another execution), so a session may not act as it")
+    # CONFIGURED AS ANOTHER AGENT BY THE OWNER (second review): a Persona
+    # designated, the intake carrier, or a runtime default that is not its own
+    # runtime -- each makes it an agent somebody relies on as something else.
+    declared = cv.runtime_default_of(pid)
+    if declared is not None and not (own and declared.get("runtime") == own):
+        return (f"{name} has a default runtime declared that is not its own: "
+                f"it is configured as another agent")
     if cv.persona_designations(pid):
         return f"{name} has a Persona designated: it is configured as an agent"
     carrier = cv.intake_carrier()
     if carrier.get("resolved") and carrier.get("participant") == pid:
         return f"{name} carries unaddressed requests: it is configured as an agent"
-    if _carries_for_another(cv, pid):
-        return (f"{name} has work addressed to it by somebody else, so it "
-                f"is an agent participant, not a CLI session label")
     return None
 
 
-def _carries_for_another(cv, pid: str) -> bool:
-    """Whether an expectation somebody else recorded is carried by `pid` now:
-    `any(e["requested_by"] not in (None, pid) for e in cv.expectations(of=pid))`,
-    without evaluating every expectation in the Brain.
-
-    THE SAME RULE, READ FROM FEWER ROWS. An expectation's carrier is the
-    `about[0]` of its latest assignment, else its own `about[0]`
-    (`Conversations._carriers`), so one carried by `pid` names `pid` in its own
-    `about` or is caused by an assignment that does. Those are the only
-    candidates read, and the carrier rule decides each (session-grant cost,
-    2026-11-28: the whole-Brain read was most of a grant's second)."""
-    acts = cv._c.operational
-    rows = {a["id"]: a for a in acts(act="expectation-recorded", about=pid)}
-    for a in acts(act="expectation-assigned", about=pid):
-        parent = a.get("caused_by")
-        if parent and parent not in rows:
-            for e in acts(id=parent, act="expectation-recorded"):
-                rows[e["id"]] = e
-    others = [a for a in rows.values() if a.get("actor") not in (None, pid)]
-    if not others:
-        return False
-    carriers = cv._carriers(others)
-    return any(carriers.get(a["id"]) == pid for a in others)
-
-
 def resolve(cv, *, runtime: str, host: str | None,
-            participant: str | None) -> str:
+            participant: str | None, explain: dict | None = None) -> str:
     """The Participant this session is bound to. Raises `NotPermitted`
     (boundary `ownership`) when it may not be bound to the one asked for, and
     `ValueError` for a name no Participant may take.
 
+    NOT SILENT (D2): when the default could not be taken and the session is
+    bound to a later one (`-2`, `-3`, ...), `explain` (a dict, when given) is
+    filled with `not_default`: which default it is not, and why
+    (`not_default_words` says it).
+
     Only (a) a Participant created as a CLI session participant that nothing
-    else has acted as (`bindable_problem`), or (b) a new alias, created here as
-    one. Never the owner, never an existing agent, Persona or runtime's
+    but its own sessions and its own runs on its own runtime has acted as
+    (`bindable_problem`), or (b) a new alias, created here as one. Never the owner, never an existing agent, Persona or runtime's
     Participant. `host` is the client's CLAIM, used for the default alias and
     recorded as `host_claimed`; it proves nothing.
     """
@@ -217,22 +269,40 @@ def resolve(cv, *, runtime: str, host: str | None,
             None)
         if existing and not asked:
             # THE DEFAULT IS NEVER REFUSED (second review): if this runtime
-            # and host's default has become somebody's agent, the session
+            # and host's default has become somebody else's agent, the session
             # takes the next free default (`-2`, `-3`, ...) instead of being
-            # told to do what it just did.
+            # told to do what it just did -- and is told why (`explain`).
             pid = existing
             owner = _owner(cv)
+            first = existing
             n = 1
-            while (pid == owner or _problem(cv, pid, judged)) and n < 50:
+            while (pid == owner or _problem(cv, pid, judged, runtime)) \
+                    and n < 50:
                 n += 1
                 alias = f"{default_alias(runtime, host)}-{n}"
                 pid = named(alias)
                 if pid is None:
                     break
             existing = pid          # None: that next default is free
+            if existing != first and explain is not None:
+                explain["not_default"] = {
+                    "default": default_alias(runtime, host),
+                    "default_participant": first,
+                    "why": ("it is the owner's own Participant"
+                            if first == owner
+                            else _problem(cv, first, judged, runtime))}
         if existing:
             pid = existing
         else:
+            # WHAT THE ENTRY'S ATTRIBUTION MEANS HERE (D2 g). The record has no
+            # system or service origin, so the entry keeps the shape every
+            # directly created Participant has: `attributed_to` and `origin`
+            # `human` say it was established on the owner's trusted session
+            # route -- entry-establishment provenance -- NOT that the
+            # Participant is a person. What it is, is said by `about` (an
+            # independently launched CLI agent) and `written_by`
+            # (`WRITTEN_BY`), which is what every check here reads. The Rust
+            # twin (`session_grant::resolve`) writes the same.
             try:
                 pid = cv.resolve_participant(alias, about=describe(runtime, host),
                                              written_by=WRITTEN_BY)
@@ -244,7 +314,7 @@ def resolve(cv, *, runtime: str, host: str | None,
         raise _refused(
             "a hand-started session is not bound to the owner's own "
             "Participant: what it writes would read as the owner's own act")
-    problem = _problem(cv, pid, judged)
+    problem = _problem(cv, pid, judged, runtime)
     if problem:
         raise _refused(problem)
     try:
@@ -254,12 +324,24 @@ def resolve(cv, *, runtime: str, host: str | None,
     return pid
 
 
-def _problem(cv, pid: str, judged: dict) -> str | None:
+def _problem(cv, pid: str, judged: dict, runtime: str | None = None
+             ) -> str | None:
     """`bindable_problem`, once per Participant in one `resolve`: the default's
     walk has already judged the one it settles on."""
     if pid not in judged:
-        judged[pid] = bindable_problem(cv, pid)
+        judged[pid] = bindable_problem(cv, pid, runtime)
     return judged[pid]
+
+
+def not_default_words(alias: str | None, not_default: dict | None
+                      ) -> str | None:
+    """The sentence a session is told when it is not its runtime and host's
+    default Participant (`resolve`'s `explain`), or None when it is."""
+    if not not_default:
+        return None
+    return (f"This session is {alias}, not this runtime and host's default "
+            f"{not_default['default']}: {not_default['why']}. What each "
+            f"recorded stays attributed as it was recorded.")
 
 
 def is_session_participant(cv, pid: str | None) -> bool:

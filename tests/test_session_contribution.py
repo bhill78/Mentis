@@ -92,16 +92,34 @@ def test_a_session_cannot_bind_as_an_existing_agent(world):
     assert len(cv.corpus.operational(actor=caretaker)) == before
 
 
-def test_a_session_participant_that_was_dispatched_is_no_longer_bindable(world):
+def test_a_session_participant_run_on_its_own_runtime_stays_bindable(world):
+    """D2: a run Mentis dispatched as a CLI Participant on its own runtime is
+    the same author; its next session is still it. A run on another runtime
+    is somebody else speaking as it, and refuses it."""
     st, url, cv = world["st"], world["url"], world["st"].cv
     first, _ = _start(world, "claude", host="ALPHA", participant="Helper-CLI")
+    run = "11111111-2222-3333-4444-555555555555"
     cv.record_act(actor=first["participant"], act="execution-started",
-                  execution="11111111-2222-3333-4444-555555555555",
-                  runtime="claude")
+                  execution=run, runtime="claude")
+    cv.record_act(actor=first["participant"], act="turn-said",
+                  execution=run, runtime="claude")
+    status, said = _post(url + SESSION_ROUTE,
+                         {"corpus": st.path, "runtime": "claude",
+                          "participant": "Helper-CLI"}, {"X-Mentis-Client": "1"})
+    assert status == 200 and said["participant"] == first["participant"], said
+    # ... but not by a session of another runtime, once Mentis runs it.
+    status, said = _post(url + SESSION_ROUTE,
+                         {"corpus": st.path, "runtime": "codex",
+                          "participant": "Helper-CLI"}, {"X-Mentis-Client": "1"})
+    assert status == 403 and said["refusal"]["boundary"] == "ownership", said
+    cv.record_act(actor=first["participant"], act="execution-started",
+                  execution="22222222-2222-3333-4444-555555555555",
+                  runtime="codex")
     status, said = _post(url + SESSION_ROUTE,
                          {"corpus": st.path, "runtime": "claude",
                           "participant": "Helper-CLI"}, {"X-Mentis-Client": "1"})
     assert status == 403 and said["refusal"]["boundary"] == "ownership", said
+    assert "codex" in said["refusal"]["why"]
 
 
 def test_the_host_is_recorded_as_claimed(world):
@@ -572,40 +590,88 @@ def test_the_keyed_act_carries_the_sessions_annotations(world):
 # -- second review: a CLI participant is not an agent, and is never locked out --
 
 def test_the_default_is_never_locked_out(world):
-    """If this runtime and host's default was nonetheless run as an agent,
-    the next default session takes `-2` instead of being refused."""
+    """If this runtime and host's default was nonetheless run as another
+    runtime's agent, the next default session takes `-2` instead of being
+    refused -- and is told which default it is not, and why (D2 d)."""
     cv = world["st"].cv
     first, _ = _start(world, "claude", host="ALPHA")
+    assert "not_default" not in first
     cv.record_act(actor=first["participant"], act="execution-started",
                   execution="11111111-2222-3333-4444-555555555555",
-                  runtime="claude")
+                  runtime="codex")
     again, _ = _start(world, "claude", host="ALPHA")
     assert again["alias"] == "@Claude-CLI-ALPHA-2"
     assert again["participant"] != first["participant"]
+    told = again["not_default"]
+    assert told["default"] == "@Claude-CLI-ALPHA"
+    assert told["default_participant"] == first["participant"]
+    assert "codex" in told["why"]
+    assert told["said"].startswith("This session is @Claude-CLI-ALPHA-2, not")
+    started = [a for a in _acts(cv, "manual-session-started")
+               if a["execution"] == again["execution"]][0]
+    assert started["detail"]["not_default"]["default"] == "@Claude-CLI-ALPHA"
     third, _ = _start(world, "claude", host="ALPHA")
     assert third["participant"] == again["participant"]
 
 
-def test_a_cli_participant_is_not_dispatched(world):
+def test_the_default_runs_and_receives_work_and_stays_the_default(world):
+    """D2 a/b: work addressed to the default and a run of it on its own
+    runtime leave the next session the default itself, not `-2`."""
     from mentis.conversation import text
-    from mentis.web.dispatch import dispatch
+    cv = world["st"].cv
+    first, _ = _start(world, "claude", host="ALPHA")
+    cid = cv.open_conversation("Asks the CLI", attributed_to=world["owner"])
+    t = cv.say(cid, world["owner"], [text("CLI, do this")],
+               addressed_to=[first["participant"]])
+    cv.expect(t, of=first["participant"], kind="result", by=world["owner"])
+    cv.record_act(actor=first["participant"], act="execution-started",
+                  execution="11111111-2222-3333-4444-555555555555",
+                  runtime="claude")
+    again, _ = _start(world, "claude", host="ALPHA")
+    assert again["participant"] == first["participant"], again
+    assert again["alias"] == "@Claude-CLI-ALPHA" and "not_default" not in again
+
+
+def test_a_cli_participant_is_dispatched_only_on_its_own_runtime(world):
+    """D2 b: another runtime, or @ManualSession (no runtime of its own), is
+    refused before start; with none named it is bound to its own runtime."""
+    from mentis.conversation import text
+    from mentis.session_identity import dispatch_refusal, own_runtime
+    from mentis.web.dispatch import CLI_RUNTIME_SOURCE, dispatch
+    from mentis.worker import SESSION_PARTICIPANT
     st, cv = world["st"], world["st"].cv
     grant, _ = _start(world, "claude", host="ALPHA")
     cli = grant["participant"]
+    assert own_runtime(cv, cli) == "claude"
     cid = cv.open_conversation("Asks the CLI", attributed_to=world["owner"])
     turn = cv.say(cid, world["owner"], [text("CLI, do this")],
                   addressed_to=[cli])
     exp = cv.expect(turn, of=cli, kind="result", by=world["owner"])
     got = dispatch(st, conversation=cid, turn=turn, participant=cli,
-                   work="do this", expectation=exp)
+                   work="do this", expectation=exp, runtime="codex")
     assert got["ok"] is False and got["before_execution_started"] is True
     assert got["refusal"]["boundary"] == "ownership"
-    assert any("agent participant" in r for r in got["refusal"]["recovery"])
+    assert "codex" in got["refusal"]["why"]
+    assert any("own runtime, claude" in r for r in got["refusal"]["recovery"])
     assert not [a for a in cv.corpus.operational(actor=cli)
                 if a["act"] == "execution-started"]
+    shared = cv.resolve_participant(SESSION_PARTICIPANT)
+    assert dispatch_refusal(cv, shared)[1] is not None
+    # Its own runtime: past the identity check, and bound to that runtime.
+    dispatch(st, conversation=cid, turn=turn, participant=cli,
+             work="do this", expectation=exp)
+    failed = [a for a in cv.corpus.operational(caused_by=exp)
+              if a["act"] == "delivery-failed"
+              and (a["detail"] or {}).get("stage") == "cli-session-participant"]
+    assert len(failed) == 1                       # only the codex attempt
+    bound = [a for a in cv.corpus.operational(caused_by=exp)
+             if a["act"] == "runtime-bound"]
+    assert bound and bound[-1]["detail"]["runtime"] == "claude"
+    assert bound[-1]["detail"]["source"] == CLI_RUNTIME_SOURCE
 
 
-def test_a_session_cannot_delegate_to_a_cli_participant(world, monkeypatch):
+def test_a_session_delegates_to_a_cli_participant_on_its_own_runtime(
+        world, monkeypatch):
     monkeypatch.setattr(web, "dispatch_soon", lambda st, **kw: None)
     cli, _ = _start(world, "codex", host="ALPHA")
     _, op = _start(world, "claude", host="ALPHA")
@@ -613,11 +679,15 @@ def test_a_session_cannot_delegate_to_a_cli_participant(world, monkeypatch):
     _, request = op("record_request", conversation=opened["conversation"],
                     text="work")
     status, said = op("delegate", participant=cli["participant"], work="w",
-                      conversation=opened["conversation"],
+                      conversation=opened["conversation"], runtime="claude",
                       under=request["expectation"])
     assert status == 403, said
     assert said["refusal"]["boundary"] == "ownership"
     assert said["refusal"]["op"] == "delegate"
+    status, said = op("delegate", participant=cli["participant"], work="w",
+                      conversation=opened["conversation"],
+                      under=request["expectation"])
+    assert status == 200, said
 
 
 def test_an_owner_configured_participant_is_not_bindable(world):
@@ -628,7 +698,14 @@ def test_an_owner_configured_participant_is_not_bindable(world):
                          {"corpus": st.path, "runtime": "claude",
                           "participant": "Helper-X"}, {"X-Mentis-Client": "1"})
     assert status == 403 and said["refusal"]["boundary"] == "ownership", said
-    # Work addressed to it by somebody else makes it an agent too.
+    # A default naming its own runtime is not another agent (D2 c).
+    own, _ = _start(world, "claude", host="ALPHA", participant="Helper-Own")
+    cv.declare_runtime_default(own["participant"], "claude", by=world["owner"])
+    status, said = _post(url + SESSION_ROUTE,
+                         {"corpus": st.path, "runtime": "claude",
+                          "participant": "Helper-Own"}, {"X-Mentis-Client": "1"})
+    assert status == 200, said
+    # Work addressed to it by somebody else no longer makes it an agent (D2 a).
     other, _ = _start(world, "claude", host="ALPHA", participant="Helper-Y")
     cid = cv.open_conversation("Asks Y", attributed_to=world["owner"])
     from mentis.conversation import text
@@ -637,13 +714,13 @@ def test_an_owner_configured_participant_is_not_bindable(world):
     status, said = _post(url + SESSION_ROUTE,
                          {"corpus": st.path, "runtime": "claude",
                           "participant": "Helper-Y"}, {"X-Mentis-Client": "1"})
-    assert status == 403 and said["refusal"]["boundary"] == "ownership", said
+    assert status == 200 and said["participant"] == other["participant"], said
 
 
-def test_work_reassigned_decides_by_its_carrier_now(world):
-    """`bindable_problem` reads only the expectations that name the
-    Participant, and the carrier rule decides each: work assigned TO it by
-    somebody else refuses it; work recorded of it but assigned AWAY does not."""
+def test_work_assigned_to_it_or_away_never_decides(world):
+    """D2 a: receiving work never makes a CLI Participant unbindable -- work
+    assigned TO it by somebody else and work recorded of it but assigned AWAY
+    alike."""
     st, url, cv = world["st"], world["url"], world["st"].cv
     from mentis.conversation import text
     from mentis.session_identity import bindable_problem
@@ -655,9 +732,9 @@ def test_work_reassigned_decides_by_its_carrier_now(world):
     cv.assign(e1, to["participant"], by=world["owner"])
     e2 = cv.expect(t, of=away["participant"], kind="result", by=world["owner"])
     cv.assign(e2, world["owner"], by=world["owner"])
-    assert bindable_problem(cv, to["participant"])
+    assert bindable_problem(cv, to["participant"]) is None
     assert bindable_problem(cv, away["participant"]) is None
-    for alias, code in (("Helper-To", 403), ("Helper-Away", 200)):
+    for alias, code in (("Helper-To", 200), ("Helper-Away", 200)):
         status, said = _post(url + SESSION_ROUTE,
                              {"corpus": st.path, "runtime": "claude",
                               "participant": alias}, {"X-Mentis-Client": "1"})
@@ -692,3 +769,48 @@ def test_orient_and_tools_say_which_ops_need_a_request(world):
         result = got[i]["result"]
         assert result.get("isError")
         assert "boundary: coordination" in result["content"][0]["text"]
+
+
+def test_history_says_how_far_an_acts_provenance_goes(world):
+    """D2 f: a session's acts read as native-cli with a session-claimed
+    runtime and a client-claimed host; a dispatched run's as mentis,
+    server-bound and node-bound; an act of no execution says nothing."""
+    from mentis.worker import PROVENANCE
+    cv = world["st"].cv
+    grant, op = _start(world, "claude", host="ALPHA")
+    _, opened = op("open_conversation", name="Provenance")
+    run = "33333333-2222-3333-4444-555555555555"
+    cv.record_act(actor=grant["participant"], act="execution-started",
+                  execution=run, runtime="claude")
+    cv.record_act(actor=grant["participant"], act="turn-said",
+                  execution=run, runtime="claude")
+    cv.record_act(actor=world["owner"], act="turn-said")
+    status, got = op("history", participant=grant["participant"])
+    assert status == 200, got
+    by_exec = {}
+    for row in got["acts"]:
+        by_exec.setdefault(row["execution"], set()).add(
+            tuple(sorted((row.get("provenance") or {}).items())))
+    assert by_exec[grant["execution"]] == {
+        tuple(sorted(PROVENANCE["native-cli"].items()))}
+    assert by_exec[run] == {tuple(sorted(PROVENANCE["mentis"].items()))}
+    status, got = op("history", participant=world["owner"])
+    assert all("provenance" not in r for r in got["acts"]
+               if not r.get("execution"))
+
+
+def test_a_cli_participants_declared_default_is_judged_as_its_runtime(world):
+    """D2 b/c: a default naming its own runtime runs it there; a default
+    naming another is another runtime, refused like one named."""
+    from mentis.session_identity import dispatch_refusal
+    cv = world["st"].cv
+    grant, _ = _start(world, "claude", host="ALPHA")
+    cli = grant["participant"]
+    cv.declare_runtime_default(cli, "claude", by=world["owner"])
+    assert dispatch_refusal(cv, cli) == ("claude", None)
+    cv.declare_runtime_default(cli, "codex", by=world["owner"])
+    own, refused = dispatch_refusal(cv, cli)
+    assert own == "claude" and refused is not None
+    assert "codex" in refused.as_dict()["why"]
+    # Not a CLI Participant: nothing here applies.
+    assert dispatch_refusal(cv, world["owner"]) == (None, None)

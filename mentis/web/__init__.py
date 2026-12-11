@@ -3648,11 +3648,17 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         # A PARTICIPANT OF ITS OWN (WS-I): the one the bridge named, or this
         # runtime's on this host, created on first use. Not the shared
         # @ManualSession any more; that one stays in history.
-        from mentis.session_identity import host_label, resolve
+        from mentis.session_identity import (host_label, not_default_words,
+                                             resolve)
         host = host_label(str(payload.get("host") or "").strip() or None)
+        # NOT SILENTLY ANOTHER IDENTITY (D2): a session bound past its
+        # default (`-2`) is told which default it is not and why, in this
+        # answer and on its start act, where `orient` and `history` read it.
+        explained: dict = {}
         pid = resolve(cv, runtime=runtime, host=host,
                       participant=str(payload.get("participant") or "").strip()
-                      or None)
+                      or None, explain=explained)
+        not_default = explained.get("not_default")
         # A SESSION THAT LOST ITS GRANT -- this server restarted -- asks again
         # as the execution it already is, so the Conversations it opened stay
         # its own. Only one this record shows starting as that Participant on
@@ -3676,11 +3682,17 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         cv.record_act(actor=pid, act=("manual-session-renewed" if continues
                                       else "manual-session-started"),
                       execution=execution, runtime=runtime,
-                      detail={"scope": SESSION_SCOPE, "host_claimed": host})
+                      detail={"scope": SESSION_SCOPE, "host_claimed": host,
+                              **({"not_default": not_default}
+                                 if not_default else {})})
         return {"grant": token, "execution": execution, "participant": pid,
                 "alias": cv.alias(pid), "host": host, "runtime": runtime,
                 "scope": SESSION_SCOPE,
-                "permits": list(permitted(SESSION_SCOPE))}
+                "permits": list(permitted(SESSION_SCOPE)),
+                **({"not_default": {
+                    **not_default,
+                    "said": not_default_words(cv.alias(pid), not_default)}}
+                   if not_default else {})}
 
     if path == "/api/worker" and method == "POST":
         """The four reads, performed HERE, for a worker that may not open the

@@ -902,6 +902,7 @@ mod tests {
             posts: String::new(),
             above: String::new(),
             required_missing: None,
+            cli_refused: None,
             runs_on: String::new(),
             offered: String::new(),
             offered_refs: Vec::new(),

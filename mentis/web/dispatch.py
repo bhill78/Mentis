@@ -1537,10 +1537,15 @@ def field_sources_of(runtime_source, *, runtime=None, model=None, effort=None) -
             **({"effort": "named"} if effort else {})}
 
 
+#: A CLI Participant's own runtime, bound because it is who that Participant
+#: is (`session_identity.own_runtime`, D2): never a preference capacity moves.
+CLI_RUNTIME_SOURCE = "participant-runtime"
+
 #: How each kind of recorded runtime binds, other than being named for the work.
 _RUNTIME_BINDS = {"participant-default": "preference",
                   "continued": "continued-bound",
-                  "reassigned": "reassigned-bound"}
+                  "reassigned": "reassigned-bound",
+                  CLI_RUNTIME_SOURCE: "participant-bound"}
 
 
 def field_provenance(cv, said, binding, *, model, effort, selection,
@@ -3170,14 +3175,17 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             requested={"runtime": runtime, "model": model, "effort": effort,
                        "requires": list(requires or ())})
 
-    # A CLI-SESSION PARTICIPANT IS NOT AN AGENT MENTIS RUNS (WS-I, second
-    # review): addressing @<Runtime>-CLI-<HOST>, or delegating to it, used to
-    # start a runtime as it, and from then on every session on that runtime
-    # and host was refused its own identity. Refused here, before anything is
-    # summoned, as a failure before start that says what to do instead.
-    from mentis.session_identity import is_cli_participant, not_dispatchable
-    if is_cli_participant(cv, participant):
-        refused = not_dispatchable(cv, participant)
+    # A CLI PARTICIPANT RUNS ON ITS OWN RUNTIME, OR NOT AT ALL (D2,
+    # 2026-12-11). @<Runtime>-CLI-<HOST> is the <Runtime> agent on that host:
+    # work addressed or delegated to it may be run by Mentis on that runtime
+    # (`own_runtime`), which stays the same author and keeps it bindable for
+    # its later sessions. Another runtime, or a Participant with no runtime of
+    # its own (@ManualSession), is refused here, before anything is summoned,
+    # as a failure before start that says what to do instead. Bound to nothing
+    # else, it is bound to its own (`participant-runtime`, below).
+    from mentis.session_identity import dispatch_refusal
+    cli_runtime, refused = dispatch_refusal(cv, participant, runtime)
+    if refused is not None:
         act = _failed_before_start(
             cv, participant=participant, conversation=conversation, turn=turn,
             expectation=expectation, stage="cli-session-participant",
@@ -3289,13 +3297,24 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         routed = routing_now(cv, expectation, persona=persona,
                              difficulty=difficulty)
         tier = (routed or {}).get("required_tier")
-        binding = resolve_runtime(cv, participant=participant,
+        binding = resolve_runtime(cv, participant=(None if cli_runtime
+                                               else participant),
                                   expectation=expectation, named=runtime,
-                                  judge=runtime_judge(svc, requires=requires,
-                                                      model=model,
-                                                      holds=lambda: quota_holds(cv),
-                                                      tier=tier))
+                                  # A CLI PARTICIPANT'S RUNTIME IS WHO IT IS,
+                                  # not a preference capacity may move.
+                                  judge=None if cli_runtime else
+                                  runtime_judge(svc, requires=requires,
+                                                model=model,
+                                                holds=lambda: quota_holds(cv),
+                                                tier=tier))
         binding = yield_to_review(binding, yields_to(cv, persona, author))
+        if cli_runtime and not binding.get("runtime"):
+            binding = {"runtime": cli_runtime, "source": CLI_RUNTIME_SOURCE}
+        if cli_runtime and binding.get("runtime") != cli_runtime:
+            raise RuntimeConflict(
+                f"{cv.alias(participant) or participant} runs only on its own "
+                f"runtime {cli_runtime!r}; this request is bound to "
+                f"{binding.get('runtime')!r}")
         # NOTHING STRUCTURED SAID ANYTHING, so the default tier, only now: a
         # Participant's default binds as before, and the request's own record
         # stays as it is, so a later change of default applies to later runs.

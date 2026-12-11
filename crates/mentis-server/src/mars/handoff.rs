@@ -342,6 +342,17 @@ pub fn compose_with_objects(
         source: request.decision.runtime_source.clone(),
         routing: request.context.routing.clone(),
     };
+    // A CLI PARTICIPANT ONLY ON ITS OWN RUNTIME (D2): refused before anything is selected, as
+    // `dispatch._dispatch` refuses it (`cli-session-participant`).
+    if let Some(why) = authored.cli_refused.as_deref() {
+        return Err(refuse_start(
+            writer,
+            &authored,
+            Some(&bound),
+            "cli-session-participant",
+            &format!("NotPermitted: {why}"),
+        ));
+    }
     let selection_started = now();
     let selected = match production::select_dispatch(
         environment.offers,

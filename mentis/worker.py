@@ -2574,9 +2574,11 @@ class Surface:
         """Operational acts, as recorded. Who did what, where, and with what.
 
         THE ONLY PLACE RUNTIME AND MODEL COME FROM. An act records the runtime
-        it ran on and, where the run reported one, the model actually used --
-        observed, not requested. A question like "which model produced this"
-        is answered from here or not at all.
+        it ran on and, where the run reported one, the model used -- observed,
+        not requested. A question like "which model produced this" is answered
+        from here or not at all. For a run Mentis dispatched that is what the
+        server bound; for a hand-started session it is what the session
+        claimed, and each row says which (`provenance`, `PROVENANCE`).
 
         POSTS BY DEFAULT FOR A CONVERSATION (continuity correction 6). Asked
         for a Conversation alone, it gives that Conversation's posts, newest
@@ -2639,6 +2641,7 @@ class Surface:
             acts = acts[at + 1:]
         rows = []
         gone: dict[str, dict | None] = {}
+        launched = _launches(self.corpus, acts[:limit])
         for a in acts[:limit]:
             rows.append({
                 "id": a.get("id"),
@@ -2673,6 +2676,11 @@ class Surface:
                     if gone[r]:
                         rows[-1].update(gone[r], deleted_material=r)
                         break
+            # HOW FAR ITS RUNTIME AND HOST ARE TO BE TRUSTED (D2): said for an
+            # act of a known execution, from that execution's kind.
+            kind = launched.get(a.get("execution"))
+            if kind:
+                rows[-1]["provenance"] = dict(PROVENANCE[kind])
         out = {"acts": rows, "matched": matched,
                "not_returned": max(0, len(acts) - len(rows))}
         if out["not_returned"] and rows:
@@ -3596,9 +3604,14 @@ TOOLS = [
             "A Conversation's posts, newest first, when asked for a "
             "Conversation alone (view=posts). Otherwise, or with view=acts: "
             "operational acts as recorded: who did what, in which Conversation "
-            "or Turn, on which runtime, under which execution. This is where "
-            "the answer to 'which runtime or model actually did this work' "
-            "comes from. Filter by conversation, turn or participant; `work` "
+            "or Turn, on which runtime, under which execution. This is the "
+            "recorded runtime and execution provenance of work; each act of a "
+            "known execution says how far to trust it in `provenance`: "
+            "`launch` mentis (a run Mentis dispatched: `runtime_source` "
+            "server-bound, `host_source` node-bound) or native-cli (a "
+            "hand-started session: runtime and host session-claimed and "
+            "client-claimed, as the session said them). Filter by "
+            "conversation, turn or participant; `work` "
             "(a request, opr-...) reads that whole line of work -- the "
             "request, everything caused by it (delegations, their runs, "
             "results, returns, deliveries, claims) and every act of the runs "
@@ -6419,6 +6432,38 @@ def _operate(surface: Surface, name: str, args: dict, grant: dict) -> dict:
     return out
 
 
+#: RECORDED PROVENANCE, AND HOW FAR IT IS TO BE TRUSTED (owner brief
+#: 2026-12-11, D2 f), by the kind of execution an act was recorded in -- never
+#: stored, read from the execution's own start. A run Mentis dispatched
+#: (`execution-started`) had its runtime chosen and its node placed by the
+#: server; a hand-started session (`manual-session-started`/`-renewed`) told
+#: the server its runtime (the bridge's `--session`) and its host, and those
+#: are recorded as it claimed them. The Rust twin is `mentis_ops::history`.
+PROVENANCE = {
+    "mentis": {"launch": "mentis", "runtime_source": "server-bound",
+               "host_source": "node-bound"},
+    "native-cli": {"launch": "native-cli", "runtime_source": "session-claimed",
+                   "host_source": "client-claimed"},
+}
+_SESSION_STARTS = ("manual-session-started", "manual-session-renewed")
+
+
+def _launches(corpus, acts) -> dict:
+    """`{execution: "native-cli" | "mentis"}` for the executions these acts
+    name whose start the record holds: one indexed read by execution."""
+    executions = sorted({a["execution"] for a in acts if a.get("execution")})
+    if not executions:
+        return {}
+    out: dict = {}
+    for a in corpus.operational(execution=executions,
+                                act=(*_SESSION_STARTS, "execution-started")):
+        if a["act"] in _SESSION_STARTS:
+            out[a["execution"]] = "native-cli"
+        else:
+            out.setdefault(a["execution"], "mentis")
+    return out
+
+
 def _session_annotations(grant: dict, args: dict):
     """For a hand-started session: every act it writes in this call also
     carries `detail.host` and `detail.authorized_by` (WS-I), apart from the
@@ -8345,11 +8390,14 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     f"{who!r} is a Participant's name; `participant` takes its "
                     f"reference: {', '.join(named)}")
             raise NotPermitted(f"{who!r} is not a Participant in this record")
-        # NOT TO A CLI-SESSION PARTICIPANT (WS-I): it is not an agent Mentis
-        # runs, and dispatching as it would lock its sessions out of it.
-        from mentis.session_identity import is_cli_participant, not_dispatchable
-        if is_cli_participant(cv, who):
-            refused = not_dispatchable(cv, who)
+        # A CLI PARTICIPANT ONLY ON ITS OWN RUNTIME (D2, 2026-12-11): its run
+        # is bound to that runtime when it starts (`dispatch`); naming another,
+        # or delegating to one with no runtime of its own (@ManualSession), is
+        # refused here, before a child is recorded.
+        from mentis.session_identity import dispatch_refusal
+        _, refused = dispatch_refusal(
+            cv, who, str(args.get("runtime") or "").strip() or None)
+        if refused is not None:
             refused.op = name
             raise refused
         if session and not parent:
