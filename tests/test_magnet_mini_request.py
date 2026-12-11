@@ -59,8 +59,7 @@ def test_mini_intentional_file_part_preserves_artifact_reach_without_automatic_p
     described = artifacts.describe(cv.corpus, ref)
     value = {'magnet': mid, 'author': owner, 'question': 'What value was captured?',
              'op': f'mini-gate-{attach}', 'agent': {'id': agent, 'alias': '@MiniGateAgent', 'runtime': runtime},
-             'permissions': {'coordinate': True, 'followUp': 2,
-                             'consent': {'mode': 'task', 'workspaces': [world['root']]}},
+             'permissions': {'coordinate': True, 'followUp': 2},
              'collection': {'post': 'ent-collectionpost', 'at': 1,
                             'artifact': {'ref': ref, 'digest': described['digest'],
                                          'size': len(captured), 'media_type': 'application/json'}}}
@@ -110,8 +109,7 @@ def test_mini_intentional_file_part_preserves_artifact_reach_without_automatic_p
     # checked on the recorded request and on the dispatch to execution.
     act = next(a for a in cv._c.operational(turn=answer['post'])
                if a['act'] == 'expectation-recorded' and a['id'] == expectation)
-    assert act['detail']['consent']['mode'] == 'task'
-    assert act['detail']['consent']['workspaces'] == [world['root']]
+    assert 'consent' not in act['detail']  # run consent was retired on 2026-12-10
     assert act['detail']['follow_up'] == {'depth': 2}
     assert cv.authority_of(expectation)['operations']
     status, replay = post(world, body, headers={'X-Mentis-Brain': binding})
@@ -131,10 +129,8 @@ def test_mini_intentional_file_part_preserves_artifact_reach_without_automatic_p
     actual = observed[-1]
     assert may_coordinate(actual['grant'])
     assert actual['grant']['conversation'] == own
-    assert actual['consent']['mode'] == 'task'
-    assert world['root'] in actual['consent']['workspaces']
     assert actual['asked_with']['follow_up'] == {'depth': 2}
-    assert actual['spec'].consent['mode'] == 'task'
+    assert actual['spec'].consent['mode'] == 'task'  # MARS session configuration, always task
 
 
 def test_mini_request_cannot_write_under_another_brain_binding(world):

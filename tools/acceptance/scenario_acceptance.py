@@ -108,7 +108,8 @@ class Test:
                 for r in rows]
 
     def no_permission_question(self, request: str, seen: list[dict] | None = None) -> None:
-        """A run that stops to ask the owner's permission fails its scenario at once (and is stopped after it)."""
+        """Mentis asks the owner no permission question about a run's operations (retired 2026-12-10); one
+        appearing is a regression and fails the scenario at once (and the run is stopped after it)."""
         seen = self.acts(request) if seen is None else seen
         asked = [a for a in seen if a["act"] == "decision-form" and a["detail"].get("permission")]
         if asked:
@@ -618,8 +619,7 @@ def r2(t: Test) -> str:
             "`VERDICT: CHANGES <hash>`. (3) When the review is back, tell me the commit hash and @Dewey's verdict line. "
             "Do not write outside that repository.")
     before = last_turn_number(t, c)
-    request, _ = t.ask(c, HUEY, task, "claude",
-                       consent={"mode": "task", "workspaces": [str(repo)]})
+    request, _ = t.ask(c, HUEY, task, "claude")
     deadline = time.monotonic() + 900
     while True:
         said = t.said_since(c, before)
@@ -746,18 +746,17 @@ def r4(t: Test) -> str:
     t.need("POST", "/fluid/api/posts", {"conversation": c, "author": OWNER, "text": note,
                                         "parts": [{"type": "text", "text": note}], "action": "record-only",
                                         "op": "accept6:" + uuid.uuid4().hex})
-    consent = {"mode": "task", "workspaces": []}  # a node run works in the node's own declared workspace
     before = last_turn_number(t, c)
     first, _ = t.ask(c, HUEY, f"Read this Conversation for the mooring code. Write a file named {name} in your working "
                      "directory containing only that code (use your file writing tool, not a shell command). Reply with "
-                     "the file's full path.", "claude", node=node, consent=consent)
+                     "the file's full path.", "claude", node=node)
     seen = t.finish(first, 420)
     t.save("R4-acts-1.json", seen)
     wrote = t.said_since(c, before)
     t.save("R4-reply1.txt", wrote)
     mid = last_turn_number(t, c)
     second, _ = t.ask(c, DEWEY, f"Read the file {name} in your working directory and reply with its exact content and "
-                      "the directory you read it from. Do not modify anything.", "codex", node=node, consent=consent)
+                      "the directory you read it from. Do not modify anything.", "codex", node=node)
     seen2 = t.finish(second, 420)
     t.save("R4-acts-2.json", seen2)
     read = t.said_since(c, mid)

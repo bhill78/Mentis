@@ -94,8 +94,7 @@ const GOVERNED_ALLOWS: [(&str, &str, &str); 2] = [
         "submit_job",
         "Run jobs on linked machines",
         "Run build, test or verification jobs on your linked machines (execution nodes): a \
-         pushed commit is checked out there and the job's steps run, each checked against this \
-         Work's Permission Mode.",
+         pushed commit is checked out there and the job's steps run.",
     ),
 ];
 
