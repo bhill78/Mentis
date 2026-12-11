@@ -32,6 +32,9 @@ import urllib.error
 import urllib.request
 
 DEFAULT_SERVER = "http://127.0.0.1:8760"
+#: Set once a launcher has handed over to the running release's own launcher, so that one
+#: does not hand over again.
+HANDED_ENV = "MENTIS_BRIDGE_HANDED"
 DEFAULT_HOME = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
                             "Mentis", "Mark-IV")
 
@@ -163,6 +166,26 @@ def main(argv: list[str] | None = None) -> int:
         return fail(f"Mentis is not answering at {args.server} ({exc}); start it, then reconnect")
     except (LookupError, ValueError) as exc:
         return fail(str(exc))
+    # THE INSTALLED COPY HANDS OVER TO THE RELEASE'S OWN LAUNCHER. The copy at
+    # `%LOCALAPPDATA%\Mentis\Mark-IV\mcp_bridge.py` is installed once and every CLI is
+    # registered by its path; on 2026-12-11 it was a 27 Oct copy that predated `--brain`,
+    # `--participant`, `--host`, `--outbox` and the native bridge, because nothing ever
+    # replaced it. Now, once it knows which release the server runs, it runs that release's
+    # `tools/mcp_bridge.py` with the same arguments, so the launcher that starts the bridge
+    # is always the server's own. The release's copy finds itself already handed to and
+    # goes on below; a release that ships none is started by this copy, as before.
+    own = os.path.join(release, "tools", "mcp_bridge.py")
+    if (os.path.isfile(own) and not os.environ.get(HANDED_ENV)
+            and os.path.normcase(os.path.abspath(own))
+            != os.path.normcase(os.path.abspath(__file__))):
+        import runpy
+        os.environ[HANDED_ENV] = release
+        sys.argv = [own, *(sys.argv[1:] if argv is None else argv)]
+        try:
+            runpy.run_path(own, run_name="__main__")
+        except SystemExit as done:
+            return int(done.code or 0) if not isinstance(done.code, str) else fail(done.code)
+        return 0
     print(f"mentis mcp bridge: {os.path.basename(release)} for session {args.session!r}",
           file=sys.stderr, flush=True)
     import socket
