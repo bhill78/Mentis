@@ -1,7 +1,7 @@
 /* Execution Mode in the composer (round 3): the dispatch spec carries
  * `execution_mode` only when chosen, and Unrestricted Host only with the
- * notice it was accepted under; Permission and Execution never change each
- * other; a runtime that cannot run the chosen mode clears it with a reason;
+ * notice it was accepted under; choosing a mode keeps the other selections;
+ * a runtime that cannot run the chosen mode clears it with a reason;
  * the chip says both modes in a few words; the run panel's line; and a 401
  * OwnerAuthRequired sends the app to the owner login page. */
 import assert from 'node:assert/strict'
@@ -9,7 +9,7 @@ import { bodyOf, emptyDraft, type Addressee } from '../src/composer/draft'
 import type { ExecutionInfo, ExecutionModes } from '../src/composer/execution'
 import { tokenOf } from '../src/fluid/composer/words'
 import { acceptUnrestricted, ackIsCurrent, availability, chooseExecution, effectiveExecution, fitExecution, modesWords } from '../src/fluid/composer/execmode'
-import { executionLine } from '../src/fluid/runs/consent'
+import { executionLine } from '../src/fluid/runs/execution'
 import { fluidFetch, ownerLoginTarget } from '../src/fluid/http'
 
 const NOTICE = { id: 'unrestricted-host/v1', text: 'The agent may technically access files outside its workspace, local credentials, network services and local processes.' }
@@ -53,12 +53,12 @@ assert.equal('execution_mode' in spec({ ...who, executionMode: 'unrestricted-hos
 assert.equal('execution_mode_ack' in spec({ ...who, executionMode: 'sandboxed', executionAck: NOTICE.id }), false)
 // record-only dispatches nothing at all
 assert.deepEqual(bodyOf({ ...emptyDraft(), text: 'x', action: 'record-only', to: [host] }, 'p-me', []).dispatch, [])
-// Permission and Execution are independent: each keeps the other
-const both = { ...host, consent: { mode: 'task' as const, workspaces: ['C:/w'] } }
-assert.deepEqual(spec(both).consent, { mode: 'task', workspaces: ['C:/w'] })
+// choosing or accepting a mode keeps the other selections
+const both = { ...host, followUp: 2 }
+assert.deepEqual(spec(both).follow_up, { depth: 2 })
 assert.equal(spec(both).execution_mode, 'unrestricted-host')
-assert.deepEqual(chooseExecution(both, 'sandboxed', codexModes).consent, both.consent)
-assert.deepEqual(acceptUnrestricted({ ...who, consent: { mode: 'all', workspaces: [] } }, NOTICE.id).consent, { mode: 'all', workspaces: [] })
+assert.equal(chooseExecution(both, 'sandboxed', codexModes).followUp, 2)
+assert.equal(acceptUnrestricted({ ...who, coordinate: true }, NOTICE.id).coordinate, true)
 
 // --- choosing ------------------------------------------------------------
 // choosing the runtime's default sends nothing, and drops a stale ack
@@ -116,12 +116,12 @@ assert.match(down.cleared!, /^Unrestricted Host cleared: on codex, temporarily u
 
 // --- the chip -------------------------------------------------------------
 assert.equal(modesWords(who, 'codex', info), 'sandboxed')
-assert.equal(modesWords({ ...host, consent: { mode: 'task', workspaces: [] } }, 'codex', info), 'host')
+assert.equal(modesWords(host, 'codex', info), 'host')
 // an older server: no Execution word
 assert.equal(modesWords(who, 'codex', older), '')
 // unaccepted unrestricted is said as the default, as it would be sent
 assert.equal(modesWords({ ...who, executionMode: 'unrestricted-host' }, 'codex', info), 'sandboxed')
-assert.equal(tokenOf({ ...host, consent: { mode: 'task', workspaces: [] } }, [], undefined, undefined, info), 'codex · asks before side work · host')
+assert.equal(tokenOf(host, [], undefined, undefined, info), 'codex · asks before side work · host')
 assert.equal(tokenOf({ ...who, runtime: undefined }, [{ participant: 'p1', default_runtime: 'codex' }], undefined, undefined, info),
   'codex · default · asks before side work · sandboxed')
 assert.equal(tokenOf({ ...who, dispatch: false }, [], undefined, undefined, info), 'addressed only')

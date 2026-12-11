@@ -95,7 +95,6 @@ export const WORDS: Record<Exclude<ActionId, `magnet.${string}` | 'conversation.
   'file.download': { label: 'Download', glyph: '⤋', group: 'resource', says: 'Download the file', synonyms: ['save file'] },
   'link.openExternal': { label: 'Open link', glyph: '↗', group: 'resource', says: 'Open the link in a new tab', synonyms: ['open external', 'visit'] },
   'run.stop': { label: 'Stop', glyph: '■', group: 'resource', says: 'Stop the run: ends the session, not the work', synonyms: ['cancel', 'halt', 'end run'] },
-  'run.consent': { label: 'Consent', glyph: '⚿', group: 'resource', says: 'What this run may do without asking', synonyms: ['permissions', 'allow', 'revoke'] },
 }
 
 type Worded = keyof typeof WORDS

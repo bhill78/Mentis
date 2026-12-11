@@ -58,9 +58,6 @@
 .q2-st-p-running .q2-st-word { color: var(--accent-ink); }
 .q2-st-p-failed .q2-st-word, .q2-st-p-stopped .q2-st-word, .q2-st-p-unclaimed .q2-st-word { color: var(--attention); }
 .q2-st-p-completed .q2-st-word, .q2-st-p-verified .q2-st-word { color: var(--ok); }
-/* how a run's consent is enforced: the server's sentence, always neutral --
-   never green, whatever it says */
-.q2-st-enforce { color: var(--text-dim); font-size: .75rem; }
 .q2-st-nobody { width: 18px; text-align: center; color: var(--attention); }
 .q2-st-dims { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; }
 .q2-st-dims dt { color: var(--text-faint); font-size: .75rem; padding-top: 1px; }

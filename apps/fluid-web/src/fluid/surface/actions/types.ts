@@ -39,7 +39,7 @@ export type SpecificId =
   | 'conversation.views' | 'conversation.own' | 'conversation.newHere' | 'conversation.topics'
   | 'conversation.makeMagnet' | 'conversation.toWorkspace'
   | 'form.edit' | 'form.validate' | 'form.markReady' | 'form.history'
-  | 'file.download' | 'link.openExternal' | 'run.stop' | 'run.consent'
+  | 'file.download' | 'link.openExternal' | 'run.stop'
   | 'magnet.create' | 'magnet.tab' | 'magnet.configure' | 'magnet.reconfigure' | 'magnet.toWorkspace'    // same registry, never a separate Magnet toolbar
   | 'magnet.activate' | 'magnet.setUpActivation' | 'magnet.conversation'
 export const SPECIFIC_IDS = all<SpecificId>()([
@@ -49,7 +49,7 @@ export const SPECIFIC_IDS = all<SpecificId>()([
   'conversation.views', 'conversation.own', 'conversation.newHere', 'conversation.topics',
   'conversation.makeMagnet', 'conversation.toWorkspace',
   'form.edit', 'form.validate', 'form.markReady', 'form.history',
-  'file.download', 'link.openExternal', 'run.stop', 'run.consent',
+  'file.download', 'link.openExternal', 'run.stop',
   'magnet.create', 'magnet.tab', 'magnet.configure', 'magnet.reconfigure', 'magnet.toWorkspace',
   'magnet.activate', 'magnet.setUpActivation', 'magnet.conversation',
 ])
