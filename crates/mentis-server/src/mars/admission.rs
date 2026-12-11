@@ -1225,7 +1225,7 @@ fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, Wri
 }
 
 /// The restart this hand-off is, when the newest `work-restarted` has had no run or refusal since
-/// (`compiled_runs.restart_if_asked`): the same context the stopped run was given, in a fresh
+/// (`dependency::restart`, a context invalidated): the same context the stopped run was given, in a fresh
 /// session. A stopped resumption is told its resume facts again. A continuation by the liveness
 /// pass (`work-supervised` `action: relaunch`, newer than any restart and with no run or refusal
 /// since) is told as one too. So is a bounded `work-continued` that has not started: both are
