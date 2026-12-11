@@ -485,7 +485,7 @@ async fn answer_seen(
             && orient::MOVED.contains(&op.as_str())
             && orient::asks_whole(&args)
         {
-            match whole_orientation(&granted, shared).await {
+            match whole_orientation(&args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
@@ -821,6 +821,7 @@ pub(super) async fn authority_now(
 }
 
 async fn whole_orientation(
+    args: &Map<String, Value>,
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
@@ -845,6 +846,7 @@ async fn whole_orientation(
     let scope = grant.scope.clone();
     let operations = grant.operations.clone();
     let record = shared.context.record.clone();
+    let args = args.clone();
     let patience = shared
         .flights
         .lanes()
@@ -878,7 +880,7 @@ async fn whole_orientation(
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |since| since.as_secs_f64());
         Ok(crate::pressure::within(patience, || {
-            orient::read_whole(&*record, &caller, at)
+            orient::read_whole(&*record, &caller, &args, at)
         }))
     })
     .await;

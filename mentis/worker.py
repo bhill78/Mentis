@@ -711,6 +711,14 @@ _NEEDS_UNDER_WORDS = ("Hand-started session: only with under=<a request this "
                       "it. ")
 
 
+#: Whose grant a hand-started session's `you_may` is read from: it was not
+#: dispatched, so `orient` does not say it was.
+SESSION_MAY_BECAUSE = (
+    "the grant this session was started with, as the Mentis that owns this "
+    "record reads it. Not a durable fact and not something the record holds "
+    "-- ask again and it is computed again.")
+
+
 def session_orient(grant: dict | None, value: dict) -> dict:
     """`orient` as a hand-started session should read it: what it may do now,
     and apart from that what it may do only under a request it recorded."""
@@ -719,6 +727,7 @@ def session_orient(grant: dict | None, value: dict) -> dict:
     now = [o for o in value["you_may"] if o not in SESSION_NEEDS_UNDER]
     later = [o for o in value["you_may"] if o in SESSION_NEEDS_UNDER]
     return {**value, "you_may": now,
+            "you_may_because": SESSION_MAY_BECAUSE,
             "you_may_only_under_a_request": later,
             "you_may_only_under_why": (
                 "a hand-started session coordinates, and finds work, only "
@@ -1302,6 +1311,26 @@ def package_root() -> str:
 #: can read, not the corpus. Every listing says what it did not return.
 PAGE = 40
 
+#: `orient`'s page of Conversations, most recent activity first: a few to
+#: start from, not the whole Brain. `before=<next>` reads on.
+ORIENT_PAGE = 20
+
+#: WHAT THE BRAIN OFFERS, IN A FEW WORDS (`orient`). A pointer, not the
+#: toolbox: `you_may` says what this caller may call, and the server's
+#: `instructions` say when each helps.
+ORIENT_USES = (
+    "recall(work=<the task in plain words>): the governance that applies and "
+    "what is known, each with its source",
+    "brief / history (conversation): a Conversation's posts, results and what "
+    "is owed",
+    "find / resolve: a name to a reference; any reference opened",
+    "work_overview: outstanding Work",
+    "record_request / record_outcome: Work made durable, coordinated or "
+    "resumable",
+    "claim_resource / resources: leases on worktrees, ports and services "
+    "others may also use",
+)
+
 #: FILLABLE BLOCKS (forms build, P6). The block types that take answers, as
 #: `isFillable` in ui/src/experimental/spec/fill.ts says; a table only when it
 #: declares `editable=` or `select=one|many`, which is asked of that file's
@@ -1432,8 +1461,12 @@ class Surface:
     # -- tools ------------------------------------------------------------
 
     def orient(self, conversation: str | None = None, *,
-               scope: str | None = None) -> dict:
-        """Where am I, and what is here."""
+               scope: str | None = None, limit: int = ORIENT_PAGE,
+               before=None) -> dict:
+        """Where am I, and what is here. The Conversations come most recent
+        activity first (its latest post, else its opening), `limit` at a
+        time; `before` names the last one of a page and reads the page after
+        it."""
         if conversation:
             refused = self._conversation_or_refusal("orient", conversation)
             if refused:
@@ -1459,7 +1492,13 @@ class Surface:
 
         deps = frozenset({"governance", "participants", "work", "conversations"})
         rev_token = revs.token(deps)
-        key = ("orient", self.corpus.corpus_id, rev_token, None, None, None, effective_scope)
+        if before and not isinstance(before, str):
+            return {"refused": True, "asked": "orient",
+                    "why_not": "`before` is the `next` an earlier page "
+                               "returned: a Conversation's id"}
+        limit = max(1, limit)
+        key = ("orient", self.corpus.corpus_id, rev_token, None, None, None,
+               effective_scope, limit, before)
 
         def compute() -> dict:
             ident = {}
@@ -1469,23 +1508,56 @@ class Surface:
                 ident = {"corpus_id": None}
             convs = []
             for c in self.cv.all_conversations():
+                turns = self.cv.contributions(c["id"])
                 convs.append({
                     "conversation": c["id"],
                     "name": c["body"]["name"],
                     "about": c["body"].get("about", ""),
-                    "turns": len(self.cv.contributions(c["id"])),
+                    "turns": len(turns),
+                    "last_active_at": max([c.get("recorded_at"),
+                                           *(t.get("recorded_at")
+                                             for t in turns)]),
                 })
+            # MOST RECENT FIRST, BOUNDED (agent access D4): the Conversations
+            # an agent is likeliest to join, not every one the Brain holds.
+            order = sorted(range(len(convs)), reverse=True,
+                           key=lambda i: (convs[i]["last_active_at"], i))
+            convs = [convs[i] for i in order]
+            total = len(convs)
+            if before:
+                at = next((i for i, c in enumerate(convs)
+                           if c["conversation"] == before), None)
+                if at is None:
+                    return {"refused": True, "asked": "orient",
+                            "why_not": "`before` names no Conversation this "
+                                       "listing holds; read from the most "
+                                       "recent again"}
+                convs = convs[at + 1:]
+            more = len(convs) > limit
+            convs = convs[:limit]
             return {
                 **ident,
                 "corpus_path": self.path,
                 "you_are_reading": (
-                    "the Mark IV record this worker was dispatched from. It is the "
-                    "only corpus this surface can see."
+                    "the Brain this Mentis server holds: its Conversations, "
+                    "Work, knowledge and governance. It is the only Brain this "
+                    "surface can see."
                 ),
                 "conversations": convs,
+                "conversations_page": {
+                    "order": "most recent activity first: a Conversation's "
+                             "latest post, else its opening",
+                    "total": total,
+                    "omitted": total - len(convs),
+                    "next": convs[-1]["conversation"] if more else None,
+                    "how": "`omitted` counts the Conversations not on this "
+                           "page; while `next` is set, before=<next> reads "
+                           "the page after it, and limit sets its size",
+                },
                 "participants": len(self.cv.all_participants()),
                 "kinds": self._kinds_in_brief(),
                 "standing_governance": self._applicable_governance(),
+                "main_uses": list(ORIENT_USES),
                 # WHAT YOU MAY DO, ANSWERED RATHER THAN INFERRED FROM YOUR TOOLBOX.
                 # Real use found the gap: a Caretaker asked what was in force said
                 # "the record says nothing about the grant scope -- I can see
@@ -3380,15 +3452,73 @@ def compose_brief(surface, conversation, participant, *, persona=None,
 # The MCP wire. Small on purpose: initialize, list, call.
 # --------------------------------------------------------------------------
 
+#: WHAT MENTIS IS, SAID ONCE AT `initialize` (MCP `instructions`), to every
+#: agent the bridge serves: a dispatched run and a hand-started session alike.
+#: Awareness, not authorization and not a required sequence. Exported to
+#: `crates/mentis-mcp/tools.json`, so both bridges say the same bytes.
+MCP_INSTRUCTIONS = (
+    "Mentis is a shared working environment: one Brain holding "
+    "Conversations, Work (requests, results, reviews), knowledge and "
+    "governance with its provenance, held files, Participants and "
+    "shared-resource leases. Every agent and person here shares it, whether "
+    "Mentis started them or they started directly through their own CLI.\n"
+    "\n"
+    "Your own tools remain how you do the work. Mentis adds what one session "
+    "cannot hold alone:\n"
+    "- What applies and what is known: recall(work=<the task in plain words>) "
+    "composes the governance that applies (Personas, Workflows, Disciplines, "
+    "rules, decisions) and prior knowledge and experience, each with its "
+    "source and why it applies. Applicable governance binds your work whether "
+    "or not you look it up; recall is how you find it. governed, "
+    "owner_decisions, find and resolve look up specific items.\n"
+    "- Continuity: brief(conversation) and history(conversation) give a "
+    "Conversation's posts, results and what is owed; resolve opens any "
+    "reference; work_overview shows outstanding Work.\n"
+    "- Communication: post or reply in a Conversation with respond; hand a "
+    "file to Mentis with return_artifact and read a held one with "
+    "read_artifact; participants lists who is here; summon_participant "
+    "brings someone in.\n"
+    "- Coordinated Work: a run Mentis started already carries its request. A "
+    "session started directly records one with record_request when the work "
+    "should be durable, resumable, coordinated or visible to others, then "
+    "passes under=<that request> to delegate, ask the owner "
+    "(request_decision, request_input), wait (await_work) and finish "
+    "(record_outcome). claim_resource before using a worktree, port or "
+    "service others may also use.\n"
+    "- Knowledge: record_material keeps a durable lesson with its basis; "
+    "contribute keeps a finding outside any request.\n"
+    "\n"
+    "Nothing here is a required sequence, and recording is not a "
+    "precondition for doing the work: use what helps. Seeing something in "
+    "Mentis does not authorize acting on it. Authority comes from the owner, "
+    "applicable governance and the Work you carry, and every call is checked."
+)
+
 TOOLS = [
     {
         "name": "orient",
         "description": (
-            "Where you are: the Mark IV corpus this worker was dispatched "
-            "from, its Conversations, and how much it holds. Call this first "
-            "when asked anything about Mentis's own record."
+            "Where you are: the Brain this Mentis server holds, its "
+            "Conversations (most recent activity first, a page at a time), "
+            "the Kinds it holds, the governance that stands Brain-wide, what "
+            "you may call, and its main uses in a few words. With a "
+            "`conversation`: that Conversation's foundation. Useful when you "
+            "need your bearings; nothing requires it first."
         ),
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversation": {"type": "string",
+                                 "description": "a Conversation (ent-...): "
+                                                "its foundation instead"},
+                "limit": {"type": "integer",
+                          "description": "how many Conversations a page "
+                                         "holds (default 20)"},
+                "before": {"type": "string",
+                           "description": "the `next` an earlier page "
+                                          "returned: the page after it"},
+            },
+        },
     },
     {
         "name": "recall",
@@ -3401,10 +3531,14 @@ TOOLS = [
             "`guidance` points to standing Workflows and Disciplines whose "
             "'When it applies' meets the work, by reference: read one in "
             "full when it applies. `persona` composes as somebody wearing "
-            "that established Persona; it grants nothing."
+            "that established Persona; it grants nothing. Relevance-bounded "
+            "composition, not an exhaustive listing: what it leaves out it "
+            "counts, and governed or find enumerate the register."
         ),
         "inputSchema": {"type": "object", "properties": {
-            "work": {"type": "string"},
+            "work": {"type": "string",
+                     "description": "the task or question in ordinary "
+                                    "words"},
             "conversation": {"type": "string"},
             "persona": {"type": "string",
                         "description": "an established Persona's id "
@@ -4303,7 +4437,12 @@ ACT_TOOLS = [
             "List the live leases on shared resources -- who holds which "
             "worktree, path, port or service, exclusive or shared, for what "
             "and until when. Name a `kind` and `name` to see only leases "
-            "overlapping that resource. Reads only."),
+            "overlapping that resource. Reads only. These are live lease "
+            "claims, not an inventory: sources lists source collections, "
+            "workspace_objects the curated references of the workspace "
+            "your work was routed from, and "
+            "capabilities the capability names runtimes declare and work "
+            "can require."),
         "inputSchema": {"type": "object", "properties": {
             "kind": {"type": "string",
                      "enum": ["worktree", "path", "port", "service"]},
@@ -5101,7 +5240,11 @@ ACT_TOOLS = [
             "Find a durable Participant by alias, or deliberately create one "
             "for delegated work, and add them to a Conversation. The same alias "
             "always reaches the SAME Participant -- this never makes a second "
-            "one -- so use it to reach somebody who already exists as well."
+            "one -- so use it to reach somebody who already exists as well. "
+            "It brings them into the Conversation; it does not by itself "
+            "start anybody, so an agent whose own CLI session is not running "
+            "learns of it only when it next connects. To have work done, "
+            "delegate it."
         ),
         "inputSchema": {
             "type": "object",
@@ -5867,7 +6010,9 @@ def _result(surface: Surface, name: str, args: dict, *,
                                 if (grant and grant.get("conversation")) else None)
     if name == "orient":
         return surface.orient(conversation=args.get("conversation"),
-                              scope=effective_scope)
+                              scope=effective_scope,
+                              limit=int(args.get("limit") or ORIENT_PAGE),
+                              before=args.get("before"))
     if name == "resolve":
         return surface.resolve(args["ref"])
     if name == "history":
@@ -10387,6 +10532,7 @@ def serve(corpus_path: str, *, via: str | None = None,
                 "protocolVersion": PROTOCOL,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "mentis-mark-iv", "version": "1"},
+                "instructions": MCP_INSTRUCTIONS,
             }})
         elif method == "notifications/initialized":
             continue

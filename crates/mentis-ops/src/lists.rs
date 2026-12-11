@@ -1710,13 +1710,15 @@ fn cleanup_view(latest: Option<(String, Py, Option<String>)>) -> Result<Py, OpEr
 
 /// How many Turns each of these Conversations holds: `len(contributions(c))`, a deleted or edited
 /// Turn counted once under its root.
-const TURN_COUNTS: &str = "SELECT l.link_to,COUNT(DISTINCT e.id) FROM entry l CROSS JOIN entry e ON e.id=l.link_from \
+const TURN_COUNTS: &str = "SELECT l.link_to,COUNT(DISTINCT e.id),MAX(e.recorded_at) FROM entry l CROSS JOIN entry e ON e.id=l.link_from \
  WHERE l.link_relation='in-conversation' AND l.link_to IN (SELECT value FROM json_each(?1)) \
  AND +e.family='entry' AND +e.def_name='contribution' AND e.link_relation IS NULL GROUP BY l.link_to";
 
 /// `Surface.orient`'s Conversations: every one as it now reads, in the order the record holds
-/// them, the permanently deleted left out, each with its Turn count. Costs what Python's listing
-/// does: one row per Conversation and one grouped count over the Turns linked into them.
+/// them, the permanently deleted left out, each with its Turn count and `last_active_at` (its
+/// latest Turn's time, else its own: Python's `max` of them). `orient` orders and pages them.
+/// Costs what Python's listing does: one row per Conversation and one grouped count over the
+/// Turns linked into them.
 pub fn orientation_conversations(scope: &mut dyn ReadScope) -> Result<Vec<Py>, OpError> {
     let gone = deleted(scope)?;
     let mut roots = read_conversations(scope, ALL_CONVERSATIONS, &[])?;
@@ -1724,16 +1726,16 @@ pub fn orientation_conversations(scope: &mut dyn ReadScope) -> Result<Vec<Py>, O
     let ids: Vec<Id> = roots.iter().map(|r| Id(r.0.clone())).collect();
     let list = mentis_rules::id_list(roots.iter().map(|r| r.0.as_str()));
     let now = mentis_rules::now_reads(scope, &ids)?;
-    let mut turns: HashMap<String, i64> = HashMap::new();
+    let mut turns: HashMap<String, (i64, Py)> = HashMap::new();
     scope.query(TURN_COUNTS, &[Param::Text(&list)], &mut |row| {
         turns.insert(
             reads::text(row, 0)?.unwrap_or_default(),
-            row.value(1)?.integer().unwrap_or_default(),
+            (row.value(1)?.integer().unwrap_or_default(), reads::number(row, 2)?),
         );
         Ok(Flow::Continue)
     })?;
     let mut rows = Vec::with_capacity(roots.len());
-    for (id, _) in roots {
+    for (id, opened) in roots {
         let reading = now
             .get(&Id(id.clone()))
             .filter(|r| !r.python_says)
@@ -1743,12 +1745,16 @@ pub fn orientation_conversations(scope: &mut dyn ReadScope) -> Result<Vec<Py>, O
             .get("name")
             .cloned()
             .ok_or_else(|| not_owned("a Conversation Python raises on"))?;
-        let count = turns.get(&id).copied().unwrap_or(0);
+        let (count, latest) = turns.get(&id).cloned().unwrap_or((0, Py::None));
+        // `max([opened, *turns])`: the first of equals, so the opening unless a Turn is later.
+        let later = !matches!(latest, Py::None) && reads::as_f64(&latest) > reads::as_f64(&opened);
+        let last = if later { latest } else { opened };
         rows.push(dict([
             ("conversation", Py::str(&id)),
             ("name", name),
             ("about", body.get("about").cloned().unwrap_or_else(|| Py::str(""))),
             ("turns", Py::int(count)),
+            ("last_active_at", last),
         ]));
     }
     Ok(rows)

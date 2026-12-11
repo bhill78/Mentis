@@ -34,6 +34,7 @@ def exported() -> str:
         "source": "mentis/worker.py ALL_TOOLS, by tools/rust/export_mcp_tools.py",
         "protocol": worker.PROTOCOL,
         "server_info": {"name": "mentis-mark-iv", "version": "1"},
+        "instructions": worker.MCP_INSTRUCTIONS,
         "reads": list(worker.READS),
         "not_writes": not_writes,
         "content_keyed": list(worker.CONTENT_KEYED),

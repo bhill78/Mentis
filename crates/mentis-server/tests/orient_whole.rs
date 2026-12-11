@@ -37,10 +37,13 @@ fn side(args: &[&str]) -> String {
         .to_owned()
 }
 
-/// The answer with the second its Kinds were read at taken out.
+/// The answer with the second its Kinds were read at taken out (a refusal reads no Kinds).
 fn unclocked(answer: &str) -> String {
     const KEY: &str = "\"as_read_at\": \"";
-    let at = answer.find(KEY).expect("as_read_at") + KEY.len();
+    let Some(at) = answer.find(KEY) else {
+        return answer.to_owned();
+    };
+    let at = at + KEY.len();
     let end = at + answer[at..].find('"').expect("its end");
     format!("{}{}", &answer[..at], &answer[end..])
 }
@@ -54,8 +57,13 @@ fn orient_of_the_whole_brain_is_python_s_answer() {
     let seeded: Value = serde_json::from_str(&side(&["seed", brain])).unwrap();
     let record = Brain::open(&root).unwrap();
 
-    let cases: [(&str, Option<&[&str]>, Value); 7] = [
+    let cases: [(&str, Option<&[&str]>, Value); 11] = [
         ("worker", Some(&[]), json!({})),
+        // A page at a time, most recent activity first (agent access D4).
+        ("worker", Some(&[]), json!({"limit": 2})),
+        ("manual-session", None, json!({"limit": 1, "before": seeded["turns"]})),
+        ("worker", None, json!({"before": "ent-no-such-conversation"})),
+        ("organising", None, json!({"limit": -3, "before": ""})),
         ("organising", Some(&["open_topic", "respond", "coordinate"]), json!({"conversation": ""})),
         ("organising", None, json!({"conversation": null})),
         ("intake", None, json!({"conversation": false})),
@@ -75,7 +83,7 @@ fn orient_of_the_whole_brain_is_python_s_answer() {
             may: permitted(Some(scope), held.as_deref()),
             session: *scope == "manual-session",
         };
-        let got = match orient::read_whole(&record, &caller, 1_800_000_000.5) {
+        let got = match orient::read_whole(&record, &caller, &arguments, 1_800_000_000.5) {
             Read::Body(got) => String::from_utf8(got).unwrap(),
             other => panic!("orient {scope} is native ({other:?}): Python says {expected}"),
         };
@@ -95,12 +103,31 @@ fn orient_of_the_whole_brain_is_python_s_answer() {
 
     // The fixture's shapes are there to be answered: this is not two empty lists agreeing.
     let caller = Caller { path: brain.to_owned(), may: Vec::new(), session: false };
-    let Read::Body(got) = orient::read_whole(&record, &caller, 0.0) else {
+    let Read::Body(got) = orient::read_whole(&record, &caller, &Map::new(), 0.0) else {
         panic!("native");
     };
     let got: Value = serde_json::from_slice(&got).unwrap();
     assert_eq!(got["you_may"], Value::Null);
     assert_eq!(got["conversations"].as_array().unwrap().len(), 4, "{got}");
+    assert_eq!(got["conversations_page"]["total"], 4, "{got}");
+    assert_eq!(got["conversations_page"]["next"], Value::Null, "{got}");
+    // Most recent activity first.
+    let times: Vec<f64> = got["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["last_active_at"].as_f64().unwrap())
+        .collect();
+    assert!(times.windows(2).all(|pair| pair[0] >= pair[1]), "{got}");
+    assert!(!got.to_string().contains("Mark IV"), "{got}");
+    let two = Map::from_iter([("limit".to_owned(), json!(2))]);
+    let Read::Body(paged) = orient::read_whole(&record, &caller, &two, 0.0) else {
+        panic!("native");
+    };
+    let paged: Value = serde_json::from_slice(&paged).unwrap();
+    assert_eq!(paged["conversations"].as_array().unwrap().len(), 2, "{paged}");
+    assert_eq!(paged["conversations_page"]["omitted"], 2, "{paged}");
+    assert_eq!(paged["conversations_page"]["next"], paged["conversations"][1]["conversation"]);
     assert_eq!(got["participants"], 3, "{got}");
     let governing: Vec<&str> = got["standing_governance"]
         .as_array()

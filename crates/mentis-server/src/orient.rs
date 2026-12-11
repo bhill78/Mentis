@@ -1,7 +1,8 @@
 //! `orient` at the agent door (M3): `Surface.orient`. With a Conversation it answers
 //! `orientation.foundation` under the grant's read scope (`mentis_ops::brief::durable_foundation`,
-//! the one `brief` composes from). Without one it answers for the whole Brain: every Conversation
-//! with its Turn count, the Kinds in brief, the standing governance and what this caller may do.
+//! the one `brief` composes from). Without one it answers for the whole Brain: a page of its
+//! Conversations, most recent activity first, each with its Turn count, the Kinds in brief, the
+//! standing governance, its main uses and what this caller may do.
 //!
 //! **Equal bytes or forward.** A shape a composer does not read forwards whole.
 //!
@@ -34,6 +35,25 @@ const SESSION_NEEDS_UNDER: [&str; 8] = [
     "record_discovered_work",
     "take_up",
 ];
+
+/// `worker.ORIENT_PAGE`: Conversations a page holds when `limit` names none.
+const ORIENT_PAGE: i64 = 20;
+
+/// `worker.ORIENT_USES`: what the Brain offers, in a few words. A pointer, not the toolbox.
+const ORIENT_USES: [&str; 6] = [
+    "recall(work=<the task in plain words>): the governance that applies and what is known, each \
+     with its source",
+    "brief / history (conversation): a Conversation's posts, results and what is owed",
+    "find / resolve: a name to a reference; any reference opened",
+    "work_overview: outstanding Work",
+    "record_request / record_outcome: Work made durable, coordinated or resumable",
+    "claim_resource / resources: leases on worktrees, ports and services others may also use",
+];
+
+/// `worker.SESSION_MAY_BECAUSE`: a hand-started session was not dispatched.
+const SESSION_MAY_BECAUSE: &str = "the grant this session was started with, as the Mentis that \
+     owns this record reads it. Not a durable fact and not something the record holds -- ask \
+     again and it is computed again.";
 
 /// Who is asking for the whole-Brain orientation, as the door admitted them.
 pub struct Caller {
@@ -165,7 +185,91 @@ fn kinds_in_brief(page: &KindsPage) -> Py {
     ])
 }
 
-fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpError> {
+/// `orient`'s `limit` and `before`, as `_result` and `Surface.orient` read them; a value Python
+/// would read some other way forwards.
+fn page_asked(args: &Map<String, Value>) -> Result<(usize, Option<String>), OpError> {
+    let limit = match args.get("limit") {
+        None | Some(Value::Null | Value::Bool(false)) => ORIENT_PAGE,
+        Some(Value::Number(n)) if n.as_i64() == Some(0) => ORIENT_PAGE,
+        Some(Value::Number(n)) if n.is_i64() => n.as_i64().unwrap_or(ORIENT_PAGE),
+        Some(_) => return Err(forward("a limit Python's int() would decide")),
+    };
+    let before = match args.get("before") {
+        None | Some(Value::Null | Value::Bool(false)) => None,
+        Some(Value::String(named)) if named.is_empty() => None,
+        Some(Value::String(named)) => Some(named.clone()),
+        Some(_) => return Err(forward("a before Python's truth would decide")),
+    };
+    Ok((usize::try_from(limit.max(1)).unwrap_or(usize::MAX), before))
+}
+
+/// The Conversations most recent activity first (`sorted(..., key=(last_active_at, i),
+/// reverse=True)`), the page `before` and `limit` ask, and what says how it was paged. `Err` is
+/// the refusal of a `before` this listing does not hold.
+fn conversations_page(
+    rows: Vec<Py>,
+    limit: usize,
+    before: Option<&str>,
+) -> Result<(Vec<Py>, Py), Py> {
+    let at = |row: &Py| {
+        mentis_ops::window::reads::as_f64(row.get("last_active_at").unwrap_or(&Py::None))
+    };
+    let mut order: Vec<(f64, usize, Py)> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| (at(&row), i, row))
+        .collect();
+    order.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.1.cmp(&a.1))
+    });
+    let mut rows: Vec<Py> = order.into_iter().map(|(_, _, row)| row).collect();
+    let total = rows.len();
+    if let Some(before) = before {
+        let Some(at) = rows
+            .iter()
+            .position(|row| row.get("conversation").and_then(Py::as_str) == Some(before))
+        else {
+            return Err(refused(
+                "`before` names no Conversation this listing holds; read from the most recent \
+                 again",
+            ));
+        };
+        rows.drain(..=at);
+    }
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let next = match rows.last() {
+        Some(last) if more => last.get("conversation").cloned().unwrap_or(Py::None),
+        _ => Py::None,
+    };
+    let page = dict([
+        (
+            "order",
+            Py::str("most recent activity first: a Conversation's latest post, else its opening"),
+        ),
+        ("total", Py::int(total)),
+        ("omitted", Py::int(total - rows.len())),
+        ("next", next),
+        (
+            "how",
+            Py::str(
+                "`omitted` counts the Conversations not on this page; while `next` is set, \
+                 before=<next> reads the page after it, and limit sets its size",
+            ),
+        ),
+    ]);
+    Ok((rows, page))
+}
+
+fn whole(
+    record: &dyn RecordReader,
+    caller: &Caller,
+    args: &Map<String, Value>,
+    at: f64,
+) -> Result<Py, OpError> {
+    let (limit, before) = page_asked(args)?;
     let kinds = mentis_ops::run(
         &Kinds,
         record,
@@ -183,6 +287,13 @@ fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpEr
         .ok_or_else(|| forward("kinds answered no row"))?;
     let mut scope = record.read_scope(ReadClass::Agent)?;
     let conversations = mentis_ops::lists::orientation_conversations(&mut *scope)?;
+    let (conversations, page) = match conversations_page(conversations, limit, before.as_deref()) {
+        Ok(paged) => paged,
+        Err(mut refusal) => {
+            refusal.set("cache", computed());
+            return Ok(refusal);
+        }
+    };
     let participants = mentis_ops::brief::participant_count(&mut *scope)?;
     let governance = mentis_ops::brief::brain_wide_governance(&mut *scope)?;
     drop(scope);
@@ -203,14 +314,16 @@ fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpEr
         (
             "you_are_reading",
             Py::str(
-                "the Mark IV record this worker was dispatched from. It is the only corpus this \
-                 surface can see.",
+                "the Brain this Mentis server holds: its Conversations, Work, knowledge and \
+                 governance. It is the only Brain this surface can see.",
             ),
         ),
         ("conversations", Py::List(conversations)),
+        ("conversations_page", page),
         ("participants", Py::int(participants)),
         ("kinds", kinds_in_brief(kinds)),
         ("standing_governance", Py::List(governance)),
+        ("main_uses", words(ORIENT_USES.to_vec())),
         ("you_may", if told { words(may) } else { Py::None }),
         (
             "you_may_because",
@@ -228,6 +341,7 @@ fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpEr
         ("cache", computed()),
     ]);
     if caller.session && told {
+        out.set("you_may_because", Py::str(SESSION_MAY_BECAUSE));
         out.set("you_may_only_under_a_request", words(later));
         out.set(
             "you_may_only_under_why",
@@ -282,11 +396,16 @@ fn answer(got: Result<Py, OpError>) -> Read {
     }
 }
 
-/// The whole-Brain `orient`, for a call [`asks_whole`] says asks it. `at` is the time its Kinds
-/// are said to be read at. Blocking.
-pub fn read_whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Read {
+/// The whole-Brain `orient`, for a call [`asks_whole`] says asks it, paged by its `limit` and
+/// `before`. `at` is the time its Kinds are said to be read at. Blocking.
+pub fn read_whole(
+    record: &dyn RecordReader,
+    caller: &Caller,
+    args: &Map<String, Value>,
+    at: f64,
+) -> Read {
     answer(crate::pressure::patiently(crate::pressure::patience(), || {
-        whole(record, caller, at)
+        whole(record, caller, args, at)
     }))
 }
 

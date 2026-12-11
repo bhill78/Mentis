@@ -44,6 +44,8 @@ const MAX_AGE_S: f64 = 7.0 * 24.0 * 3600.0;
 pub struct Surface {
     pub protocol: V,
     pub server_info: V,
+    /// `worker.MCP_INSTRUCTIONS`: what Mentis is, said at `initialize` to every agent served.
+    pub instructions: String,
     pub reads: Vec<String>,
     pub not_writes: HashSet<String>,
     pub content_keyed: HashSet<String>,
@@ -84,6 +86,10 @@ pub fn surface() -> &'static Surface {
         Surface {
             protocol: v.get("protocol").cloned().expect("protocol"),
             server_info: v.get("server_info").cloned().expect("server_info"),
+            instructions: v
+                .get("instructions")
+                .and_then(V::as_text)
+                .expect("instructions"),
             reads: texts(v.get("reads")),
             not_writes: texts(v.get("not_writes")).into_iter().collect(),
             content_keyed: texts(v.get("content_keyed")).into_iter().collect(),
@@ -956,6 +962,7 @@ impl Bridge {
                         V::Dict(vec![(u("tools"), V::Dict(Vec::new()))]),
                     ),
                     (u("serverInfo"), s.server_info.clone()),
+                    (u("instructions"), pyjson::s(&s.instructions)),
                 ]),
             )),
             Some("notifications/initialized") => None,

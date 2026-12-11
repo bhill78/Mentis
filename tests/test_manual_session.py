@@ -120,6 +120,40 @@ def test_session_sees_and_may_do_what_caretaker_may(world):
     assert "establish" not in names and "respond" not in names
 
 
+def test_session_is_told_what_mentis_is_and_orients_a_page_at_a_time(world):
+    """Agent access D4: `initialize` says what Mentis is (the one exported
+    `MCP_INSTRUCTIONS`); `orient` says what the Brain is, not that a session
+    was dispatched, and pages its Conversations most recent activity first."""
+    from mentis.worker import MCP_INSTRUCTIONS
+    got = _mcp(world, "claude", [
+        ("open_conversation", {"name": "Older"}),
+        ("open_conversation", {"name": "Newer"}),
+        ("orient", {"limit": 1}),
+        ("orient", lambda out: {
+            "limit": 1, "before": _text(out[4])[1]["conversations_page"]["next"]}),
+        ("orient", {"before": "ent-not-a-conversation"}),
+    ])
+    assert got[0]["result"]["instructions"] == MCP_INSTRUCTIONS
+    assert "required sequence" in MCP_INSTRUCTIONS
+    names = {t["name"]: t for t in got[1]["result"]["tools"]}
+    assert "Call this first" not in names["orient"]["description"]
+    assert "Mark IV" not in names["orient"]["description"]
+    assert names["recall"]["inputSchema"]["properties"]["work"]["description"]
+    _, first = _text(got[4])
+    assert "Mark IV" not in json.dumps(first)
+    assert "dispatched" not in first["you_are_reading"]
+    assert "session" in first["you_may_because"]
+    assert [c["name"] for c in first["conversations"]] == ["Newer"]
+    page = first["conversations_page"]
+    assert page["next"] == first["conversations"][0]["conversation"]
+    assert page["omitted"] == page["total"] - 1
+    assert first["main_uses"]
+    _, second = _text(got[5])
+    assert [c["name"] for c in second["conversations"]] == ["Older"]
+    _, refused = _text(got[6])
+    assert refused["refused"] and "before" in refused["why_not"]
+
+
 def test_session_records_request_outcome_and_remaining_work(world):
     st, cv = world["st"], world["st"].cv
     got = _mcp(world, "codex", [

@@ -1011,7 +1011,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     };
     assert!(
         matches!(
-            mentis_server::orient::read_whole(&reader, &caller, 1_764_340_000.0),
+            mentis_server::orient::read_whole(&reader, &caller, &Map::new(), 1_764_340_000.0),
             worker_reads::Read::Body(_)
         ),
         "the whole-Brain orientation answers on the Brain copy"
