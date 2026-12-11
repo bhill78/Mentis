@@ -1136,3 +1136,70 @@ def test_an_unnamed_front_is_one_already_built_from_the_same_inputs(w):
     assert me.matching_front(w.cfg, lock) == fl
     (fa / "mentis-launch.exe").unlink()
     assert me.matching_front(w.cfg, docs) is None, "a folder missing a binary is never taken"
+
+
+def test_dep_info_lists_the_files_in_the_source_tree_a_binary_was_built_from(tmp_path):
+    src = tmp_path / "src dir"
+    d = tmp_path / "mentis-server.d"
+    lines = [
+        str(tmp_path / "t" / "mentis-server.exe") + ": "
+        + " ".join([
+            str(src / "crates" / "a" / "src" / "lib.rs").replace(" ", "\\ "),
+            (str(src / "crates" / "b" / "src") + "\\../../../mentis/bootstrap/x.png").replace(" ", "\\ "),
+            str(tmp_path / "registry" / "serde" / "lib.rs"),
+        ]),
+        "",
+        str(src / "crates" / "a" / "src" / "lib.rs").replace(" ", "\\ ") + ":",
+    ]
+    d.write_text("\n".join(lines), "utf-8")
+    assert me._dep_info_inputs(d, src) == ["crates/a/src/lib.rs", "mentis/bootstrap/x.png"]
+    assert me._dep_info_inputs(tmp_path / "missing.d", src) is None
+
+
+def test_a_recorded_front_is_reused_exactly_when_none_of_its_inputs_changed(w):
+    """Verification performance (2026-12-10): a front that recorded what it was built from
+    (dep-info) is this commit's when none of those files, no manifest and no build script
+    differ: a test-only change under crates/ needs no new front; anything it read does."""
+    base = commit(w.mentis, {"crates/front/src/main.rs": "fn main() {}\n",
+                             "crates/front/Cargo.toml": "[package]\n",
+                             "mentis/bootstrap/shot.png": "png\n",
+                             "crates/front/tests/t.rs": "#[test] fn t() {}\n"}, "front layout")
+    inputs = ["crates/front/src/main.rs", "mentis/bootstrap/shot.png"]
+    test_only = commit(w.mentis, {"crates/front/tests/t.rs": "#[test] fn t2() {}\n"}, "test only")
+    assert me.same_front_inputs(w.mentis, base, test_only, inputs) is True
+    assert me.same_front_inputs(w.mentis, base, test_only) is False, "the trees alone see crates/ change"
+    for path, why in (("crates/front/src/main.rs", "a file it read"),
+                      ("mentis/bootstrap/shot.png", "an embedded asset outside crates/"),
+                      ("crates/front/Cargo.toml", "a crate manifest"),
+                      ("crates/front/build.rs", "a build script, even a new one"),
+                      ("Cargo.lock", "the lock file")):
+        c = commit(w.mentis, {path: f"changed for {why}\n"}, why)
+        assert me.same_front_inputs(w.mentis, base, c, inputs) is False, why
+        git(w.mentis, "reset", "-q", "--hard", test_only)
+
+
+def test_without_recorded_inputs_the_bootstrap_assets_count_too(w):
+    base = head(w)
+    shot = commit(w.mentis, {"mentis/bootstrap/screenshots/a.png": "new\n"}, "a tour screenshot")
+    assert me.same_front_inputs(w.mentis, base, shot) is False
+
+
+def test_build_binaries_records_what_each_binary_was_built_from(w, monkeypatch):
+    real_run = me.run
+
+    def fake(args, cwd=None, env=None, check=True, timeout=None):
+        args = [str(a) for a in args]
+        if args[0] == "cargo" and args[1] == "build":
+            out = pathlib.Path(env["CARGO_TARGET_DIR"]) / "release"
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "mars.exe").write_bytes(b"built")
+            (out / "mars.d").write_text(f"{out / 'mars.exe'}: {pathlib.Path(cwd) / 'mars.rs'}\n", "utf-8")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0] == "cargo":
+            return subprocess.CompletedProcess(args, 0, "cargo 1.0", "")
+        return real_run(args, cwd=cwd, env=env, check=check, timeout=timeout)
+    monkeypatch.setattr(me, "run", fake)
+    monkeypatch.setattr(me.shutil, "which", lambda name: "cargo")
+    assert me.cmd_build_binaries(w.cfg, Args(component="mars", commit=w.mars_commit)) == 0
+    entry = me.binaries(w.cfg)[me.hashlib.sha256(b"built").hexdigest()]
+    assert entry["inputs"] == ["rust/mars.rs"]

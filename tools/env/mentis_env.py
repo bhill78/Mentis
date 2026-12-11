@@ -1037,10 +1037,57 @@ def binaries(cfg: "Config") -> dict:
     return read_json(cfg.releases / "BINARIES.json", {})
 
 
-#: What a release front (mentis-server, mentis-launch) is built from: crates/ alone is not it --
-#: the workspace manifest and lock file, Cargo's configuration (crt-static) and the toolchain pin
-#: change the binary too. (Paths include_str!'d from outside crates/ are read only by tests.)
-FRONT_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml")
+#: What a release front (mentis-server, mentis-launch) is built from, when the build did not
+#: record it: crates/ alone is not it -- the workspace manifest and lock file, Cargo's
+#: configuration (crt-static), the toolchain pin, and the bootstrap screenshots mentis-install
+#: embeds (include_bytes!) change the binary too. A build that recorded its inputs (Cargo's
+#: dep-info, `build-binaries` since 2026-12-10) is compared by exactly those instead.
+FRONT_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", "mentis/bootstrap")
+
+#: Always part of a recorded front's inputs, whatever dep-info lists: what Cargo reads to decide
+#: how to build (manifests, lock file, configuration, toolchain) and the build scripts.
+FRONT_ALWAYS = ("Cargo.toml", "Cargo.lock", ".cargo/", "rust-toolchain.toml")
+
+
+def _dep_info_inputs(d_file: pathlib.Path, src_root: pathlib.Path) -> list[str] | None:
+    """The files under `src_root` a binary was compiled from, from Cargo's dep-info (`<bin>.d`:
+    `<binary>: <dep> <dep> ...`, a space inside a path escaped as `\\ `), as repository-relative
+    POSIX paths. Files outside `src_root` (the registry, pinned by Cargo.lock) are not listed.
+    None when the file is missing or not dep-info."""
+    try:
+        first = d_file.read_text("utf-8").splitlines()[0]
+    except (OSError, IndexError, UnicodeDecodeError):
+        return None
+    head, sep, deps = first.partition(".exe: ")
+    if not sep:
+        return None
+    root = os.path.normcase(os.path.normpath(str(src_root)))
+    out = set()
+    for raw in re.split(r"(?<!\\) ", deps.strip()):
+        if not raw:
+            continue
+        q = os.path.normcase(os.path.normpath(raw.replace("\\ ", " ")))
+        if q == root or q.startswith(root + os.sep):
+            out.add(os.path.relpath(q, root).replace(os.sep, "/"))
+    return sorted(out) or None
+
+
+def _blobs(repo, commit: str) -> dict | None:
+    """{path: blob id} of every file at `commit`; None when it cannot be read."""
+    r = _gitr(repo, "ls-tree", "-r", "-z", commit)
+    if r.returncode != 0:
+        return None
+    out = {}
+    for rec in r.stdout.split("\0"):
+        if "\t" in rec:
+            meta, path = rec.split("\t", 1)
+            out[path] = meta.split()[2]
+    return out
+
+
+def _always(blobs: dict) -> dict:
+    return {p: b for p, b in blobs.items() if p in FRONT_ALWAYS or p.startswith(".cargo/")
+            or (p.startswith("crates/") and p.rsplit("/", 1)[-1] in ("Cargo.toml", "build.rs"))}
 
 
 def front_inputs(repo, commit: str) -> tuple | None:
@@ -1055,12 +1102,37 @@ def front_inputs(repo, commit: str) -> tuple | None:
     return tuple(out)
 
 
-def same_front_inputs(repo, a: str, b: str) -> bool | None:
-    """True when a front built from `a` is the front `b` builds; None when either is unreadable."""
+def same_front_inputs(repo, a: str, b: str, inputs: list | None = None) -> bool | None:
+    """True when a front built from `a` is the front `b` builds; None when either is unreadable.
+    `inputs`: the files the build of `a` recorded (dep-info): then exactly those, plus every
+    manifest and build script (FRONT_ALWAYS), must be the same files at `b`; without them, the
+    FRONT_INPUTS trees."""
+    if inputs:
+        ba, bb = _blobs(repo, a), _blobs(repo, b)
+        if ba is None or bb is None:
+            return None
+        if _always(ba) != _always(bb):
+            return False
+        return all(ba.get(p) == bb.get(p) for p in inputs)
     ia, ib = front_inputs(repo, a), front_inputs(repo, b)
     if ia is None or ib is None or not ia[0]:
         return None
     return ia == ib
+
+
+def _front_entry_inputs(cfg: "Config", commit: str) -> list | None:
+    """The inputs the front build of `commit` recorded (BINARIES.json): the union over every
+    binary that build made (server, launcher, ...), since they are taken as one folder. None
+    when any of them recorded none (built before 2026-12-10): then the FRONT_INPUTS trees."""
+    comps = set(BINARIES["front"]["files"])
+    got, union = set(), set()
+    for entry in binaries(cfg).values():
+        if entry.get("commit") == commit and entry.get("component") in comps:
+            if not entry.get("inputs"):
+                return None
+            got.add(entry["component"])
+            union.update(entry["inputs"])
+    return sorted(union) if "front" in got else None
 
 
 def matching_front(cfg: "Config", commit: str) -> pathlib.Path | None:
@@ -1080,7 +1152,7 @@ def matching_front(cfg: "Config", commit: str) -> pathlib.Path | None:
         folder = cfg.root / "binaries" / f"front-{c[:12]}"
         if not ((folder / "mentis-server.exe").is_file() and (folder / "mentis-launch.exe").is_file()):
             continue
-        if c == commit or front_inputs(repo, c) == want:
+        if c == commit or same_front_inputs(repo, c, commit, _front_entry_inputs(cfg, c)) is True:
             return folder
     return None
 
@@ -1190,7 +1262,7 @@ def contract_findings(cfg: "Config", rid: str) -> list[dict]:
         source(f"{comp} (built from {str(entry.get('commit'))[:12]})", name, entry.get("commit"))
         if name == "mentis" and commit and entry.get("commit"):
             repo = cfg.sources["mentis"]["repo"]
-            if same_front_inputs(repo, entry["commit"], commit) is not True and not (
+            if same_front_inputs(repo, entry["commit"], commit, _front_entry_inputs(cfg, entry["commit"])) is not True and not (
                     comps.get("front") or {}).get("differs_ok"):
                 out.append({"kind": "artifact", "text":
                             f"{comp} was built from {entry['commit'][:12]}, and what a front is built from "
@@ -1563,11 +1635,18 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
             stage.mkdir(parents=True)
             how = (f"built by this tool: git archive {commit}; cargo build --release --locked -p {spec['package']}"
                    + ("" if cold else " (build cache: third-party artifacts reused, this commit's sources rebuilt)"))
+            # WHAT EACH BINARY WAS BUILT FROM (Cargo's dep-info): lets a later commit that changes
+            # none of these files (nor a manifest or build script) take this binary as its own
+            inputs = {}
+            for comp, name in spec["files"].items():
+                d = target / "release" / (name[:-4] + ".d" if name.endswith(".exe") else name + ".d")
+                inputs[comp] = _dep_info_inputs(d, work / "src")
             for comp, name in spec["files"].items():
                 shutil.copy2(target / "release" / name, stage / name)
                 entries[sha_file(stage / name)] = {
                     "component": comp, "file": name, "repository": str(src["repo"]), "commit": commit,
-                    "how": how, "cargo": run([cargo, "--version"]).stdout.strip(), "at": now()}
+                    "how": how, "cargo": run([cargo, "--version"]).stdout.strip(), "at": now(),
+                    **({"inputs": inputs[comp]} if inputs.get(comp) else {})}
             write_json(stage / "PROVENANCE.json", {"commit": commit, "source_commit": commit, "files": entries})
             known = binaries(cfg)
             known.update(entries)
@@ -1856,7 +1935,7 @@ def cmd_build(cfg: Config, a) -> int:
         front_src = named["front"]["commit"]
         same = None
         if front_src:
-            same = same_front_inputs(cfg.repo, front_src, commit)
+            same = same_front_inputs(cfg.repo, front_src, commit, _front_entry_inputs(cfg, front_src))
         if same is not True and not (a.front_differs_ok or "").strip():
             raise Refused(
                 f"the reused front was built from {front_src or 'an unrecorded commit'}, and what a front is "
