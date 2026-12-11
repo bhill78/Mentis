@@ -102,6 +102,60 @@ def test_participants_pages_to_every_participant_with_kinds(world):
         assert status == 200 and said["refused"] is True, (bad, said)
 
 
+def test_conversation_participants_are_those_who_take_part(world):
+    """`participants(conversation=X)` lists by `artifacts.participation`'s
+    rule: joined, posted or addressed; a deleted Turn counts for nothing."""
+    from mentis.artifacts import participation
+    from mentis.conversation import versions
+    st, cv = world["st"], world["st"].cv
+    owner = world["owner"]
+    cid = cv.open_conversation("Who takes part")
+    joined = cv.resolve_participant("@tp-joined", about="joined")
+    poster = cv.resolve_participant("@tp-poster", about="only posted")
+    named = cv.resolve_participant("@tp-named", about="only addressed")
+    gone = cv.resolve_participant("@tp-gone", about="post deleted")
+    away = cv.resolve_participant("@tp-away", about="elsewhere")
+    cv.join(joined, cid)
+    cv.say(cid, poster, [text("Posted without joining.")])
+    cv.say(cid, owner, [text("For you.")], addressed_to=[named])
+    lost = cv.say(cid, gone, [text("Said, then deleted.")],
+                  addressed_to=[away])
+    versions.delete(cv, lost, by=owner, because="test")
+    _, op = _session(world)
+    status, got = op("participants", conversation=cid, limit=200)
+    assert status == 200, got
+    takes = {p["participant"]: p["takes_part"] for p in got["participants"]}
+    assert takes[joined] == "joined"
+    assert takes[poster] == "posted"
+    assert takes[named] == "addressed"
+    assert gone not in takes and away not in takes
+    for pid, how in takes.items():
+        assert participation(cv, pid, cid) == how, pid
+    assert got["matched"] == len(takes)
+    # Nothing was written by the read: still no link for the poster.
+    assert poster not in cv.participants(cid)
+    # The brief's Participants follow the same rule.
+    status, brief = op("brief", conversation=cid, detail=True)
+    assert status == 200, brief
+    listed = set()
+
+    def walk(v):
+        if isinstance(v, dict):
+            for k, inner in v.items():
+                if k == "participants" and isinstance(inner, list):
+                    listed.update(p.get("id") for p in inner
+                                  if isinstance(p, dict))
+                walk(inner)
+        elif isinstance(v, list):
+            for inner in v:
+                walk(inner)
+    walk(brief)
+    assert listed == set(takes), (listed, takes)
+    # Without a Conversation, no `takes_part`.
+    assert all("takes_part" not in p
+               for p in op("participants", limit=5)[1]["participants"])
+
+
 def test_owner_decisions_pages_both_lists_to_the_end(world):
     st, cv = world["st"], world["st"].cv
     owner = world["owner"]

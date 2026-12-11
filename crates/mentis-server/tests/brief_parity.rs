@@ -188,6 +188,40 @@ fn every_brief_answers_as_python_answers_it() {
     };
     let unexpected: Vec<&String> = out.forwarded.iter().filter(|line| !coerced(line)).collect();
     assert!(unexpected.is_empty(), "forwarded: {unexpected:#?}");
+    // Among what compared equal, a brief whose Participants are those who take part by
+    // `artifacts.participation`'s rule: the poster and the addressed, not a deleted post's two.
+    fn listed(value: &Value, into: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if key == "participants"
+                        && let Value::Array(rows) = inner
+                    {
+                        into.extend(
+                            rows.iter()
+                                .filter_map(|r| r["alias"].as_str().map(str::to_owned)),
+                        );
+                    }
+                    listed(inner, into);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| listed(item, into)),
+            _ => {}
+        }
+    }
+    let taking = asks
+        .iter()
+        .filter_map(|ask| ask["answer"].as_str())
+        .filter_map(|answer| serde_json::from_str::<Value>(answer).ok())
+        .map(|answer| {
+            let mut aliases = Vec::new();
+            listed(&answer, &mut aliases);
+            aliases
+        })
+        .find(|aliases| aliases.iter().any(|a| a == "@tp-poster"))
+        .expect("no brief listed a Participant that only posted");
+    assert!(taking.iter().any(|a| a == "@tp-named"), "{taking:?}");
+    assert!(!taking.iter().any(|a| a == "@tp-gone" || a == "@tp-away"), "{taking:?}");
 }
 
 /// A scope that counts what one statement hands back.

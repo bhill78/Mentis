@@ -96,9 +96,12 @@ def foundation(brain: Any, conversation: str, *, scope: str,
         name = body.get("name") or cid
         about = body.get("about") or ""
 
-        # 2. Participants and the Personas worn there
+        # 2. Participants and the Personas worn there: who takes part, by
+        # `artifacts.participation`'s rule -- joined, posted or addressed --
+        # not only who holds a `participates-in` link.
+        from mentis.artifacts import taking_part
         participants = []
-        for p in cv.participants(cid):
+        for p in sorted(taking_part(cv, cid)):
             pid = p["id"] if isinstance(p, dict) else str(p)
             alias = cv.alias(pid)
             persona = None

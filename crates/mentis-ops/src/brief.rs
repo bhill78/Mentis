@@ -56,6 +56,7 @@ pub const STATEMENTS: &[&str] = &[
     WHOLE_BRAIN,
     PARTICIPANTS,
     PARTICIPANT_BODIES,
+    crate::lists::DIRECTORY_TURNS,
     LAST_EXECUTIONS,
     PLACEMENTS,
     MATERIAL,
@@ -100,6 +101,11 @@ fn participants(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>
         })
         .map(|(_, participant)| participant)
         .collect();
+    // And who posted or is addressed there (`artifacts.taking_part`), not only who is linked.
+    let mut taking: HashMap<String, &'static str> =
+        ids.drain(..).map(|id| (id, "joined")).collect();
+    crate::lists::taking_part(scope, conversation, &mut taking)?;
+    ids.extend(taking.into_keys());
     ids.sort();
     ids.dedup();
     let aliases = crate::views::aliases(scope, &ids)?;

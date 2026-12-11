@@ -122,6 +122,18 @@ def work_seed(root):
     long = [ask(f"Outstanding item number {n}: " + "word " * 30) for n in range(30)]
     elsewhere = cv.open_conversation("Nobody's work", attributed_to=owner)
     cv.join(owner, elsewhere, attributed_to=owner)
+    # Taking part without a `participates-in` link (`artifacts.taking_part`): one only posted, one
+    # only addressed, and one whose only post (addressing a fourth) was deleted -- neither listed.
+    from mentis.conversation import versions
+    shared = cv.open_conversation("Taking part", attributed_to=owner)
+    cv.join(owner, shared, attributed_to=owner)
+    poster, named, gone, away = (cv.resolve_participant(f"@tp-{n}", about=n)
+                                 for n in ("poster", "named", "gone", "away"))
+    cv.say(shared, poster, _text("Posted without joining."), written_by=poster)
+    cv.say(shared, owner, _text("For you."), written_by=owner, addressed_to=[named])
+    lost = cv.say(shared, gone, _text("Said, then deleted."), written_by=gone,
+                  addressed_to=[away])
+    versions.delete(cv, lost, by=owner, because="withdrawn")
     corpus.close()
     return dict(owner=owner, agent=agent, helper=helper, home=home, builder=builder, flow=flow,
                 requests=[plain, worn, deep, child, grand, running, failed, answered,
