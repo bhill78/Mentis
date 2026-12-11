@@ -171,8 +171,8 @@ test('old inquiry markers refuse even with an available retained batch', () => {
 })
 
 test('ordinary Ask Mentis preserves Work controls and explicitly narrows intake artifacts to work', () => {
-  const out = composerRequest({ action: 'ask-mentis', text: 'Help configure this', parts: [], dispatch: [], ask_mentis: { coordinate: false, consent: { mode: 'ask' } } }, config.id, 'ent-owner111111', null, 'ordinary-intake', null)
-  assert.deepEqual(out.ask_mentis, { coordinate: false, consent: { mode: 'ask' }, reach: 'work' })
+  const out = composerRequest({ action: 'ask-mentis', text: 'Help configure this', parts: [], dispatch: [], ask_mentis: { coordinate: false, follow_up: 'ask' } }, config.id, 'ent-owner111111', null, 'ordinary-intake', null)
+  assert.deepEqual(out.ask_mentis, { coordinate: false, follow_up: 'ask', reach: 'work' })
   assert.equal((out.parts as any[]).some(p => p.type === 'file'), false)
 })
 test('editing other collection fields preserves timestamp precision and orders timezone offsets by their actual time', () => {

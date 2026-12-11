@@ -171,7 +171,7 @@ const ROWS: Array<[number, keyof typeof T, ActionId[]]> = [
   [52, 'workspace', ['saveLayout', 'restoreLayout', 'undo', 'resetPlace', 'putAllAway', 'tidy', 'sketch']],
   [53, 'workspace', ['layouts']], [53, 'setAside', ['bringBack']], [54, 'lens', ['present']], [55, 'workspace', ['settings']],
   [56, 'workspace', ['sketch']], [57, 'page', ['removeFromWorkspace']], [58, 'section', ['search']],
-  [59, 'run', ['run.stop', 'run.consent']], [60, 'brain', ['collapse', 'close']],
+  [59, 'run', ['run.stop']], [60, 'brain', ['collapse', 'close']],
   [61, 'file', ['open', 'file.download']], [61, 'link', ['link.openExternal']],
   [62, 'form', ['form.edit', 'form.validate', 'form.markReady', 'form.history']],
   [68, 'sectionHeld', ['follow']], [68, 'sectionFollowing', ['hold']], [72, 'sectionFollowing', ['hold']], [73, 'sectionFollowing', ['hold']],
@@ -274,9 +274,9 @@ for (const id of ['selection.keepConversation', 'selection.remove'] as ActionId[
   eq(calls, ['confirm'], `${id} waits for confirmation before changing the selection`)
 }
 confirms = true
-/* every record-writing action seen anywhere is one of those, or a body's own (form, consent) */
+/* every record-writing action seen anywhere is one of those, or a body's own (form) */
 const recordIds = new Set(defs.filter((d) => d.writes === 'record').map((d) => d.id))
-eq([...recordIds].sort(), ['form.edit', 'form.markReady', 'post.address', 'post.annotate', 'post.include', 'post.removeInclusion', 'run.consent', 'run.stop', 'selection.include', 'selection.keepConversation', 'selection.remove'], 'the record-writing actions')
+eq([...recordIds].sort(), ['form.edit', 'form.markReady', 'post.address', 'post.annotate', 'post.include', 'post.removeInclusion', 'run.stop', 'selection.include', 'selection.keepConversation', 'selection.remove'], 'the record-writing actions')
 /* a body's own record action runs the body's function when lent, and is disabled (never invented) when not */
 const formHosted = hosted(resource('live:p1:form#1', 'form'), { 'form.markReady': op('A.markReady'), 'form.edit': op('A.draft') })
 calls.length = 0

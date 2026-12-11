@@ -3,13 +3,13 @@
  * Two different relations, never drawn as one:
  *
  * - A MENTIS DELEGATION is an independent execution: its own run, runtime,
- *   authority and consent, dispatched by Mentis for somebody's `delegate`. The
+ *   authority and Execution Mode, dispatched by Mentis for somebody's `delegate`. The
  *   record links it to the work it came from (`delegated_from`, read by the
  *   server from the `work-delegated` act). `orderWork` puts such a run under
  *   the open run it came from, as its own row with its own controls.
  *
  * - A RUNTIME-NATIVE WORKER (a Claude sub-agent) lives inside one run. It is a
- *   tool call of that run, under that run's identity and consent, and is not a
+ *   tool call of that run, under that run's identity and runtime, and is not a
  *   participant, a Work item or a holder of authority. MARS reports which of
  *   the run's tool calls and permission requests belong to it (`parent`) and
  *   what the runtime said of it (`worker`). `feedTree` nests them.

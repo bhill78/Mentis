@@ -46,7 +46,6 @@ export interface RunAsked {
   runtime?: string | null
   follow_up?: FollowUp | null
   generation?: number | null
-  consent?: { mode?: string | null } | null
 }
 
 /** Participant · Persona · runtime · Task Gravity, for one run. A run pursued

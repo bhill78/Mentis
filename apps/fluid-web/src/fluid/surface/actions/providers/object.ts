@@ -6,7 +6,7 @@
  * an object run act.float, act.primary and act.focus: surface.ts).
  *
  * Specific actions whose control is drawn by the object's own body today
- * (a file's download link, a form's fields, a run's consent panel) are
+ * (a file's download link, a form's fields) are
  * offered with the host's function where a host lends it, and otherwise
  * listed disabled with where to find them -- never silently missing. */
 
@@ -100,7 +100,6 @@ export function objectDefs(t: ActionTarget): ActionDef[] {
         available: (x) => hostAvailable('run.stop', x) ?? AVAILABLE,
         run: async (x) => { const op = hostOf(x)?.['run.stop']; if (op) return op.run(); await ops.stopRun(idOf(x)) },
       }),
-      bodyAction('run.consent', ['run'], "Change it in the run's consent panel", 'record'),
     ]
     default: return [
       /* Peek's full screen is Expand (row 49): drawn by the viewer itself */

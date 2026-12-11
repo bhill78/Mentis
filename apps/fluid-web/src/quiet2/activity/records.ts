@@ -24,7 +24,7 @@ import { useEffect, useSyncExternalStore, useCallback } from 'react'
 import { read } from '../../api'
 import { EXECUTION_MODES, type RuntimeCapacity, type RuntimeChoice } from '../../composer/execution'
 import { availability, EXECUTION_WORDS } from '../../fluid/composer/execmode'
-import { executionLine, type ConsentRead } from '../../fluid/runs/consent'
+import { executionLine, executionPath, type ExecutionRead } from '../../fluid/runs/execution'
 import { store, type Id, type Post, type RunItem } from '../../fluid/store'
 import { repairText } from '../text'
 
@@ -106,23 +106,18 @@ export function firstLine(p: Post | undefined, max = 160): string | null {
 }
 
 /* -- a run's Execution Mode ---------------------------------------------------
-   `GET /api/runs/<run>/consent`: the Execution Mode the run has (selected or
-   the runtime's default, its mechanism and the isolation MARS reported).
-   Permission Mode is no longer shown here. */
-
-/** Kept for callers expecting the RunModes shape; always null now. */
-export interface Enforcement { by: string | null; enforced: boolean; words: string }
+   `GET /api/runs/<run>/execution`: the Execution Mode the run has (selected
+   or the runtime's default, its mechanism and the isolation MARS reported). */
 
 export interface RunModes {
   /** "Execution: Sandboxed (runtime's default) · in a sandbox · …" */
   lines: string[]
-  enforcement: Enforcement | null
 }
 
-/** What a consent read says of a run's Execution Mode, as lines. */
-export function runModesOf(c: ConsentRead | null | undefined): RunModes | null {
+/** What an execution read says of a run's Execution Mode, as lines. */
+export function runModesOf(c: ExecutionRead | null | undefined): RunModes | null {
   if (!c || !c.execution) return null
-  return { lines: [executionLine(c.execution)], enforcement: null }
+  return { lines: [executionLine(c.execution)] }
 }
 
 const modesHeld = new Map<Id, RunModes | null>()
@@ -131,26 +126,17 @@ const modesHeard = new Set<() => void>()
 let modesVer = 0
 const modesSub = (fn: () => void) => { modesHeard.add(fn); return () => { modesHeard.delete(fn) } }
 
-/** A run's Permission and Execution, read once while something shows it. */
+/** A run's Execution Mode, read once while something shows it. */
 export function useRunModes(run: Id | null | undefined): RunModes | null {
   useSyncExternalStore(modesSub, () => modesVer)
   useEffect(() => {
     if (!run || modesAsked.has(run)) return
     modesAsked.add(run)
-    void read<ConsentRead>(`/api/runs/${encodeURIComponent(run)}/consent`)
+    void read<ExecutionRead>(executionPath(run))
       .then((c) => { modesHeld.set(run, runModesOf(c)) }, () => { modesAsked.delete(run) })
       .then(() => { modesVer++; modesHeard.forEach((fn) => fn()) })
   }, [run])
   return run ? modesHeld.get(run) ?? null : null
-}
-
-/** What the run's Permission pane read again after the owner changed it: the run's row says
- *  the same mode at once, not the one it read first. */
-export function heardRunModes(run: Id, c: ConsentRead): void {
-  modesHeld.set(run, runModesOf(c))
-  modesAsked.add(run)
-  modesVer++
-  modesHeard.forEach((fn) => fn())
 }
 
 /* -- a runtime's availability ---------------------------------------------- */

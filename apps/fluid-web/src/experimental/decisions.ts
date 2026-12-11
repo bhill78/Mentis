@@ -125,7 +125,7 @@ export interface FormRow {
   asked_by: string
   because?: string | null
   questions: { expectation: string }[]
-  /** a permission form's operation (docs/run-consent.md §3); absent otherwise */
+  /** a (historical) permission form's operation; absent otherwise */
   operation?: Operation | null
   /** the record says this form was produced from an agent's prose, not asked
    *  through the ordinary validated path */

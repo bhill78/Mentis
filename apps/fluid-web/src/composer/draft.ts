@@ -74,26 +74,17 @@ export interface Addressee {
    *  linked execution node's id. The server places it there or refuses; it
    *  never substitutes another. Absent is Mentis placing it. */
   node?: string
-  /** THE WORK'S REPOSITORY (E-2): an absolute directory. The run works there,
-   *  is placed only where it exists, and the approved workspaces of its
-   *  Permission Mode always include it. */
+  /** THE WORK'S REPOSITORY (E-2): an absolute directory. The run works there
+   *  and is placed only where it exists. */
   repository?: string
   /** FOLLOW-UP PERMISSION, the owner's, on this request: may discovered side
    *  work be pursued without asking again? Absent is "ask afterward";
    *  a number is how many generations of independently pursued discovery;
    *  'unrestricted' is no limit. It carries through the work's follow-ups. */
   followUp?: number | 'unrestricted'
-  /** EXECUTION CONSENT, the owner's, on this request (docs/run-consent.md §1):
-   *  which OPERATIONS need asking, not whether side work may be pursued --
-   *  that is `followUp`, and neither implies the other. Absent is "each
-   *  operation is asked" and sends nothing. `extra` is the optional
-   *  categories the owner added to the routine ones (`ROUTINE`). */
-  consent?: Consent
   /** EXECUTION MODE, the owner's, on this request: the technical environment
    *  the runtime runs in (sandboxed, unrestricted host; container is not
-   *  available yet). Independent of `consent` -- Permission Mode -- and
-   *  neither ever changes the other. Absent is the runtime's own default and
-   *  sends nothing. */
+   *  available yet). Absent is the runtime's own default and sends nothing. */
   executionMode?: ExecutionMode
   /** The Unrestricted Host notice the owner ACCEPTED, by its id, for
    *  `executionMode: 'unrestricted-host'`. Without it that mode is never
@@ -105,24 +96,25 @@ export interface Addressee {
    *  afterwards is the owner's decision and is never filled in again. Not
    *  sent: `bodyOf` names every field a dispatch carries. */
   seeded?: boolean
-  /** WHICH OF THE THREE THE OWNER DECIDED HERE BY HAND; see
+  /** WHICH OF THE TWO THE OWNER DECIDED HERE BY HAND; see
    *  `PermissionField`. Not sent. */
   decided?: PermissionField[]
 }
 
-/** THE THREE PERMISSION SELECTIONS BY NAME -- the ones a saved default fills
+/** THE TWO PERMISSION SELECTIONS BY NAME -- the ones a saved default fills
  *  in (fluid/composer/permissionDefault.ts), and the ones the owner decides
- *  in the permission rows.
+ *  in the permission rows: whether the work may coordinate, and whether
+ *  discovered side work may be pursued without asking.
  *
- *  WHY A FIELD IS RECORDED AS DECIDED AT ALL. Two of these say what they say
- *  BY BEING ABSENT: "Ask for permission" is no `consent`, and "Asks before
- *  pursuing side work" is no `followUp`. So "the owner chose Ask" and "the
+ *  WHY A FIELD IS RECORDED AS DECIDED AT ALL. Each says what it says BY BEING
+ *  ABSENT: "Asks before pursuing side work" is no `followUp`, and "may not
+ *  coordinate" is no `coordinate`. So "the owner chose that" and "the
  *  owner has not chosen" are the same value, and a default arriving after
  *  the choice -- the Brain and the owner are both answered asynchronously --
  *  would read the choice as unset and fill it in. Which of them the owner
  *  decided is therefore kept beside them, and a decided field is never
  *  populated (`populate`) and never taken back out (`onlyDecided`). */
-export type PermissionField = 'consent' | 'coordinate' | 'followUp'
+export type PermissionField = 'coordinate' | 'followUp'
 
 /** The dispatch spec's explicit `authority` where the owner chose governed
  *  operations (`grants`): the organising set when the work may coordinate,
@@ -143,28 +135,14 @@ export const executionSpec = (a: Addressee): { execution_mode?: ExecutionMode; e
   return { execution_mode: m }
 }
 
-export type ConsentMode = 'ask' | 'task' | 'deny' | 'all'
-export interface Consent { mode: 'task' | 'deny' | 'all'; workspaces: string[]; extra?: string[] }
-/** What is routine for a task unless the owner adds more, as the server reads it. */
-export const ROUTINE = ['read', 'edit', 'test', 'build', 'run', 'git']
-/** Routine only when the owner says so. */
-export const OPTIONAL = ['delete', 'git-remote', 'network', 'install']
-
-/** The dispatch spec's `consent`. CATEGORIES ONLY WHEN SOMETHING WAS ADDED,
- *  then the whole list: the routine ones are implied, and a `deny` consent
- *  refuses whatever would be asked, so it has no categories to say. */
-export const consentSpec = (c: Consent) => ({
-  mode: c.mode,
-  workspaces: [...c.workspaces],
-  ...(c.mode === 'task' && c.extra?.length ? { categories: [...ROUTINE, ...OPTIONAL.filter((x) => c.extra!.includes(x))] } : {}),
-})
-
 /** WHAT THE OWNER CHOSE FOR WORK NOBODY WAS NAMED FOR -- ordinary Ask Mentis.
  *
  *  A named request carries these on each dispatch (`Addressee`); Ask Mentis
  *  names nobody, so until now it carried none of them and its intake granted
- *  organising authority unconditionally. These are the SAME THREE SELECTIONS,
+ *  organising authority unconditionally. These are the SAME SELECTIONS,
  *  in the same shapes, travelling as `ask_mentis` on the owner's submission.
+ *  (Run consent -- a Permission Mode -- was retired on 2026-12-10 and is
+ *  never sent: a run's reach is its runtime and Execution Mode.)
  *
  *  `coordinate` IS THREE-VALUED HERE, and that is the point: absent is what
  *  Ask Mentis has always done (Mentis organises the work it assigns), `true`
@@ -173,20 +151,18 @@ export const consentSpec = (c: Consent) => ({
  *  chosen". A named dispatch has no such middle: nobody coordinates unless
  *  the owner grants it. */
 export interface AskMentis {
-  consent?: Consent
   coordinate?: boolean
   followUp?: number | 'unrestricted'
-  /** WHICH OF THE THREE THE OWNER DECIDED BY HAND; see `PermissionField`.
+  /** WHICH OF THE TWO THE OWNER DECIDED BY HAND; see `PermissionField`.
    *  Not sent: `askMentisSpec` names what the submission carries. */
   decided?: PermissionField[]
 }
 
 /** The submission's `ask_mentis`: ONLY WHAT WAS CHOSEN, in the shapes a
- *  dispatch already uses (`consentSpec`, `follow_up`), so one validator reads
+ *  dispatch already uses (`follow_up`), so one validator reads
  *  both. Nothing chosen is an empty object, which `bodyOf` does not send:
  *  unsaid must stay unsaid. */
 export const askMentisSpec = (a: AskMentis, continuing = false): Record<string, unknown> => ({
-  ...(a.consent ? { consent: consentSpec(a.consent) } : saidAsk(a, 'consent', continuing) ? { consent: ASK_CONSENT } : {}),
   ...(a.coordinate === undefined ? {} : { coordinate: a.coordinate }),
   ...(a.followUp === undefined
     ? saidAsk(a, 'followUp', continuing) ? { follow_up: 'ask' } : {}
@@ -195,10 +171,9 @@ export const askMentisSpec = (a: AskMentis, continuing = false): Record<string, 
 
 /** "ASK", CHOSEN ON A REPLY, IS SENT. On new Work absent and "Ask" are the
  *  same request, so unsaid stays unsaid. A reply continues work that already
- *  has permissions recorded, and there choosing "Ask for permission" or
- *  "Asks before pursuing side work" is the owner narrowing what the work
- *  carried -- so it is said explicitly, and the server records it. */
-const ASK_CONSENT = { mode: 'ask', workspaces: [] as string[] }
+ *  has permissions recorded, and there choosing "Asks before pursuing side
+ *  work" is the owner narrowing what the work carried -- so it is said
+ *  explicitly, and the server records it. */
 const saidAsk = (x: { decided?: PermissionField[] }, f: PermissionField, continuing: boolean): boolean =>
   continuing && !!x.decided?.includes(f)
 
@@ -591,7 +566,6 @@ export const bodyOf = (
               ...(a.followUp === undefined
                 ? saidAsk(a, 'followUp', !!seam.continuing) ? { follow_up: 'ask' } : {}
                 : { follow_up: a.followUp === 'unrestricted' ? 'unrestricted' : { depth: a.followUp } }),
-              ...(a.consent ? { consent: consentSpec(a.consent) } : saidAsk(a, 'consent', !!seam.continuing) ? { consent: ASK_CONSENT } : {}),
               ...executionSpec(a),
             })),
   }

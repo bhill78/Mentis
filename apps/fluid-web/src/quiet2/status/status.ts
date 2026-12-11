@@ -35,7 +35,7 @@
  *    work has an item in the conversation's work overview (`/api/work?
  *    conversation=`, read once per conversation and again as the record
  *    moves there), whose `state` and `status_words` say it -- stopped for a
- *    consent change, delegated and not started, a claim and what
+ *    consent change (historical: before 2026-12-10), delegated and not started, a claim and what
  *    reconciliation made of it, later findings. A request that heads none (a
  *    delegated child) reads its claim from the acts on its reply, once the
  *    post's status is opened.
@@ -180,7 +180,8 @@ export function askState(e: ExpectationFact, w?: WorkFact, claim?: ClaimFact | n
   /* RECORDED MET; VERIFIED ONLY WHERE THE SERVER SAYS `verified` */
   if (e.satisfied_by?.length) return w?.state === 'verified' ? 'verified' : 'completed'
   if (e.live_execution) return 'running'
-  /* stopped for a consent change and not restarted: somebody's to continue */
+  /* stopped for a consent change and not restarted (a historical state: no
+     run has been stopped for one since 2026-12-10): somebody's to continue */
   if (w?.state === 'consent-stopped') return 'stopped'
   if (e.unassigned) return 'unclaimed'
   /* a claim not recorded met: the server's state, else the claim read */

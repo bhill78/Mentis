@@ -100,7 +100,7 @@ function ChangeForm({ expectation, current, onDone, onCancel }: {
         <input value={evidence} onChange={(e) => setEvidence(e.target.value)}
           placeholder="ent-… or opr-… references, space separated" />
       </label>
-      <p className="work-muted">Changes the Workflow only. What this work may do, its consent and its follow-up permission stay as they are; nothing is started.</p>
+      <p className="work-muted">Changes the Workflow only. What this work may do and its follow-up permission stay as they are; nothing is started.</p>
       {said && <p role="alert">{said}</p>}
       <div className="work-decision-actions">
         <button type="submit" disabled={sending}>{sending ? 'Changing…' : 'Change Workflow'}</button>

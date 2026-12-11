@@ -10,7 +10,7 @@
  *     completed; a claim reconciled met is met;
  *  4. verified only from the work overview's `verified` state; recorded met
  *     alone says nothing is independently verified;
- *  5. stopped for a consent change reads as stopped, needing attention;
+ *  5. stopped for a consent change (a historical state) reads as stopped, needing attention;
  *  6. delegated and not started keeps the server's words and is never ended;
  *  7. inks: --ok only for recorded met and verified; replied, claimed, ended
  *     and recovered are neutral;
@@ -160,23 +160,20 @@ eq([...workByExpectation({ items: [{ expectation: 'opr-a', state: 'running' } as
   eq(ink('verified'), 'var(--ok)', 'verified keeps --ok')
   const okRules = css.split('\n').filter((l) => l.includes('var(--ok)'))
   ok(okRules.every((l) => /completed|verified/.test(l)), '--ok only on met or verified: ' + okRules.join(' | '))
-  ok(/\.q2-st-enforce \{ color: var\(--text-dim\)/.test(css), 'enforcement words are neutral')
   const dock = readFileSync(fileURLToPath(new URL('../src/quiet2/dock.css', import.meta.url)), 'utf8')
   ok(/\.q2-gdock-kicker\[data-state='ended'\], \.q2-gdock-kicker\[data-state='completed'\], \.q2-gdock-kicker\[data-state='recovered'\] \{ color: var\(--text-dim\); \}/.test(dock),
     'ended, completed and recovered run kickers are neutral')
   ok(!/data-state='(ended|completed|recovered)'\][^{]*\{[^}]*--ok/.test(dock), 'no run kicker is --ok')
 }
 
-/* -- 8. a run's Execution Mode (Permission Mode no longer shown) ------------ */
+/* -- 8. a run's Execution Mode (`GET /api/runs/<run>/execution`) ----------- */
 {
   const m = runModesOf({
-    run: 'opr-r', operations: [],
-    consent: { mode: 'ask', label: 'Ask for permission', enforcement: { by: 'none', enforced: false, words: 'Not enforced here.' } } as never,
+    run: 'opr-r', history: [],
     execution: { mode: 'unrestricted-host', source: 'selected', mechanism: 'agent-full-access', isolation: 'host', permission_enforcement: null, acknowledged: null, applied_by_mars: true },
   })!
-  eq(m.lines, ['Execution: Unrestricted Host (selected) · directly on this machine · agent-full-access'], 'execution line only, no Permission Mode')
-  eq(m.enforcement, null, 'no permission enforcement line')
-  eq(runModesOf({ run: 'r', operations: [], consent: { mode: 'ask' } as never }), null, 'consent without execution shows nothing')
+  eq(m.lines, ['Execution: Unrestricted Host (selected) · directly on this machine · agent-full-access'], 'the execution line')
+  eq(runModesOf({ run: 'r', history: [] }), null, 'no execution reported shows nothing')
   eq(runModesOf(null), null, 'an older server: nothing')
 }
 

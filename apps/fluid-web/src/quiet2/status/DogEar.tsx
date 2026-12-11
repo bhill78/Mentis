@@ -204,10 +204,8 @@ function PartyRow({ p, acts, postAt, real, toReply, toPost }: {
   if (t?.awaiting) work.push(`Waiting on other work since ${clock(t.awaiting.at)}${t.awaiting.because ? `: ${t.awaiting.because}` : ''}`)
   if (t && p.participant) work.push(t.runs.length ? `${t.runs.length === 1 ? 'A run started' : `${t.runs.length} runs started; the latest`} ${clock(t.runs[t.runs.length - 1])}` : 'No run of theirs started on this post')
   else if (real && !working.length && p.participant) work.push('Runs: reading…')
-  /* THE LATEST RUN'S PERMISSION AND EXECUTION, as the server says them
-     (`/api/runs/<run>/consent`): Permission Mode, Execution Mode and the
-     isolation MARS reported, and how the consent is enforced -- never said
-     as enforced unless the server says it is */
+  /* THE LATEST RUN'S EXECUTION MODE, as the server says it
+     (`/api/runs/<run>/execution`): the mode and the isolation MARS reported */
   const modes = useRunModes(t?.lastRun ?? null)
   if (modes) work.push(...modes.lines)
   return (
@@ -221,8 +219,7 @@ function PartyRow({ p, acts, postAt, real, toReply, toPost }: {
         <dt>Addressed</dt><dd>{addressed}{t?.asked ? <> · <time>{clock(t.asked)}</time></> : null}</dd>
         {a && (a.delivered || a.failed) ? <><dt>Reached</dt><dd>{a.failed ? 'Delivery failed' : 'A delivery to them is recorded'}</dd></> : null}
         {p.participant && <><dt>Acknowledged</dt><dd className="q2-st-unknown">Not recorded</dd></>}
-        {work.length > 0 && <><dt>Work</dt><dd>{work.map((w, i) => <span key={i} className="q2-st-line-item">{w}</span>)}
-          {modes?.enforcement && <span className="q2-st-line-item q2-st-enforce" data-enforced={modes.enforcement.enforced ? 'yes' : 'no'}>{modes.enforcement.words}</span>}</dd></>}
+        {work.length > 0 && <><dt>Work</dt><dd>{work.map((w, i) => <span key={i} className="q2-st-line-item">{w}</span>)}</dd></>}
         {(p.asks.length > 0 || (a && !p.asks.length && (a.responded || a.failed))) && (
           <><dt>Outcome</dt><dd>
             {/* the same words for several requests (a run's five lapsed

@@ -128,7 +128,8 @@ export interface ExecutionModeState {
   state: 'supported' | 'unsupported' | 'temporarily-unavailable' | 'unverified'
   /** the runtime's real mechanism for it, e.g. codex-acp `agent-full-access` */
   mechanism: string | null
-  /** one plain sentence: how Permission Mode is enforced in this mode here */
+  /** one plain sentence, as MARS reports it: how the runtime handles its own
+   *  permission prompts in this mode (description only; Mentis decides none) */
   permission_enforcement: string
   why: string | null
 }
@@ -153,18 +154,6 @@ export interface LiveInstance {
   turn: string | null
   actor: string | null
   liveness: string
-}
-
-/** Historical consent recorded on a run (read-only). Mentis no longer approves
- *  individual runtime commands; kept for reading historical run records. */
-export interface RunConsent {
-  mode: 'ask' | 'task' | 'deny' | 'all'
-  label?: string | null
-  workspaces?: string[]
-  categories?: string[]
-  tools?: string[]
-  source?: 'request' | 'owner-changed' | 'inherited' | 'none'
-  applied?: { enforced_by: 'client' | 'sandbox+client' | 'sandbox' | 'none'; workspaces?: string[]; mode?: string } | null
 }
 
 /** ONE RUN, as `/api/working` words it. A run is its recorded start, never a
@@ -198,8 +187,6 @@ export interface RunRow {
   persona_from?: string | null
   follow_up?: 'ask' | 'unrestricted' | { depth: number } | null
   generation?: number | null
-  /** the execution consent in force (docs/run-consent.md §2) */
-  consent?: RunConsent | null
   /** Mentis-delegated work this run's request still waits on, from the record */
   delegated: { outstanding: string[]; words: string; source: string } | null
 }

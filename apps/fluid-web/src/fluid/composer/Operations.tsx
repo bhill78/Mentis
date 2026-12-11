@@ -6,8 +6,7 @@
  * words and the same transformation of the addressee on each pick: changing
  * the runtime drops a model chosen under another one (and fits the Execution
  * Mode, saying what it cleared), the model drops an effort from another
- * model's vocabulary, Permission Mode carries the typed workspaces, and
- * Unrestricted Host is only ever set through the server's notice. What is new
+ * model's vocabulary, and Unrestricted Host is only ever set through the server's notice. What is new
  * is only how they are laid out: one single-line row per setting -- label,
  * current value, chevron -- and every row opens the same kind of pull-out
  * beside the list, its options in a column, the current one ticked, one click
@@ -50,8 +49,8 @@ const ASK_AUTHORITY_TIP = 'Ask Mentis records what is owed and assigns it, and w
 /** THE WARNINGS ON AN ADDRESSEE'S PILL. The pill is the way into Operations
  *  (Composer.tsx); it names the participant and, in the attention colour,
  *  only what differs from the defaults and widens what the work may do:
- *  Authority ("coordinates"), Permission Mode (`permissionShort`) and a chosen
- *  Execution Mode (`EXECUTION_SHORT`). Runtime, model, Persona and effort are
+ *  Authority ("coordinates"), governed operations and a chosen Execution
+ *  Mode (`EXECUTION_SHORT`). Runtime, model, Persona and effort are
  *  read in Operations and in the pill's title, not on it -- the composer
  *  stays a place to write. Only a mode the dispatch will carry is said: an
  *  unaccepted Unrestricted Host is not one. Nothing for an addressee only
@@ -139,7 +138,6 @@ const FLY_OVERLAP = 10
 export interface Inherited {
   number: number
   coordinate: boolean
-  consentMode: 'ask' | 'task' | 'deny' | 'all'
   followUp: number | 'unrestricted' | undefined
   live: boolean
   /** what the work may do now, by operation: governed ones among it are shown and kept (E-1) */
@@ -192,7 +190,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
   const caps = capacity.data?.capacity ?? {}
 
   /* Settings' own local state, kept here for the same reasons: what the
-     runtime change cleared, the typed workspaces (a half-typed line is never
+     runtime change cleared, the typed repository (a half-typed line is never
      lost), and the Unrestricted Host notice being asked. */
   const [cleared, setCleared] = useState<string | null>(null)
   const modes = modesFor(info, w.runtime)
@@ -226,8 +224,8 @@ export default function Operations({ who, declared, execution, capacity, onChang
   const [place, setPlace] = useState<{ top: number; beside: boolean } | null>(null)
 
   /* THE OWNER DECIDED THIS ONE HERE, BY HAND, whatever value it leaves
-     behind. Two of the three permission selections say what they say by being
-     ABSENT -- "Ask for permission" is no consent, "Asks before pursuing side
+     behind. Both permission selections say what they say by being ABSENT --
+     "Does this work only" is no `coordinate`, "Asks before pursuing side
      work" is no depth -- so without this, a saved default arriving after the
      choice (the Brain and the owner are both answered after the composer
      mounts) read the choice as "nothing chosen" and filled it in, turning an

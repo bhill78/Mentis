@@ -1,10 +1,9 @@
 /* EXECUTION MODE, SAID THE SAME WAY EVERYWHERE (round 3).
  *
- * Two controls on one addressee, and neither changes the other:
- *   Permission  which operations need asking -- the existing consent modes
- *               (runs/consent.ts), unchanged in meaning and in what is sent.
- *   Execution   the technical environment the runtime runs in: Sandboxed,
- *               Unrestricted Host, or Container (not available yet).
+ * One control on an addressee: the technical environment the runtime runs
+ * in -- Sandboxed, Unrestricted Host, or Container (not available yet). A
+ * run's reach is its runtime and this mode; Mentis does not approve its
+ * individual operations (run consent was retired on 2026-12-10).
  *
  * WHAT A RUNTIME CAN DO IS THE SERVER'S. The runtime catalogue
  * (`/api/execution`) carries each runtime's `execution_modes` from MARS's

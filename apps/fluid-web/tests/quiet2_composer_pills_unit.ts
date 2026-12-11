@@ -20,13 +20,13 @@ const two: Draft = { ...emptyDraft(), text: 'hi @Caretaker @Builder', to: [caret
 
 /* -- independent per-participant settings -------------------------------- */
 let d = withAddressee(two, { ...caretaker, runtime: 'claude', model: 'claude-opus-4-1', persona: 'ent-persona-a', coordinate: true,
-  consent: { mode: 'task', workspaces: [] }, executionMode: 'sandboxed' })
-d = withAddressee(d, { ...builder, runtime: 'codex', persona: 'none', consent: { mode: 'deny', workspaces: ['C:\\Work\\x'] } })
+  followUp: 2, executionMode: 'sandboxed' })
+d = withAddressee(d, { ...builder, runtime: 'codex', persona: 'none', followUp: 'unrestricted' })
 const [c1, b1] = d.to
 assert.equal(c1.runtime, 'claude'); assert.equal(c1.model, 'claude-opus-4-1'); assert.equal(c1.persona, 'ent-persona-a')
-assert.equal(c1.coordinate, true); assert.equal(c1.consent?.mode, 'task'); assert.equal(c1.executionMode, 'sandboxed')
+assert.equal(c1.coordinate, true); assert.equal(c1.followUp, 2); assert.equal(c1.executionMode, 'sandboxed')
 assert.equal(b1.runtime, 'codex'); assert.equal(b1.model, undefined); assert.equal(b1.persona, 'none')
-assert.equal(b1.coordinate, undefined); assert.equal(b1.consent?.mode, 'deny'); assert.equal(b1.executionMode, undefined)
+assert.equal(b1.coordinate, undefined); assert.equal(b1.followUp, 'unrestricted'); assert.equal(b1.executionMode, undefined)
 assert.deepEqual(d.to.map((a) => a.participant), ['ent-care', 'ent-build'], 'order kept')
 /* survives the draft's own persistence shape (drafts.ts stores JSON) */
 assert.deepEqual(JSON.parse(JSON.stringify(d)).to, d.to)
@@ -52,7 +52,6 @@ assert.equal(altTargetOf([], null), undefined)
 assert.deepEqual(pillWarnings(caretaker), [], 'defaults say nothing')
 assert.deepEqual(pillWarnings({ ...caretaker, runtime: 'codex', model: 'x', persona: 'p' }), [], 'runtime/model/Persona are not warnings')
 assert.deepEqual(pillWarnings(c1), ['coordinates', 'sandboxed'])
-assert.deepEqual(pillWarnings({ ...builder, consent: { mode: 'all', workspaces: [] } }), [], 'legacy consent is no longer surfaced as a pill warning')
 assert.deepEqual(pillWarnings({ ...builder, coordinate: true, dispatch: false }), [], 'addressed only: nothing runs')
 /* an unaccepted Unrestricted Host is not carried, so not said */
 assert.deepEqual(pillWarnings({ ...builder, executionMode: 'unrestricted-host' }), [])

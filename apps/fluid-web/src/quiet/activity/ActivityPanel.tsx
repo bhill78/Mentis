@@ -10,8 +10,8 @@
    runs of one participant show as two rows rather than folded into one.
 
    EACH ROW READS ITS OWN RUN. `/api/working`'s matching row carries the
-   runtime and the requested model; `/api/runs/<run>/consent` the permission
-   mode in force and the operations answered so far; `/api/runs/<run>/feed`
+   runtime and the requested model; `/api/runs/<run>/execution` the Execution
+   Mode and the permission questions answered (history); `/api/runs/<run>/feed`
    -- the same reader the Fluid run panel follows -- the current activity's
    detail, the usage keys verbatim, and Stop. Nothing here duplicates that
    reading machinery; it is imported, not reinvented. */
@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react'
 import { read, useApi, type Activity, type ActivityEntry, type Id } from '../../api'
 import { live, workingIn, type Activity as LiveRow } from '../../fluid/identity/activity'
 import { useRunFeed, useStop, waitingPermissions, type FeedEntry } from '../../fluid/runs/feed'
-import type { ConsentRead } from '../../fluid/runs/consent'
+import { executionPath, type ExecutionRead } from '../../fluid/runs/execution'
 import { runnable, useExecution, type ExecutionInfo, type RunRow, type Working } from '../../composer/execution'
 import { useQuietHref } from '../reader/navigation'
 import { ReadState } from '../read'
@@ -52,21 +52,20 @@ export function groupActivity(all: ActivityEntry[] | null, conversation: Id): { 
   return { here: workingIn(rows, conversation), elsewhere: live(rows).filter((a) => !isHere(conversation)(a)) }
 }
 
-/** Reread every 2s: the permission mode and the operations answered so far
- *  change on the server while the rail stays open, not just when a run
- *  starts. */
-const CONSENT_EVERY_MS = 2000
+/** Reread every 2s: a question answered while the rail stays open is added
+ *  to the history then, not only when a run starts. */
+const EXECUTION_EVERY_MS = 2000
 
-function useConsentRead(run: Id | null): ConsentRead | null {
-  const [got, setGot] = useState<ConsentRead | null>(null)
+function useExecutionRead(run: Id | null): ExecutionRead | null {
+  const [got, setGot] = useState<ExecutionRead | null>(null)
   useEffect(() => {
     setGot(null)
     if (!run) return
     let live_ = true
-    const reread = () => read<ConsentRead>(`/api/runs/${encodeURIComponent(run)}/consent`)
+    const reread = () => read<ExecutionRead>(executionPath(run))
       .then((r) => { if (live_) setGot(r) }).catch(() => {})
     reread()
-    const timer = window.setInterval(reread, CONSENT_EVERY_MS)
+    const timer = window.setInterval(reread, EXECUTION_EVERY_MS)
     return () => { live_ = false; window.clearInterval(timer) }
   }, [run])
   return got
@@ -122,7 +121,7 @@ export function RunRowView({ a, run, working, contextWindow, conversation, topic
      With no Quiet navigation above the panel, this is `model.href` exactly. */
   const href = useQuietHref()
   const { feed, entries } = useRunFeed(run)
-  const consent = useConsentRead(run)
+  const execution = useExecutionRead(run)
   const { state, why, stop } = useStop(run)
   const [open, setOpen] = useState(false)
   const r = a.runs?.[0]
@@ -134,7 +133,7 @@ export function RunRowView({ a, run, working, contextWindow, conversation, topic
   const stopWords = state === 'refused' ? `Could not stop${why ? ': ' + why : ''}`
     : stopping ? 'Stopping…' : 'Stop'
   const permissions = waitingPermissions(feed)
-  const operations = consent?.operations ?? []
+  const history = execution?.history ?? []
   const workingOn = a.working_on
   const detailId = `qc-run-detail-${run}`
   /* ACCORDION: the row's head is the whole list entry -- the agent, its
@@ -165,7 +164,7 @@ export function RunRowView({ a, run, working, contextWindow, conversation, topic
       <p className="qc-run-meta">
         {working?.runtime && <span>{working.runtime}</span>}
         {working?.model_requested && <span>{working.model_requested}</span>}
-        {consent?.consent?.mode && <span>{consent.consent.mode}</span>}
+        {execution?.execution?.mode && <span>{execution.execution.mode}</span>}
       </p>
       {workingOn && <a href={href(conversation, topic, workingOn.turn)}>Working on #{workingOn.number ?? 'post'} →</a>}
       <UsageAndWindow entries={entries} contextWindow={contextWindow} />
@@ -178,10 +177,10 @@ export function RunRowView({ a, run, working, contextWindow, conversation, topic
       </section>
       <section aria-label="Permission history">
         <h4>Permission history</h4>
-        {operations.map((o, i) => (
-          <p key={i}>{o.operation.summary ?? o.operation.tool ?? 'an operation'} · {o.answer} · {o.by}</p>
+        {history.map((o, i) => (
+          <p key={o.id ?? i}>{o.operation?.summary ?? o.operation?.tool ?? 'an operation'} · {o.answer} · {o.by}</p>
         ))}
-        {!operations.length && <p className="qc-muted">Nothing answered yet.</p>}
+        {!history.length && <p className="qc-muted">Nothing answered yet.</p>}
       </section>
     </div>}
   </div>

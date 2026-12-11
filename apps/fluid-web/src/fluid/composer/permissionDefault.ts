@@ -2,8 +2,7 @@
  * THIS OWNER (owner approval ent-89b5beaf5e39, over the narrowed proposal
  * ent-84bcc33c26bb and its independent review ent-4a7b44c21acb).
  *
- * WHAT IT IS FOR. The owner sets Permission Mode, the task's workspaces, the
- * optional operation categories, "May coordinate this work" and the
+ * WHAT IT IS FOR. The owner sets "May coordinate this work" and the
  * original-request side-work permission on nearly every new piece of Work,
  * by hand, every time. This remembers ONE such configuration and populates a
  * fresh draft with it. That is all it is: A PREFERENCE ABOUT WHAT THE
@@ -21,11 +20,10 @@
  *
  * MALFORMED SAVED DATA IS UNAVAILABLE, NEVER WIDENED. Everything read back is
  * checked field by field against the same values the composer can choose, and
- * anything that fails -- a mode that is not one, a workspace that is not an
- * absolute directory, a category nobody offers, a depth that is not a whole
- * number -- makes the WHOLE configuration unreadable. A half-read
- * configuration is never assembled, and no reading failure ever produces
- * "Allow all operations": the page says it could not read what is saved and
+ * anything that fails -- a coordinate that is not a yes or no, a depth that
+ * is not a whole number -- makes the WHOLE configuration unreadable. A
+ * half-read configuration is never assembled, and no reading failure ever
+ * widens anything: the page says it could not read what is saved and
  * carries on with no default at all, which is how the composer behaved before
  * any of this existed.
  *
@@ -40,9 +38,8 @@ export const PERMISSION_DEFAULT_KEY = 'mentis.fluid.permission-default'
 export const PERMISSION_DEFAULT_VERSION = 1
 
 /** THE SELECTIONS A SAVED CONFIGURATION HOLDS: the authority and side-work
- *  fields a request carries (`Addressee`, `AskMentis`). Permission Mode is no
- *  longer controlled or persisted here. A field that is absent was not chosen
- *  and is not populated. */
+ *  fields a request carries (`Addressee`, `AskMentis`). A field that is absent
+ *  was not chosen and is not populated. */
 export interface SavedPermissions {
   coordinate?: boolean
   followUp?: number | 'unrestricted'
@@ -97,8 +94,8 @@ const storageOf = (given?: Storage): Storage | null => {
 
 /** WHAT IS ACTUALLY A CONFIGURATION, checked field by field against what the
  *  composer can choose. Null for anything else -- the whole of it, never a
- *  part: a configuration read half-way is not a configuration. Legacy
- *  `consent` entries from older versions are ignored rather than re-applied. */
+ *  part: a configuration read half-way is not a configuration. Fields this
+ *  version does not hold are not read. */
 export function readable(x: unknown): SavedPermissions | null {
   if (!x || typeof x !== 'object' || Array.isArray(x)) return null
   const e = x as Record<string, unknown>
@@ -129,17 +126,16 @@ export const savedOf = (x: SavedPermissions): SavedPermissions => ({
   ...(x.followUp === undefined ? {} : { followUp: x.followUp }),
 })
 
-/** The same two configurations? Compared as what they say, so a configuration
- *  carrying an empty `extra` and one carrying none are one. */
+/** The same two configurations? Compared as what they say. */
 export const sameAs = (a: SavedPermissions, b: SavedPermissions): boolean =>
   JSON.stringify(savedOf(a)) === JSON.stringify(savedOf(b))
 
 /* -- WHAT THE OWNER DECIDED BY HAND --------------------------------------- *
  *
- * Two of the three selections say what they say BY BEING ABSENT: "Ask for
- * permission" is no `consent`, and "Asks before pursuing side work" is no
- * `followUp` (`draft.ts`, `PermissionField`). So the subject alone cannot
- * tell "the owner chose Ask" from "the owner has not chosen" -- and the
+ * Both selections say what they say BY BEING ABSENT: "Does this work only"
+ * is no `coordinate`, and "Asks before pursuing side work" is no `followUp`
+ * (`draft.ts`, `PermissionField`). So the subject alone cannot tell "the
+ * owner chose that" from "the owner has not chosen" -- and the
  * Brain and the owner are both answered after the composer mounts, so the
  * default can arrive AFTER the choice was made. `decided` is what the panel
  * records when the owner picks a value, so that a choice made first and a
@@ -162,8 +158,7 @@ export const withDecision = <T extends Deciding>(x: T, f: PermissionField): T =>
 /** POPULATE, NEVER OVERRIDE. A field the owner has already decided on this
  *  subject stays exactly as they left it -- the value they chose, and the
  *  absence they chose (`decided`) -- and only what they have not decided and
- *  is unset is filled in. Each subject gets its own copy of the workspaces
- *  and the categories, so two addressees never share one list.
+ *  is unset is filled in.
  *
  *  This is why `coordinate: false` has to be a value and not an absence: the
  *  owner saying "does this work only" is a decision, and a decision is never
@@ -181,8 +176,7 @@ export function populate<T extends SavedPermissions & Deciding>(x: T, s: SavedPe
  *  any further -- into another Brain's or owner's work (`forScope`), or past
  *  the boundary of the new Work it was for (`leftFreshWork`). */
 export function onlyDecided<T extends SavedPermissions & Deciding>(x: T): T {
-  const next = { ...x } as T & { consent?: unknown }
-  delete next.consent
+  const next = { ...x }
   if (!decidedOn(next, 'coordinate')) delete next.coordinate
   if (!decidedOn(next, 'followUp')) delete next.followUp
   return next
@@ -250,14 +244,9 @@ export function readDefault(scope: string | null, storage?: Storage): DefaultRea
   const rawSaved = (entry as { saved?: unknown }).saved
   const saved = readable(rawSaved)
   if (!saved) return { state: 'unreadable', why: UNREADABLE_WHY }
-  if (!says(saved)) {
-    /* A legacy entry that stored only Permission Mode (`consent`) has nothing
-       left to apply now that Permission Mode is gone: treat as none rather than
-       showing an unreadable error. */
-    const legacyConsentOnly = typeof rawSaved === 'object' && rawSaved !== null && !Array.isArray(rawSaved)
-      && 'consent' in (rawSaved as Record<string, unknown>)
-    return legacyConsentOnly ? { state: 'none' } : { state: 'unreadable', why: UNREADABLE_WHY }
-  }
+  /* An entry that says nothing this version holds (saving never writes one;
+     an older page's could) has nothing to apply: none, not an error. */
+  if (!says(saved)) return { state: 'none' }
   const at = (entry as { at?: unknown }).at
   return { state: 'saved', saved, at: typeof at === 'number' ? at : null }
 }

@@ -450,14 +450,14 @@ function workEntries(all: Activity[] | null): WorkEntry[] {
 
 /** THE RUN'S NATIVE WORKERS, compactly, under its row: one line each, as the
  *  run's live feed holds them. They are inside this run -- its identity, its
- *  consent -- which the heading says; their tool calls are under Activity. */
+ *  runtime and Execution Mode -- which the heading says; their tool calls are under Activity. */
 function NativeWorkers({ workers }: { workers: NonNullable<ActivityRun['workers']> }) {
   if (!workers.length) return null
   /* a worker only known to have been launched is not counted as running */
   const running = workers.filter((w) => w.status !== 'completed' && w.status !== 'failed' && !launchOnly(w)).length
   return (
     <div className="q2-gdock-workers" role="group" aria-label="Native sub-agents inside this run">
-      <span className="q2-gdock-workers-head" title="Workers the runtime started inside this run. They act under this run's identity and consent; they are not Mentis delegations.">
+      <span className="q2-gdock-workers-head" title="Workers the runtime started inside this run. They act under this run's identity, runtime and Execution Mode; they are not Mentis delegations.">
         {workers.length === 1 ? '1 native sub-agent' : `${workers.length} native sub-agents`} inside this run{running ? ` · ${running} running` : ''}
       </span>
       <ul>
@@ -482,14 +482,12 @@ function WorkRow({ e, go, beside, depth = 0 }: { e: WorkEntry; go: OpenConversat
   const active = e.live && (!r || ACTIVE.has(r.state))
   /* the state as the server words it; Fluid's own "waiting for you" and "Stopping…" beside it */
   /* A MENTIS DELEGATION says so, and whose: an independent execution with
-     its own runtime and consent, linked to the work it came from. */
+     its own runtime and Execution Mode, linked to the work it came from. */
   const from = r?.delegated_from ?? null
   const kicker = [from ? 'Mentis delegation' : null, r ? r.state : 'live execution', waiting ? 'waiting for you' : null, r?.stopping ? 'Stopping…' : null, e.live ? null : 'not held here'].filter(Boolean).join(' · ')
   const started = run?.started_at ?? e.since
-  /* its Permission and Execution, as the server says them; enforcement said
-     only as the server says it, never as enforced unless it is */
+  /* its Execution Mode, as the server says it */
   const modes = useRunModes(e.run?.run)
-  const enf = modes?.enforcement
   const workers = r?.workers ?? []
   return <Row key={e.key} depth={depth} kicker={kicker} state={waiting ? 'waiting' : active ? 'running' : r?.state ?? 'running'}
     name={r?.activity && e.live ? `${who}: ${repairText(r.activity)}` : who}
@@ -500,11 +498,11 @@ function WorkRow({ e, go, beside, depth = 0 }: { e: WorkEntry; go: OpenConversat
       from ? `Independent execution, delegated by ${from.by_name ? '@' + from.by_name : 'somebody'}${from.at ? ' ' + ago(from.at) : ''}${depth ? '' : from.run ? '' : ' · the run it came from is no longer open'}` : null,
       [runtimeModel(run?.runtime ?? r?.runtime ?? e.runtime, run?.model ?? r?.model_requested), started ? `started ${ago(started)}` : null].filter(Boolean).join(' · '),
       e.conversation ? [conv, e.number != null ? `#${e.number}` : null].filter(Boolean).join(' · ') : 'not in a conversation',
-      modes ? [...modes.lines, enf && !enf.enforced ? (enf.by ? 'consent not enforced by the runtime' : 'how consent is enforced is not reported') : null].filter(Boolean).join(' · ') : null,
+      modes ? modes.lines.join(' · ') : null,
     ]}
-    title={[started ? `Started ${at(started)}` : null, enf?.words ?? null].filter(Boolean).join('\n') || undefined}
+    title={started ? `Started ${at(started)}` : undefined}
     goWords="Go to the post this work is on"
-    /* ITS OWN CONTROLS, bound to this run's id: live activity, Permission, Stop */
+    /* ITS OWN CONTROLS, bound to this run's id: live activity, Stop */
     after={e.live && r?.run ? <>
       <NativeWorkers workers={workers} />
       <RunControls run={r.run} who={who} ended={!active && !waiting} runtime={run?.runtime ?? r.runtime ?? e.runtime} />

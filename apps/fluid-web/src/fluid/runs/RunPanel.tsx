@@ -5,9 +5,9 @@
  * call with its status, its plan as a checklist, and its usage -- what MARS
  * reports, through Mentis (`feed.ts`). A permission the run waits on is a
  * decision form owed by the owner on the post it works on: the panel says so
- * and opens that post, where it is answered like any decision. The
- * consent in force sits beside it (`ConsentPanel.tsx`): what proceeds without
- * asking, changed here for what comes next.
+ * and opens that post, where it is answered like any decision. The run's
+ * Execution Mode and its permission history sit beside it
+ * (`ExecutionPanel.tsx`), read-only.
  *
  * STOP ends the agent's SESSION. The work it was doing is not marked done:
  * the record keeps it open, to be addressed again. The panel says "Stopping…"
@@ -27,7 +27,7 @@ import { endedWords, useRunFeed, useStop, waitingPermissions, type FeedEntry } f
 import { runLine } from './gravity'
 import { invalidateDecisions } from '../../experimental/decisions'
 import SideWork from './SideWork'
-import Consent from './ConsentPanel'
+import RunExecutionPanel from './ExecutionPanel'
 import { store } from '../store'
 import { useKey } from '../sections/shared'
 import './runs.css'
@@ -119,7 +119,7 @@ export default function RunPanel({ run, who, onClose, onOpenPost, onFloat, float
   const parts = <>
     {asked && !asked.error && <p className="fr-asked">{runLine(asked)}</p>}
     <SideWork turn={asked?.post} ended={!!ended} />
-    {asked && !asked.error && <Consent run={run} consent={asked.consent} ended={!!ended} />}
+    {asked && !asked.error && <RunExecutionPanel run={run} ended={!!ended} />}
     {permissions.map((perm) => (
       <div className="fr-permission" role="alert" key={perm.form} data-permission={perm.decision}>
         <span>Waiting for you: {perm.summary ? perm.summary : <>allow “{perm.title ?? perm.kind ?? 'a tool'}”?</>}</span>
