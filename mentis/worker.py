@@ -10343,7 +10343,7 @@ def serve(corpus_path: str, *, via: str | None = None,
     # no grant until it asks for one, and asks again if the server forgot it
     # (a restart). What it is SHOWN is `permitted(SESSION_SCOPE)`, the same
     # function the door admits by, so nothing waits on the server to list tools.
-    held = {"grant": capability, "execution": None}
+    held = {"grant": capability, "execution": None, "execution_told": False}
     hand_started = bool(via and session and not capability)
     if hand_started:
         permits = permitted(SESSION_SCOPE)
@@ -10386,6 +10386,13 @@ def serve(corpus_path: str, *, via: str | None = None,
                                  continues=held["execution"],
                                  participant=participant, host=host)
             held["grant"], held["execution"] = got["grant"], got["execution"]
+            # NOT ITS RUNTIME AND HOST'S DEFAULT PARTICIPANT (`-2`): said to the
+            # agent on its next tool result, once, not only in the grant answer
+            # an agent never sees.
+            said = (got.get("not_default") or {}).get("said")
+            if said and not held["execution_told"]:
+                notices.append(said)
+            held["execution_told"] = True
         return held["grant"]
 
     def _call(name, args):

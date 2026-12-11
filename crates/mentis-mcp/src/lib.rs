@@ -283,6 +283,8 @@ struct Session {
     execution: Option<String>,
     mine: Option<outbox::FileBox>,
     strays: Vec<outbox::FileBox>,
+    /// Whether a grant has been obtained once: `not_default` is told only on the first.
+    told: bool,
 }
 
 /// `session_identity.host_label`.
@@ -413,6 +415,7 @@ impl Bridge {
                 execution: None,
                 mine: None,
                 strays: Vec::new(),
+                told: false,
             }
         });
         Ok(Bridge {
@@ -512,7 +515,10 @@ impl Bridge {
     // -- a hand-started session (`serve(session=...)`) -------------------------------------------
 
     /// `_session_grant(continues=...)`: a session grant for this session, or one it continues.
-    fn session_grant(&self, continues: Option<&str>) -> Result<(String, Option<String>), Failure> {
+    fn session_grant(
+        &self,
+        continues: Option<&str>,
+    ) -> Result<(String, Option<String>, Option<String>), Failure> {
         let s = self.session.as_ref().expect("a session");
         let mut body = vec![
             (u("corpus"), pyjson::s(&self.config.record)),
@@ -536,7 +542,11 @@ impl Bridge {
                 words: "'grant'".into(),
             });
         };
-        Ok((grant, got.get("execution").and_then(V::as_text)))
+        let said = got
+            .get("not_default")
+            .and_then(|n| n.get("said"))
+            .and_then(V::as_text);
+        Ok((grant, got.get("execution").and_then(V::as_text), said))
     }
 
     /// `_session_end(grant)`: best effort; a restart forgets it anyway.
@@ -558,10 +568,17 @@ impl Bridge {
         };
         if fresh || s.grant.is_none() {
             let continues = s.execution.clone();
-            let (grant, execution) = self.session_grant(continues.as_deref())?;
+            let (grant, execution, said) = self.session_grant(continues.as_deref())?;
             let s = self.session.as_mut().expect("a session");
             s.grant = Some(grant);
             s.execution = execution;
+            // NOT ITS RUNTIME AND HOST'S DEFAULT PARTICIPANT (`-2`): said to the agent on its next
+            // tool result, once, as `serve` does.
+            let first = !s.told;
+            s.told = true;
+            if let Some(said) = said.filter(|_| first) {
+                self.notices.push(said);
+            }
         }
         Ok(self
             .session
@@ -669,7 +686,7 @@ impl Bridge {
             let mut grant = None;
             if b.bound() {
                 match self.session_grant(Some(&b.execution)) {
-                    Ok((g, _)) => grant = Some(g),
+                    Ok((g, _, _)) => grant = Some(g),
                     Err(f) if f.lost() => {
                         b.release();
                         return;
