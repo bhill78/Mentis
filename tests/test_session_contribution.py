@@ -62,9 +62,16 @@ def test_one_participant_per_runtime_and_host(world):
 def test_a_named_participant_and_never_the_owner(world):
     named, _ = _start(world, "claude", host="ALPHA", participant="Cleanup-Agent")
     assert named["alias"] == "@Cleanup-Agent"
-    again, _ = _start(world, "codex", host="BETA",
+    again, _ = _start(world, "claude", host="BETA",
                       participant=named["participant"])
     assert again["participant"] == named["participant"]
+    # ANOTHER RUNTIME IS ANOTHER AUTHOR (D2; release review A-1): a codex
+    # session may not act as the claude agent, before any dispatched run too.
+    status, said = _post(world["url"] + SESSION_ROUTE,
+                         {"corpus": world["st"].path, "runtime": "codex",
+                          "participant": named["participant"]},
+                         {"X-Mentis-Client": "1"})
+    assert status == 403 and "codex session may not act as it" in said["error"], said
     st, url = world["st"], world["url"]
     for who in (world["owner"], "@brian"):
         status, said = _post(url + SESSION_ROUTE,

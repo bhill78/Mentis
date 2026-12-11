@@ -205,9 +205,12 @@ def bindable_problem(cv, pid: str, runtime: str | None = None) -> str | None:
                     f"{ran_on or 'an unnamed runtime'}, not as the "
                     f"{own or 'one'} agent its sessions are, so a session may "
                     f"not act as it")
-    if runs and runtime and runtime != own:
-        return (f"{name} is the {own} agent Mentis runs and its sessions are; "
-                f"a {runtime} session may not act as it")
+    # ANOTHER RUNTIME IS ANOTHER AUTHOR (D2; release review A-1): once any
+    # session or run has acted as it, a session on a different runtime may not,
+    # whether or not Mentis has run it yet -- named or default alike.
+    if runtime and (started or runs) and runtime != own:
+        return (f"{name} is the {own or 'other'} agent its sessions and runs "
+                f"are; a {runtime} session may not act as it")
     for a in acts:
         if a.get("execution") and a["execution"] not in sessions \
                 and a["execution"] not in runs:
@@ -342,6 +345,27 @@ def not_default_words(alias: str | None, not_default: dict | None
     return (f"This session is {alias}, not this runtime and host's default "
             f"{not_default['default']}: {not_default['why']}. What each "
             f"recorded stays attributed as it was recorded.")
+
+
+def lineage(cv, pid: str | None) -> tuple[str, str] | None:
+    """`(runtime, host)` when `pid` is the DEFAULT Participant of one runtime on
+    one host -- `@<Runtime>-CLI-<HOST>` or a later `-<n>` of it -- as every one of
+    its session starts says; else None. Two such Participants with the same
+    lineage are the same agent under an identity that drifted (`-2`)."""
+    if not pid:
+        return None
+    pairs = {(a.get("runtime"), ((a.get("detail") or {}).get("host_claimed")))
+             for a in cv.corpus.operational(actor=pid, act="manual-session-started")}
+    if len(pairs) != 1:
+        return None
+    runtime, host = next(iter(pairs))
+    if not runtime:
+        return None
+    base = default_alias(runtime, host)
+    alias = cv.alias(pid) or ""
+    if alias != base and not re.fullmatch(re.escape(base) + r"-\d+", alias):
+        return None
+    return runtime, host_label(host)
 
 
 def is_session_participant(cv, pid: str | None) -> bool:

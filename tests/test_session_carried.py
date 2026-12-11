@@ -369,3 +369,46 @@ def test_under_a_request_it_does_not_carry_every_carried_op_is_refused(world):  
     for name in ("await_work", "record_verdict", "request_input"):
         status, said = op(name, expectation=theirs, verdict="pass", summary="s")
         assert status == 403, (name, said)
+
+
+def a_session_as(world, runtime, **extra):  # noqa: F811
+    status, grant = _post(world, SESSION_ROUTE,
+                          {"corpus": world["state"].path, "runtime": runtime,
+                           "host": "ALPHA", **extra},
+                          {"X-Mentis-Client": "1"})
+    assert status == 200, grant
+
+    def op(name, **args):
+        args.setdefault("op_key", f"k-{next(_keys)}")
+        return _post(world, "/api/worker",
+                     {"corpus": world["state"].path, "op": name, "args": args},
+                     {CAPABILITY_HEADER: grant["grant"]})
+    return grant, op
+
+
+def test_another_session_s_request_is_not_carried_by_an_unrelated_session(world):  # noqa: F811
+    """Release review A-1 (2026-12-11): any session could act under a request
+    any other session recorded. Only the same agent carries it: its own
+    Participant, or an earlier identity of the same runtime on the same host;
+    anyone else takes it up or is granted it."""
+    claude, claude_op = a_session_as(world, "claude")
+    _, request = recorded(world, claude_op)
+    theirs = request["expectation"]
+    _, codex_op = a_session_as(world, "codex")
+    for name, args in (("respond", {"text": "x"}),
+                       ("request_decision", {"question": "q?", "because": "b"}),
+                       ("await_work", {"expectation": theirs}),
+                       ("record_verdict", {"verdict": "pass", "summary": "s"}),
+                       ("read_artifact", {"ref": "adm-000000000000"}),
+                       ("return_artifact", {"bytes_b64": ""})):
+        got = boundary(codex_op(name, under=theirs, **args))
+        assert got[0] == "ownership", (name, got)
+    # The same agent under a drifted identity (`-2`) still carries it.
+    again, again_op = a_session_as(
+        world, "claude", participant=f"{claude['alias']}-2")
+    assert again["participant"] != claude["participant"]
+    status, said = again_op("respond", under=theirs, text="Still on it.")
+    assert status == 200, said
+    # Claude's own session does, of course.
+    status, said = claude_op("respond", under=theirs, text="Halfway.")
+    assert status == 200, said

@@ -72,7 +72,7 @@ pub(crate) const RENAMED: &str = "SELECT link_to FROM entry WHERE link_relation 
 /// actor (`+act` keeps the planner off the act index, whose run grows with the Brain).
 const RAN_AS: &str =
     "SELECT 1 FROM operational WHERE actor = ?1 AND +act = 'execution-started' LIMIT 1";
-/// Once it has runs: a run, or a session, on a runtime other than the one this session asks as
+/// A run, or a session, on a runtime other than the one this session asks as
 /// (`bindable_problem`'s own runtime: a run on another runtime, sessions on more than one, or
 /// this session on another). A run on its own runtime is the same author (D2).
 const RAN_ELSEWHERE: &str = "SELECT 1 FROM operational WHERE actor = ?1 \
@@ -257,7 +257,7 @@ fn runtime_label(runtime: &str) -> String {
 }
 
 /// `session_identity.default_alias(runtime, host)`, of a host already labelled.
-fn default_alias(runtime: &str, host: &str) -> String {
+pub(crate) fn default_alias(runtime: &str, host: &str) -> String {
     format!("@{}-CLI-{}", runtime_label(runtime), host)
 }
 
@@ -462,17 +462,18 @@ fn bindable(rec: &mut Rec<'_, '_>, pid: &str, runtime: &str) -> R<()> {
     if !about.starts_with(ABOUT) || entry.written_by.as_deref() != Some(WRITTEN_BY) {
         return fwd("a default not created for CLI sessions");
     }
+    // ANOTHER RUNTIME IS ANOTHER AUTHOR (D2; release review A-1): a session or a run on another
+    // runtime than this session's, whether or not Mentis has run it yet.
+    let _ = RAN_AS;
     let mut elsewhere = false;
-    if any(rec, RAN_AS, pid)? {
-        rec.tx.query(
-            RAN_ELSEWHERE,
-            &[Param::Text(pid), Param::Text(runtime)],
-            &mut |_| {
-                elsewhere = true;
-                Ok(Flow::Stop)
-            },
-        )?;
-    }
+    rec.tx.query(
+        RAN_ELSEWHERE,
+        &[Param::Text(pid), Param::Text(runtime)],
+        &mut |_| {
+            elsewhere = true;
+            Ok(Flow::Stop)
+        },
+    )?;
     if elsewhere || any(rec, FOREIGN, pid)? {
         return fwd("a default that has acted outside its sessions and its runs on this runtime");
     }

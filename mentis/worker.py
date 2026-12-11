@@ -6772,21 +6772,26 @@ def _taken_up_by(cv, expectation, actor) -> bool:
 
 def _session_side(cv, recorded_by, actor) -> bool:
     """Whether work `recorded_by` one hand-started session is carried by
-    `actor`, another.
+    `actor`.
 
-    CONTINUITY KEPT ACROSS WS-I's IDENTITIES. Every session used to be the one
-    @ManualSession, so work one session recorded was carried, continued and
-    closed by any later session, on any runtime -- that continuation is the
-    point of recording it (`record_outcome`). Sessions now have Participants of
-    their own; work recorded by any of them stays carryable by any of them,
-    exactly as before, and by nobody else."""
+    THE SAME AGENT ONLY (release review A-1, 2026-12-11). A session carries
+    what its own Participant recorded; what the shared @ManualSession recorded
+    before sessions had Participants of their own (any session continued it
+    then); and what an earlier identity of the same agent recorded -- the
+    default Participant of the same runtime on the same host, `-2` and the
+    like (`session_identity.lineage`). Another session's request is carried
+    only by taking it up or by the owner's grant (`_session_carries`)."""
     if not recorded_by or not actor:
         return False
     if recorded_by == actor:
         return True
-    from mentis.session_identity import is_session_participant
-    return (is_session_participant(cv, recorded_by)
-            and is_session_participant(cv, actor))
+    from mentis.session_identity import is_session_participant, lineage
+    if not is_session_participant(cv, actor):
+        return False
+    if cv.alias(recorded_by) == SESSION_PARTICIPANT:
+        return True
+    mine = lineage(cv, actor)
+    return mine is not None and mine == lineage(cv, recorded_by)
 
 
 def _session_carries(cv, expectation, actor) -> bool:

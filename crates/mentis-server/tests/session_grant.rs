@@ -292,7 +292,7 @@ fn what_the_job_forwards_writes_nothing() {
             "a default that has acted outside its sessions and its runs on this runtime",
         ),
         (
-            json!({"runtime": "LoadAgent5", "host": "hostA"}),
+            json!({"runtime": "LoadAgent6", "host": "hostB"}),
             None,
             "a former default Participant alias",
         ),

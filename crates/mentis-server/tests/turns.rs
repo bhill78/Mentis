@@ -6213,6 +6213,17 @@ fn a_session_posts_returns_reads_and_carries_work_as_python_does() {
             "op_key": "su10"})),
         (me.clone(), "record_verdict", json!({"under": plain, "verdict": "pass",
             "summary": "s", "op_key": "su11"})),
+        // ANOTHER SESSION'S REQUEST (release review A-1): a different session's Participant, not
+        // an earlier identity of the same agent, carries none of it.
+        (other.clone(), "respond", json!({"under": waiting, "text": "x", "op_key": "so1"})),
+        (other.clone(), "request_decision", {
+            let mut q = one_choice("so2");
+            q["under"] = json!(waiting);
+            q
+        }),
+        (other.clone(), "return_artifact", json!({"bytes_b64": "eA==", "under": waiting,
+            "op_key": "so3"})),
+        (other.clone(), "read_artifact", json!({"ref": mine, "under": waiting})),
     ]);
     drop(phase);
     drop(writer);

@@ -94,7 +94,7 @@ def seed(root):
     for key, runtime, host in (("load0", "LoadAgent0", "hostA"), ("claude", "claude", "hostA"),
                                ("codex", "codex", "hostB"), ("agent", "LoadAgent1", "hostA"),
                                ("carries", "LoadAgent2", "hostA"), ("away", "LoadAgent3", "hostA"),
-                               ("renamed", "LoadAgent5", "hostA"),
+                               ("renamed", "LoadAgent6", "hostB"),
                                ("ownrun", "LoadAgent7", "hostA"),
                                ("elsewhere", "LoadAgent8", "hostA")):
         got = start(runtime, host)
@@ -124,7 +124,9 @@ def seed(root):
     cv.record_act(actor=out["ownrun"], act="turn-said", execution=run, runtime="LoadAgent7")
     cv.record_act(actor=out["elsewhere"], act="execution-started",
                   execution="00000000-0000-4000-9000-000000000008", runtime="codex")
-    # Renamed to the default alias of LoadAgent6 on hostA: found by its current alias.
+    # Renamed to the default alias of LoadAgent6 on hostA: found by its current alias. It is the
+    # LoadAgent6 agent (its sessions were), so a LoadAgent6 session binds it (release review A-1:
+    # a session on another runtime would not); its old alias is a former default alias.
     cv.rename_participant(out["renamed"], "@LoadAgent6-CLI-hostA", by=owner)
     # Made by hand as a session Participant, under a lowercase alias.
     from mentis.session_identity import WRITTEN_BY, describe

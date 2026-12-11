@@ -37,7 +37,12 @@ const REQUEST_RECORDED: &str = "manual-session-request-recorded";
 const STARTED_A_SESSION: &str = "SELECT 1 FROM operational WHERE actor = ?1 \
      AND act = 'manual-session-started' LIMIT 1";
 
-pub const STATEMENTS: [&str; 4] = [STARTED_A_SESSION, OFFERS_NAMING, REF_MARK, OFFERS_AFTER];
+/// `session_identity.lineage`'s look: the runtime and claimed host of each of its session starts.
+const SESSION_STARTS: &str = "SELECT DISTINCT runtime, json_extract(detail, '$.host_claimed') \
+     FROM operational WHERE actor = ?1 AND act = 'manual-session-started'";
+
+pub const STATEMENTS: [&str; 5] =
+    [STARTED_A_SESSION, OFFERS_NAMING, REF_MARK, OFFERS_AFTER, SESSION_STARTS];
 
 /// `cv._is_kind(id, kind)` for a Kind other than Participant.
 pub(crate) fn is_kind(rec: &mut Rec<'_, '_>, id: &str, kind: &str) -> R<bool> {
@@ -64,7 +69,46 @@ fn is_session_participant(rec: &mut Rec<'_, '_>, pid: &str) -> R<bool> {
     Ok(any)
 }
 
-/// `_session_side(cv, recorded_by, actor)`: work one session recorded is carried by any of them.
+/// `session_identity.lineage(cv, pid)`: `(runtime, host label)` when `pid` is the default
+/// Participant of one runtime on one host (or a later `-<n>` of it), as every session start says.
+/// A start that claimed no host is labelled by this machine's name in Python: forwarded.
+fn lineage(rec: &mut Rec<'_, '_>, pid: &str) -> R<Option<(String, String)>> {
+    let mut pairs: Vec<(Option<String>, Option<String>)> = Vec::new();
+    rec.tx.query(SESSION_STARTS, &[Param::Text(pid)], &mut |row| {
+        pairs.push((
+            row.value(0)?.text().map(str::to_owned),
+            row.value(1)?.text().map(str::to_owned),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    if pairs.len() != 1 {
+        return Ok(None);
+    }
+    let (Some(runtime), host) = pairs.pop().unwrap() else {
+        return Ok(None);
+    };
+    let Some(host) = host else {
+        return fwd("a session start that claimed no host");
+    };
+    if !runtime.is_ascii() || !host.is_ascii() {
+        return fwd("a runtime or host label that is not ASCII");
+    }
+    let label = crate::session_grant::host_label(&host);
+    let base = crate::session_grant::default_alias(&runtime, &label);
+    let name = alias(rec, pid)?;
+    let drifted = name
+        .strip_prefix(base.as_str())
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if name != base && !drifted {
+        return Ok(None);
+    }
+    Ok(Some((runtime, label)))
+}
+
+/// `_session_side(cv, recorded_by, actor)`: the same agent only (release review A-1) -- its own
+/// Participant, the shared @ManualSession of before, or an earlier identity of the same runtime
+/// on the same host (`lineage`).
 pub(crate) fn session_side(rec: &mut Rec<'_, '_>, recorded_by: Option<&str>, actor: &str) -> R<bool> {
     let Some(by) = recorded_by.filter(|b| !b.is_empty()) else {
         return Ok(false);
@@ -75,7 +119,16 @@ pub(crate) fn session_side(rec: &mut Rec<'_, '_>, recorded_by: Option<&str>, act
     if by == actor {
         return Ok(true);
     }
-    Ok(is_session_participant(rec, by)? && is_session_participant(rec, actor)?)
+    if !is_session_participant(rec, actor)? {
+        return Ok(false);
+    }
+    if alias(rec, by)? == SESSION_PARTICIPANT {
+        return Ok(true);
+    }
+    let Some(mine) = lineage(rec, actor)? else {
+        return Ok(false);
+    };
+    Ok(lineage(rec, by)? == Some(mine))
 }
 
 /// A park that holds a request (`parked_over`'s answer, as far as its refusal reads it).
