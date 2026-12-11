@@ -23,6 +23,9 @@ const ASSIGNED: &str = "expectation-assigned";
 const REASSIGNED: &str = "work-reassigned";
 const RETRIED: &str = "work-retried";
 const RUNTIME_BOUND: &str = "runtime-bound";
+/// `dispatch.CLI_RUNTIME_SOURCE`: a CLI Participant's own runtime, bound because it is who that
+/// Participant is (D2).
+pub(crate) const CLI_RUNTIME_SOURCE: &str = "participant-runtime";
 const ROUTED: &str = "agent-request-routed";
 pub const ENTRIES_OF_KIND: &str =
     "SELECT id FROM entry WHERE +family = 'entry' AND def_name = ?1 ORDER BY seq";
@@ -195,6 +198,9 @@ pub struct Authored {
     /// (`lineage::required_refusal`, delivery correction A-4), checked at every start and
     /// continuation.
     pub required_missing: Option<String>,
+    /// Why the run must not start as this Participant: a CLI Participant bound or defaulted to a
+    /// runtime that is not its own, or with none of its own (D2, `session_identity.dispatch_refusal`).
+    pub cli_refused: Option<String>,
     /// Where the run executes and how it reaches Mentis (delivery correction A1/R2), as its
     /// "# What this run may do" says: set by the hand-off once the node is selected, empty until
     /// then (the authority section then says the place is not known).
@@ -557,7 +563,7 @@ fn read_in(
             unique.push(item);
         }
     }
-    let (runtime, mut runtime_source, runtime_binding, runtime_declaration) =
+    let (mut runtime, mut runtime_source, runtime_binding, runtime_declaration) =
         runtime_binding(&children, constraints.as_ref(), expectation)?;
     let ReviewSignal {
         review,
@@ -566,7 +572,7 @@ fn read_in(
         avoid_participant: _,
         default_yields: review_default_yields,
     } = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
-    let runtime_default = if runtime.is_none() {
+    let mut runtime_default = if runtime.is_none() {
         runtime_default(&mut rec, &participant)?
     } else {
         None
@@ -576,6 +582,40 @@ fn read_in(
         .is_some_and(|declared| declared.runtime.is_none())
     {
         runtime_source = Some("declared-auto".into());
+    }
+    // A CLI PARTICIPANT RUNS ON ITS OWN RUNTIME, OR NOT AT ALL (D2, 2026-12-11;
+    // `dispatch._dispatch`, `session_identity.dispatch_refusal`): bound to nothing else, it is bound
+    // to the runtime its sessions are (`participant-runtime`, never a preference capacity moves);
+    // bound or defaulted to another, or with no runtime of its own (@ManualSession), its start is
+    // refused before anything is selected.
+    let mut cli_refused = None;
+    if let Some(own) =
+        crate::session_grant::cli_runtime(&mut rec, &participant).map_err(policy_read)?
+    {
+        let other = runtime.clone().or_else(|| {
+            runtime_default
+                .as_ref()
+                .and_then(|declared| declared.runtime.clone())
+        });
+        match own {
+            Some(own) if other.as_ref().is_none_or(|other| *other == own) => {
+                if runtime.is_none() {
+                    runtime = Some(own);
+                    runtime_source = Some(CLI_RUNTIME_SOURCE.into());
+                    runtime_default = None;
+                }
+            }
+            own => {
+                let name = crate::contribute::alias(&mut rec, &participant).map_err(policy_read)?;
+                let name = if name.is_empty() { participant.clone() } else { name };
+                let (why, _, _) = crate::session_grant::not_dispatchable(
+                    &name,
+                    other.as_deref(),
+                    own.as_deref(),
+                );
+                cli_refused = Some(why);
+            }
+        }
     }
     let authority = authority_for_start(&mut rec, expectation).map_err(policy_read)?;
     let follow_up_note = follow_up_note(&mut rec, expectation)?;
@@ -697,6 +737,7 @@ fn read_in(
         above,
         runs_on: String::new(),
         required_missing,
+        cli_refused,
         offered,
         offered_refs,
         noted,

@@ -113,6 +113,7 @@ fn runtime_binds(source: &str) -> &'static str {
         "participant-default" => "preference",
         "continued" => "continued-bound",
         "reassigned" => "reassigned-bound",
+        super::admission::CLI_RUNTIME_SOURCE => "participant-bound",
         _ => "carrier-bound",
     }
 }

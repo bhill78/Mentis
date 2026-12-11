@@ -31,7 +31,7 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
 use mentis_record::{Flow, Param};
 use serde_json::{Map, Value};
 
-use crate::artifacts::{Act, R, Rec, fwd, json_col, text_col};
+use crate::artifacts::{R, Rec, fwd, json_col, text_col};
 use crate::leases::{Answer, Forward};
 
 /// `worker.SESSION_SCOPE`.
@@ -72,50 +72,42 @@ pub(crate) const RENAMED: &str = "SELECT link_to FROM entry WHERE link_relation 
 /// actor (`+act` keeps the planner off the act index, whose run grows with the Brain).
 const RAN_AS: &str =
     "SELECT 1 FROM operational WHERE actor = ?1 AND +act = 'execution-started' LIMIT 1";
-/// An act of this Participant in an execution none of its sessions started.
+/// Once it has runs: a run, or a session, on a runtime other than the one this session asks as
+/// (`bindable_problem`'s own runtime: a run on another runtime, sessions on more than one, or
+/// this session on another). A run on its own runtime is the same author (D2).
+const RAN_ELSEWHERE: &str = "SELECT 1 FROM operational WHERE actor = ?1 \
+     AND +act IN ('execution-started', 'manual-session-started') AND runtime IS NOT ?2 LIMIT 1";
+/// An act of this Participant in an execution none of its sessions or runs started.
 const FOREIGN: &str = "SELECT 1 FROM operational AS a WHERE a.actor = ?1 \
      AND a.execution IS NOT NULL AND a.execution <> '' AND NOT EXISTS (SELECT 1 FROM operational \
      AS s WHERE s.execution = a.execution AND s.actor = ?1 \
-     AND s.act IN ('manual-session-started', 'manual-session-renewed')) LIMIT 1";
+     AND s.act IN ('manual-session-started', 'manual-session-renewed', 'execution-started')) \
+     LIMIT 1";
 /// A `runtime-default` declaration naming this Participant, standing or not.
 const DEFAULTED: &str = "SELECT 1 FROM entry WHERE def_name = 'runtime-default' \
      AND family = 'entry' AND json_extract(body, '$.participant') = ?1 LIMIT 1";
 /// A designation from this Participant (`designated-as`, `carries-intake`), standing or not.
 const DESIGNATED: &str = "SELECT 1 FROM entry WHERE link_from = ?1 \
      AND link_relation IN ('designated-as', 'carries-intake') LIMIT 1";
-/// Where the reference index stands, and where the record does: the index answers "which acts
-/// name this in their `about`" only when it has caught up with every act.
-const REF_MARK: &str = "SELECT op_seq FROM ref_index_mark WHERE one = 1";
-const OP_TOP: &str = "SELECT max(seq) FROM operational";
-/// The expectations and assignments naming this in their `about` (`act_refs`' `act:<act>`).
-const REFS_TO: &str = "SELECT src, kind FROM ref_index WHERE target = ?1 \
-     AND kind IN ('act:expectation-recorded', 'act:expectation-assigned') ORDER BY src";
-/// `operational(act="expectation-recorded", about=pid)`, before the exact check: where the
-/// reference index is behind.
-const EXPECTED_OF: &str = "SELECT id, actor, about FROM operational \
-     WHERE act = 'expectation-recorded' AND instr(about, ?1) > 0 ORDER BY seq";
-/// `operational(act="expectation-assigned", about=pid)`, before the exact check.
-const ASSIGNED_TO: &str = "SELECT caused_by, about FROM operational \
-     WHERE act = 'expectation-assigned' AND instr(about, ?1) > 0 ORDER BY seq";
+/// The runtimes this Participant's sessions were started on (`session_identity.own_runtime`).
+const SESSION_RUNTIMES: &str = "SELECT DISTINCT runtime FROM operational WHERE actor = ?1 \
+     AND +act = 'manual-session-started'";
 /// `history(execution=continues)`: what a renewal is judged by.
 const OF_EXECUTION: &str =
     "SELECT act, actor, runtime FROM operational WHERE execution = ?1 ORDER BY seq";
 
 /// Every statement this module runs itself (the rest are `artifacts::STATEMENTS`, `turns::OWNER`
 /// and `mentis-rules`' presented-version reads).
-pub const STATEMENTS: [&str; 13] = [
+pub const STATEMENTS: [&str; 10] = [
     PARTICIPANTS,
-    REF_MARK,
-    OP_TOP,
-    REFS_TO,
+    SESSION_RUNTIMES,
+    RAN_AS,
     LATER,
     RENAMED,
-    RAN_AS,
+    RAN_ELSEWHERE,
     FOREIGN,
     DEFAULTED,
     DESIGNATED,
-    EXPECTED_OF,
-    ASSIGNED_TO,
     OF_EXECUTION,
 ];
 
@@ -376,6 +368,75 @@ pub(crate) fn participants(rec: &mut Rec<'_, '_>) -> R<Vec<Named>> {
     Ok(out)
 }
 
+/// `session_identity.WRITTEN_BY`'s Participant, or the shared `worker.SESSION_PARTICIPANT`.
+const SESSION_PARTICIPANT: &str = "@ManualSession";
+
+/// What Mentis may run a Participant as (`session_identity.dispatch_refusal`, D2): `None` when it
+/// is no CLI Participant (`is_cli_participant`: an entry this route wrote, as stored, or the
+/// shared @ManualSession); else `Some(own)`, its own runtime (`own_runtime`: the one runtime its
+/// sessions were started on), `Some(None)` when it has none -- the only runtime it may run on, or
+/// none at all.
+pub(crate) fn cli_runtime(rec: &mut Rec<'_, '_>, pid: &str) -> R<Option<Option<String>>> {
+    let Some(entry) = rec.entry(pid)? else {
+        return Ok(None);
+    };
+    let text = |key: &str| match entry.body.get(key) {
+        Some(Py::Str(t)) => t.clone(),
+        _ => String::new(),
+    };
+    let shared = text("alias") == SESSION_PARTICIPANT;
+    if !shared
+        && !(text("about").starts_with(ABOUT) && entry.written_by.as_deref() == Some(WRITTEN_BY))
+    {
+        return Ok(None);
+    }
+    if shared {
+        return Ok(Some(None));
+    }
+    let mut runtimes: Vec<Option<String>> = Vec::new();
+    rec.tx
+        .query(SESSION_RUNTIMES, &[Param::Text(pid)], &mut |row| {
+            runtimes.push(text_col(row, 0)?);
+            Ok(Flow::Continue)
+        })?;
+    Ok(Some(match runtimes.as_slice() {
+        [Some(one)] if !one.is_empty() => Some(one.clone()),
+        _ => None,
+    }))
+}
+
+/// `session_identity.not_dispatchable(cv, pid, runtime=, own=)`'s words: `(why, recovery, who)`.
+pub(crate) fn not_dispatchable(
+    name: &str,
+    runtime: Option<&str>,
+    own: Option<&str>,
+) -> (String, Vec<String>, String) {
+    let (why, recovery) = match (own, runtime) {
+        (Some(own), Some(runtime)) if runtime != own => (
+            format!(
+                "{name} is the {own} agent its sessions are: running it on {runtime} would \
+                 record another runtime's work as its own"
+            ),
+            vec![
+                format!("run it on its own runtime, {own} (name no runtime, or name {own})"),
+                format!("address, or delegate to, another participant for work on {runtime}"),
+            ],
+        ),
+        _ => (
+            format!(
+                "{name} names independently launched CLI sessions on no one runtime of its own, \
+                 so Mentis cannot run it as itself"
+            ),
+            vec![
+                "address, or delegate to, an agent participant instead".into(),
+                "say in the Conversation what the CLI session should do; its next session reads it"
+                    .into(),
+            ],
+        ),
+    };
+    (why, recovery, "the owner, by addressing another participant".into())
+}
+
 fn any(rec: &mut Rec<'_, '_>, sql: &'static str, key: &str) -> R<bool> {
     let mut found = false;
     rec.tx.query(sql, &[Param::Text(key)], &mut |_| {
@@ -385,136 +446,12 @@ fn any(rec: &mut Rec<'_, '_>, sql: &'static str, key: &str) -> R<bool> {
     Ok(found)
 }
 
-/// `about` as stored, when it is a list of text; anything else forwards.
-fn about_of(about: Py) -> R<Vec<String>> {
-    match about {
-        Py::None => Ok(Vec::new()),
-        Py::List(items) => items
-            .into_iter()
-            .map(|i| match i {
-                Py::Str(s) => Ok(s),
-                _ => fwd("an act whose `about` isn't text"),
-            })
-            .collect(),
-        _ => fwd("an act whose `about` isn't a list"),
-    }
-}
-
-/// Whether the reference index holds every act (its mark at the record's last act).
-fn index_current(rec: &mut Rec<'_, '_>) -> R<bool> {
-    let (mut mark, mut top) = (None, None);
-    rec.tx.query(REF_MARK, &[], &mut |row| {
-        mark = row.value(0)?.integer();
-        Ok(Flow::Stop)
-    })?;
-    rec.tx.query(OP_TOP, &[], &mut |row| {
-        top = row.value(0)?.integer();
-        Ok(Flow::Stop)
-    })?;
-    Ok(matches!((mark, top), (Some(m), Some(t)) if m >= t) || (mark.is_some() && top.is_none()))
-}
-
-/// `session_identity._carries_for_another(cv, pid)`: an expectation somebody else recorded that
-/// `pid` carries now, by `_carriers`' rule (the latest assignment's `about[0]`, else its own).
-fn carries_for_another(rec: &mut Rec<'_, '_>, pid: &str) -> R<bool> {
-    let quoted = Value::String(pid.to_owned()).to_string();
-    let mut rows: Vec<(String, Option<String>, Py)> = Vec::new();
-    let mut parents: Vec<(Option<String>, Py)> = Vec::new();
-    let mut odd = false;
-    if index_current(rec)? {
-        // By the reference index: what names `pid`, read by `pid`.
-        let mut refs: Vec<(String, String)> = Vec::new();
-        rec.tx.query(REFS_TO, &[Param::Text(pid)], &mut |row| {
-            if let (Some(src), Some(kind)) = (text_col(row, 0)?, text_col(row, 1)?) {
-                refs.push((src, kind));
-            }
-            Ok(Flow::Continue)
-        })?;
-        for (src, kind) in refs {
-            let Some(a) = rec.act(Some(&src))? else {
-                return fwd("a reference to an act that isn't there");
-            };
-            if kind == "act:expectation-recorded" && a.is(crate::turns::EXPECTATION) {
-                rows.push((a.id.clone(), a.actor.clone(), a.about.clone()));
-            } else if kind == "act:expectation-assigned" && a.is("expectation-assigned") {
-                parents.push((a.caused_by.clone(), a.about.clone()));
-            }
-        }
-    } else {
-        rec.tx
-            .query(EXPECTED_OF, &[Param::Text(&quoted)], &mut |row| {
-                let (Some(id), Some(about)) = (text_col(row, 0)?, json_col(row, 2)?) else {
-                    odd = true;
-                    return Ok(Flow::Stop);
-                };
-                rows.push((id, text_col(row, 1)?, about));
-                Ok(Flow::Continue)
-            })?;
-        rec.tx
-            .query(ASSIGNED_TO, &[Param::Text(&quoted)], &mut |row| {
-                let Some(about) = json_col(row, 1)? else {
-                    odd = true;
-                    return Ok(Flow::Stop);
-                };
-                parents.push((text_col(row, 0)?, about));
-                Ok(Flow::Continue)
-            })?;
-    }
-    if odd {
-        return fwd("an act this can't read");
-    }
-    let mut candidates: Vec<Act> = Vec::new();
-    for (id, _, about) in rows {
-        if about_of(about)?.iter().any(|a| a == pid)
-            && let Some(e) = rec.expectation(Some(&id))?
-        {
-            candidates.push(e);
-        }
-    }
-    for (parent, about) in parents {
-        if !about_of(about)?.iter().any(|a| a == pid) {
-            continue;
-        }
-        let Some(parent) = parent.filter(|p| !p.is_empty()) else {
-            continue;
-        };
-        if candidates.iter().any(|c| c.id == parent) {
-            continue;
-        }
-        if let Some(e) = rec.expectation(Some(&parent))? {
-            candidates.push(e);
-        }
-    }
-    for e in candidates {
-        if e.actor.as_deref().is_none_or(|a| a == pid) {
-            continue;
-        }
-        let mut assigned: Vec<Act> = rec
-            .children(&e.id)?
-            .into_iter()
-            .filter(|a| a.is("expectation-assigned") && a.about.truthy())
-            .collect();
-        // `sorted(..., key=at)`: stable, so equal times keep write order.
-        assigned.sort_by(|x, y| x.at.partial_cmp(&y.at).unwrap_or(std::cmp::Ordering::Equal));
-        if assigned.iter().any(|a| a.at.is_nan()) {
-            return fwd("an assignment whose `at` isn't a number");
-        }
-        let carrier = match assigned.last() {
-            Some(a) => a.about_first()?.cloned(),
-            None => e.about_first()?.cloned(),
-        };
-        if carrier.as_ref().and_then(Py::as_str) == Some(pid) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether `bindable_problem(cv, pid)` is certainly None. Every reason it gives is the record's:
-/// the entry this route wrote, nothing but its own sessions acting as it, no default runtime, no
-/// Persona or intake designation, no work of somebody else's that it carries. A reason that
-/// would refuse, or one only Python reads whole, forwards.
-fn bindable(rec: &mut Rec<'_, '_>, pid: &str) -> R<()> {
+/// Whether `bindable_problem(cv, pid, runtime)` is certainly None. Every reason it gives is the
+/// record's: the entry this route wrote, nothing but its own sessions and its own runs on this
+/// runtime acting as it, no default runtime, no Persona or intake designation. A reason that
+/// would refuse, or one only Python reads whole (a default runtime, which binds only when it is
+/// its own), forwards. Work addressed to it is no reason (D2, 2026-12-11).
+fn bindable(rec: &mut Rec<'_, '_>, pid: &str, runtime: &str) -> R<()> {
     let Some(entry) = rec.entry(pid)? else {
         return fwd("a default that is not an entry");
     };
@@ -525,17 +462,25 @@ fn bindable(rec: &mut Rec<'_, '_>, pid: &str) -> R<()> {
     if !about.starts_with(ABOUT) || entry.written_by.as_deref() != Some(WRITTEN_BY) {
         return fwd("a default not created for CLI sessions");
     }
-    if any(rec, RAN_AS, pid)? || any(rec, FOREIGN, pid)? {
-        return fwd("a default that has acted outside its sessions");
+    let mut elsewhere = false;
+    if any(rec, RAN_AS, pid)? {
+        rec.tx.query(
+            RAN_ELSEWHERE,
+            &[Param::Text(pid), Param::Text(runtime)],
+            &mut |_| {
+                elsewhere = true;
+                Ok(Flow::Stop)
+            },
+        )?;
+    }
+    if elsewhere || any(rec, FOREIGN, pid)? {
+        return fwd("a default that has acted outside its sessions and its runs on this runtime");
     }
     if any(rec, DEFAULTED, pid)? {
         return fwd("a default with a runtime declared");
     }
     if any(rec, DESIGNATED, pid)? {
         return fwd("a default with a designation");
-    }
-    if carries_for_another(rec, pid)? {
-        return fwd("a default carrying somebody else's work");
     }
     Ok(())
 }
@@ -578,6 +523,13 @@ fn resolve(
                         return fwd("a Brain without the Participant Kind");
                     };
                     let pid = (world.new_id)("ent");
+                    // WHAT THE ATTRIBUTION MEANS HERE (D2 g): the record has no system or service
+                    // origin, so this entry keeps the shape of every directly created Participant
+                    // (`create_and_establish`): `attributed_to` and `origin` `human` say it was
+                    // established on the owner's trusted session route -- entry-establishment
+                    // provenance -- not that the Participant is a person. What it is, `about` (an
+                    // independently launched CLI agent) and `written_by` (`WRITTEN_BY`) say, and
+                    // they are what every identity check reads. Python writes the same.
                     let written_by = Some(WRITTEN_BY.to_owned());
                     let about = format!(
                         "{ABOUT}: {} CLI · {host}. Created on first use; each session is its own execution.",
@@ -617,7 +569,7 @@ fn resolve(
     if crate::turns::owner(rec)?.as_deref() == Some(pid.as_str()) {
         return fwd("the owner's Participant as a default");
     }
-    bindable(rec, &pid)?;
+    bindable(rec, &pid, runtime)?;
     // `refuse_reserved(pid)`: its current alias, spelled as a name may be and not a runtime's.
     let now = crate::contribute::alias(rec, &pid)?;
     if !now.is_ascii() || alias_problem(&now) || reserved(&now) {

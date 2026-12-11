@@ -111,6 +111,10 @@ fn served(ids: &Value) -> Vec<Value> {
         json!({"runtime": "LoadAgent0", "host": "hostA",
                "continues": "00000000-0000-4000-8000-000000001001"}),
         json!({"runtime": "LoadAgent0", "host": "hostA", "unknown": [1, 2]}),
+        // work the owner assigned it: never a reason (D2)
+        json!({"runtime": "LoadAgent2", "host": "hostA"}),
+        // Mentis ran it on its own runtime: the same author (D2)
+        json!({"runtime": "LoadAgent7", "host": "hostA"}),
     ];
     let mut steps: Vec<Value> = bodies
         .into_iter()
@@ -283,9 +287,9 @@ fn what_the_job_forwards_writes_nothing() {
             "a default with a runtime declared",
         ),
         (
-            json!({"runtime": "LoadAgent2", "host": "hostA"}),
+            json!({"runtime": "LoadAgent8", "host": "hostA"}),
             None,
-            "a default carrying somebody else's work",
+            "a default that has acted outside its sessions and its runs on this runtime",
         ),
         (
             json!({"runtime": "LoadAgent5", "host": "hostA"}),
@@ -435,10 +439,10 @@ fn sixteen_sessions_asking_at_once_are_each_granted_once() {
 }
 
 #[test]
-fn a_reference_index_behind_the_record_is_not_believed() {
-    // The carried-work check reads the reference index only when its mark is at the record's last
-    // act; behind it, the acts themselves are read. Either way the same Participants are bindable.
-    let (base, _) = seeded("index-behind");
+fn work_assigned_to_a_default_is_granted_whatever_the_reference_index_says() {
+    // D2: receiving work never makes a CLI Participant unbindable, so nothing here reads who
+    // carries what -- a reference index behind the record changes no answer.
+    let (base, ids) = seeded("index-behind");
     let lowered = python()
         .arg("-c")
         .arg(
@@ -454,21 +458,16 @@ fn a_reference_index_behind_the_record_is_not_believed() {
         String::from_utf8_lossy(&lowered.stderr)
     );
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let (carries, _) = rust_answer(
-        &writer,
-        &step(300, json!({"runtime": "LoadAgent2", "host": "hostA"})),
-        None,
-    );
-    assert_eq!(
-        carries["forwarded"],
-        json!("a default carrying somebody else's work")
-    );
-    let (away, _) = rust_answer(
-        &writer,
-        &step(301, json!({"runtime": "LoadAgent3", "host": "hostA"})),
-        None,
-    );
-    assert_eq!(away["status"], json!(200), "{away}");
+    for (n, runtime, key) in [(300, "LoadAgent2", "carries"), (301, "LoadAgent3", "away")] {
+        let (got, adopted) = rust_answer(
+            &writer,
+            &step(n, json!({"runtime": runtime, "host": "hostA"})),
+            None,
+        );
+        assert_eq!(got["status"], json!(200), "{got}");
+        assert_eq!(got["body"]["participant"], ids[key], "{got}");
+        assert_eq!(adopted.len(), 1);
+    }
     drop(writer);
     task.join();
 }

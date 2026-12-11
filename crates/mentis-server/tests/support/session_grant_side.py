@@ -7,7 +7,8 @@
 `seed` makes, through the route itself and Mentis's own writers, the Participants a session's
 grant is resolved against: an owner; defaults created by the route on first use (one renamed to
 another runtime's default alias, one given a default runtime, one carrying work the owner
-assigned it, one whose recorded work was reassigned away); one made by hand under a lowercase
+assigned it, one whose recorded work was reassigned away, one Mentis ran on its own runtime and
+one it ran on another (D2)); one made by hand under a lowercase
 alias; and sessions to renew: live, ended, and one started on another runtime.
 
 `run` answers each step as `_api` does: `_routes`' value, or the status and body its `except`
@@ -93,7 +94,9 @@ def seed(root):
     for key, runtime, host in (("load0", "LoadAgent0", "hostA"), ("claude", "claude", "hostA"),
                                ("codex", "codex", "hostB"), ("agent", "LoadAgent1", "hostA"),
                                ("carries", "LoadAgent2", "hostA"), ("away", "LoadAgent3", "hostA"),
-                               ("renamed", "LoadAgent5", "hostA")):
+                               ("renamed", "LoadAgent5", "hostA"),
+                               ("ownrun", "LoadAgent7", "hostA"),
+                               ("elsewhere", "LoadAgent8", "hostA")):
         got = start(runtime, host)
         out[key] = got["participant"]
         out[key + "_exe"] = got["execution"]
@@ -114,6 +117,13 @@ def seed(root):
     cv.assign(e1, out["carries"], by=owner)
     e2 = cv.expect(t, of=out["away"], kind="result", by=owner)
     cv.assign(e2, owner, by=owner)
+    # Run by Mentis on its own runtime (the same author, D2), and on another (somebody else).
+    run = "00000000-0000-4000-9000-000000000007"
+    cv.record_act(actor=out["ownrun"], act="execution-started", execution=run,
+                  runtime="LoadAgent7")
+    cv.record_act(actor=out["ownrun"], act="turn-said", execution=run, runtime="LoadAgent7")
+    cv.record_act(actor=out["elsewhere"], act="execution-started",
+                  execution="00000000-0000-4000-9000-000000000008", runtime="codex")
     # Renamed to the default alias of LoadAgent6 on hostA: found by its current alias.
     cv.rename_participant(out["renamed"], "@LoadAgent6-CLI-hostA", by=owner)
     # Made by hand as a session Participant, under a lowercase alias.

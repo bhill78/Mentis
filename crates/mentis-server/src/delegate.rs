@@ -31,9 +31,6 @@ const MAX_REFERENCES: usize = 20;
 const SESSION_PARTICIPANT: &str = "@ManualSession";
 /// `bootstrap.baseline.OWNER_ABOUT`.
 const OWNER_ABOUT: &str = "the owner";
-/// `session_identity.ABOUT` and `WRITTEN_BY`.
-const CLI_ABOUT: &str = "an independently launched CLI agent";
-const CLI_WRITTEN_BY: &str = "mentis/manual-session";
 /// `sorted(c.value for c in Capability)`.
 const CAPABILITIES: [&str; 18] = [
     "build_ui",
@@ -868,30 +865,21 @@ pub(crate) fn delegate(
             Some(_) => fwd("a Participant described by something that isn't text"),
         }
     };
-    let stored_about = text_of(&them.body, "about")?;
-    let stored_alias = text_of(&them.body, "alias")?;
     let presented = rec.presented_body(&target)?.unwrap_or_else(|| them.body.clone());
     let about = text_of(&presented, "about")?;
     let about = about.as_str();
-    // Not to a CLI-session Participant: it is not an agent Mentis runs.
-    if (stored_about.starts_with(CLI_ABOUT) && them.written_by.as_deref() == Some(CLI_WRITTEN_BY))
-        || stored_alias == SESSION_PARTICIPANT
-    {
-        let name = if alias.is_empty() { &target } else { &alias };
-        return Ok(structured(
-            "delegate",
-            "ownership",
-            format!(
-                "{name} names independently launched CLI sessions, not an agent Mentis runs: \
-                 starting a runtime as it would record that run's work as those sessions'"
-            ),
-            vec![
-                "address, or delegate to, an agent participant instead".into(),
-                "say in the Conversation what the CLI session should do; its next session reads it"
-                    .into(),
-            ],
-            Some("the owner, by addressing an agent participant".into()),
-        ));
+    // A CLI PARTICIPANT ONLY ON ITS OWN RUNTIME (D2, `session_identity.dispatch_refusal`): its run
+    // is bound to that runtime when it starts (native admission); naming another, or delegating
+    // to one with no runtime of its own (@ManualSession), is refused here.
+    if let Some(own) = crate::session_grant::cli_runtime(rec, &target)? {
+        let named = stripped(args, "runtime")?;
+        let named = Some(named.as_str()).filter(|n| !n.is_empty());
+        if own.is_none() || named.is_some_and(|n| Some(n) != own.as_deref()) {
+            let name = if alias.is_empty() { &target } else { &alias };
+            let (why, recovery, who) =
+                crate::session_grant::not_dispatchable(name, named, own.as_deref());
+            return Ok(structured("delegate", "ownership", why, recovery, Some(who)));
+        }
     }
     // Not back at the person who asked. A finding the owner chose to pursue was asked for by
     // whoever chose it; one pursued under the owner's follow-up permission, by whoever asked for
