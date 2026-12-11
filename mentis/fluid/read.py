@@ -126,6 +126,19 @@ def _limit(raw, default, most):
     return min(n, most)
 
 
+def _offset(raw) -> int:
+    """Where a page of a stably ordered list starts: 0, or a whole number."""
+    if raw in (None, ""):
+        return 0
+    try:
+        n = int(raw)
+    except ValueError:
+        raise BadRequest(f"offset is a number, not {raw!r}")
+    if n < 0:
+        raise BadRequest("offset is at least 0")
+    return n
+
+
 def _ids(raw, name="ids") -> list[str]:
     ids = list(dict.fromkeys(t.strip() for t in (raw or "").split(",")
                              if t.strip()))
@@ -589,7 +602,7 @@ def needs_you_in(cv, cids) -> dict:
     return out
 
 
-def participants(cv, *, q=None, limit, runtimes=False) -> dict:
+def participants(cv, *, q=None, limit, runtimes=False, offset=0) -> dict:
     """`GET /fluid/api/participants[?q=]`: the names a post can be addressed
     to, for the composer's `@` (F2), and who the owner is, as the baseline
     identifies them -- None where the record names nobody. The composer
@@ -601,7 +614,11 @@ def participants(cv, *, q=None, limit, runtimes=False) -> dict:
     `runtimes` (`&runtimes=1`, stage 1c, ADDITIVE): each returned name also
     says what runs its work when the work names none -- `default_runtime`
     and `runtime_mode`, by the rule `/api/participants` gives them -- read
-    once for the rows returned."""
+    once for the rows returned.
+
+    PAGED, NEVER SILENTLY CUT: Participants stand in the order they were
+    written, so `offset` is a stable page start, and `next_offset` -- present
+    only when matches lie past this page -- is where the next page starts."""
     from mentis.operational.work_overview import owner_of
     want = (q or "").strip().lower().lstrip("@")
     rows = [{"id": p["id"], "alias": p["body"].get("alias"),
@@ -610,7 +627,7 @@ def participants(cv, *, q=None, limit, runtimes=False) -> dict:
     if want:
         rows = [r for r in rows
                 if want in (r["alias"] or "").lower().lstrip("@")]
-    out = rows[:limit]
+    out = rows[offset:offset + limit]
     if runtimes and out:
         declared = cv.runtime_defaults_now()
         for r in out:
@@ -618,8 +635,11 @@ def participants(cv, *, q=None, limit, runtimes=False) -> dict:
             r["default_runtime"] = d["runtime"] if d else None
             r["runtime_mode"] = ("undeclared" if d is None else
                                  "default" if d["runtime"] else "auto")
+    more = offset + len(out) < len(rows)
     return {"participants": out, "matched": len(rows),
-            "limit": limit, "me": owner_of(cv)}
+            "limit": limit, "me": owner_of(cv),
+            **({"offset": offset} if offset else {}),
+            **({"next_offset": offset + len(out)} if more else {})}
 
 
 def topics(cv, *, q=None, limit) -> dict:

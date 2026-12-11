@@ -22,6 +22,8 @@ use mentis_ops::capabilities::Capabilities;
 use mentis_ops::governed::{Governed, GovernedArgs, GovernedPage};
 use mentis_ops::history::{History, HistoryArgs};
 use mentis_ops::kinds::{Kinds, KindsArgs};
+use mentis_ops::lists::{DIRECTORY_MOST, DIRECTORY_PAGE, DirectoryArgs, ParticipantDirectory};
+use mentis_ops::window::collections::PyRow;
 use mentis_ops::owner_decisions::{OwnerDecisions, OwnerDecisionsArgs};
 use mentis_ops::resolve::{Resolve, ResolveArgs, Resolved, Shape};
 use mentis_ops::set_changes::{SetChanges, SetChangesArgs};
@@ -34,13 +36,14 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 /// What this door may answer. Anything else forwards.
-pub const MOVED: [&str; 6] = [
+pub const MOVED: [&str; 7] = [
     "kinds",
     "capabilities",
     "history",
     "owner_decisions",
     "governed",
     "resolve",
+    "participants",
 ];
 
 /// `worker.PAGE`, the door's default where Fluid's route takes the register's.
@@ -116,6 +119,7 @@ pub fn read_with(
             "owner_decisions" => owner_decisions(args, record),
             "governed" => governed(args, record),
             "resolve" => resolve(args, record, window),
+            "participants" => participants(args, record),
             _ => Err(Forward::Case),
         },
         |answered| matches!(answered, Err(Forward::Pressure)),
@@ -136,6 +140,28 @@ fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, 
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) if !text.contains('\0') => Ok(Some(text)),
+        Some(_) => Err(Forward::Case),
+    }
+}
+
+/// `_page_offset`: a page start in a plain integer, 0 for absent or null. A negative or a value
+/// that isn't a whole number is refused in Python's words, which `repr` of a float or other
+/// value would make Python's to say, so those forward.
+fn offset(args: &Map<String, Value>, op: &str) -> Result<Result<usize, Vec<u8>>, Forward> {
+    match args.get("offset") {
+        None | Some(Value::Null) => Ok(Ok(0)),
+        Some(Value::String(text)) if text.is_empty() => Ok(Ok(0)),
+        Some(Value::Number(given)) if given.is_i64() => match given.as_i64() {
+            Some(n) if n >= 0 => Ok(Ok(n as usize)),
+            Some(n) => {
+                let mut out = Dict::new();
+                out.put("refused", Stored::of(&true))
+                    .say("asked", op)
+                    .say("why_not", &format!("`offset` is at least 0, not {n}"));
+                out.finish().map(Err)
+            }
+            None => Err(Forward::Case),
+        },
         Some(_) => Err(Forward::Case),
     }
 }
@@ -464,11 +490,17 @@ fn owner_decisions(args: &Map<String, Value>, record: &dyn RecordReader) -> Answ
              them)",
         );
     };
+    let skip = match offset(args, "owner_decisions")? {
+        Ok(skip) => skip,
+        Err(refusal) => return Ok(refusal),
+    };
+    let per = most.unwrap_or(DECISIONS_DEFAULT);
     let request = asked(
         OwnerDecisionsArgs {
             conversation: conversation.to_owned(),
+            offset: skip,
         },
-        Some(most.unwrap_or(DECISIONS_DEFAULT)),
+        Some(per),
         None,
     );
     match run(&OwnerDecisions, record, &request) {
@@ -481,10 +513,76 @@ fn owner_decisions(args: &Map<String, Value>, record: &dyn RecordReader) -> Answ
                 .keep(&got, "answered")?
                 .keep(&got, "open_count")?
                 .keep(&got, "answered_count")?;
+            // PAGED BY `offset`: where the next page of both lists starts, while either has more.
+            if skip > 0 {
+                out.put("offset", Stored::of(&skip));
+            }
+            let per = per as usize;
+            if (skip + per) < row.open_count.max(row.answered_count) as usize {
+                out.put("next_offset", Stored::of(&(skip + per)));
+            }
             out.finish()
         }
         Err(OpError::NotFound { .. }) => {
             let shown = python::repr(conversation).ok_or(Forward::Case)?;
+            refused(&format!("{shown} is not a Conversation in this record"))
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+// -- participants ---------------------------------------------------------------------------------
+
+/// `Surface.participants`: the directory over the Participant list, paged by `offset`.
+fn participants(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
+    let refused = |why: &str| {
+        let mut out = Dict::new();
+        out.put("refused", Stored::of(&true))
+            .say("asked", "participants")
+            .say("why_not", why);
+        out.finish()
+    };
+    let conversation = match text(args, "conversation")? {
+        None => None,
+        Some("") => None,
+        Some(given) if python::strip(given).is_empty() => {
+            return refused(
+                "participants needs `conversation`, a Conversation's ent-... id (`orient` lists \
+                 them)",
+            );
+        }
+        Some(given) => Some(given),
+    };
+    let cap = match args.get("limit") {
+        None | Some(Value::Null) => DIRECTORY_PAGE,
+        Some(Value::String(text)) if text.is_empty() => DIRECTORY_PAGE,
+        Some(Value::Number(given)) if given.is_i64() => match given.as_i64() {
+            Some(n) if n < 1 => return refused("`limit` is at least 1"),
+            Some(n) => u32::try_from(n.min(i64::from(DIRECTORY_MOST))).unwrap_or(DIRECTORY_MOST),
+            None => return Err(Forward::Case),
+        },
+        Some(_) => return Err(Forward::Case),
+    };
+    let skip = match offset(args, "participants")? {
+        Ok(skip) => skip,
+        Err(refusal) => return Ok(refusal),
+    };
+    let request = asked(
+        DirectoryArgs {
+            conversation: conversation.map(|c| python::strip(c).to_owned()),
+            q: text(args, "q")?.map(str::to_owned),
+            offset: skip,
+        },
+        Some(cap),
+        None,
+    );
+    match run(&ParticipantDirectory, record, &request) {
+        Ok(answer) => {
+            let PyRow(row) = the_row(answer)?;
+            Ok(row.dumps().into_bytes())
+        }
+        Err(OpError::NotFound { .. }) => {
+            let shown = python::repr(conversation.unwrap_or("")).ok_or(Forward::Case)?;
             refused(&format!("{shown} is not a Conversation in this record"))
         }
         Err(other) => Err(other.into()),
@@ -504,12 +602,17 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
         q: text(args, "q")?.map(str::to_owned),
         state: text(args, "state")?.map(str::to_owned),
     };
-    let request = asked(filters, Some(most.unwrap_or(PAGE)), None);
+    let cursor = text(args, "cursor")?;
+    let request = asked(filters, Some(most.unwrap_or(PAGE)), cursor);
     match governed_shaped(run(&Governed, record, &request), None)? {
         Some(body) => Ok(body),
         None => Err(Forward::Case),
     }
 }
+
+/// `worker.GOVERNED_NEXT`: said without a cursor where a group left rows out.
+const GOVERNED_NEXT: &str = "each group is cut at `limit`; pass `cursor: \"start\"`, then each \
+     answer's `next_cursor`, to read every matched row, newest first, `limit` at a time";
 
 /// `register.governed`'s answer as an owner's route sends it. `sent` is the route's `limit` as it was
 /// sent. `Ok(None)` is a case Python says; an error is the read's own failure.
@@ -574,6 +677,16 @@ fn governed_shaped(
                     "recorded material asks nobody anything; proposed means an explicit adoption \
                      request. The ask itself is an expectation",
                 );
+            // At the agent door, a cut with no cursor says how to read the rest.
+            let cut = &row.omitted;
+            if route.is_none()
+                && row.query.cursor.is_none()
+                && [cut.proposed, cut.recorded, cut.standing, cut.history, cut.unknown]
+                    .iter()
+                    .any(|n| *n > 0)
+            {
+                out.say("next", GOVERNED_NEXT);
+            }
             out.finish().map(Some)
         }
         Err(OpError::BadRequest { why }) => {
@@ -587,8 +700,10 @@ fn governed_shaped(
                 if why.starts_with("limit must be ") {
                     out.put("limit", Stored::of(&sent));
                 }
+            } else if why.starts_with("not a governed-material cursor") {
+                // `{"error": ...}` alone, as the register refuses a cursor it can't read.
             } else {
-                // A limit, or a cursor, neither of which the agent door lets through.
+                // A limit the agent door doesn't let through.
                 return Ok(None);
             }
             out.finish().map(Some)

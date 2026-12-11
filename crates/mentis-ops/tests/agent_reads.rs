@@ -253,9 +253,14 @@ fn owner_decisions_answer_as_python_s() {
         let got = page(
             &OwnerDecisions,
             &reader,
-            &request(OwnerDecisionsArgs { conversation }, most, None),
+            &request(OwnerDecisionsArgs { conversation, offset: 0 }, most, None),
         );
-        let want = &case["answer"];
+        // Where the next page starts is the door's to say (`worker_reads`), not the op's.
+        let mut want = case["answer"].clone();
+        if let Some(fields) = want.as_object_mut() {
+            fields.remove("next_offset");
+        }
+        let want = &want;
         match got {
             Ok(answer) => {
                 assert_eq!(only(&answer), *want, "{case}");
@@ -573,6 +578,7 @@ fn each_op_runs_with_no_grant_door_or_route_in_reach_and_answers_every_class_ali
     alike(&History, &reader, HistoryArgs::default);
     alike(&OwnerDecisions, &reader, || OwnerDecisionsArgs {
         conversation: known.clone(),
+        offset: 0,
     });
     alike(&Governed, &reader, GovernedArgs::default);
     alike(&Resolve, &reader, || ResolveArgs {
@@ -776,6 +782,7 @@ fn every_agent_read_keeps_its_budget_warm_after_a_commit_and_cold() {
                         request(
                             OwnerDecisionsArgs {
                                 conversation: conversation.clone(),
+                                offset: 0,
                             },
                             None,
                             None,
@@ -925,7 +932,7 @@ fn on_a_brain_copy_every_read_agrees_or_forwards() {
     for case in answers["owner_decisions"].as_array().unwrap() {
         let conversation = case["conversation"].as_str().unwrap().to_owned();
         let most = case["most"].as_u64().map(|most| most as u32);
-        let asked = request(OwnerDecisionsArgs { conversation }, most, None);
+        let asked = request(OwnerDecisionsArgs { conversation, offset: 0 }, most, None);
         match page(&OwnerDecisions, &reader, &asked) {
             Ok(answer) => {
                 assert_eq!(only(&answer), case["answer"], "owner_decisions {case}");

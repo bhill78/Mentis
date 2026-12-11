@@ -2906,15 +2906,24 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
             rows = [r for r in rows if q in r["alias"].lower().lstrip("@")]
         n = len(rows)
         limit = one("limit")
+        # PAGED, NEVER SILENTLY CUT: `offset` starts a page in the order the
+        # names were written, and `next_offset` says where the next one
+        # starts whenever a `limit` left names out.
+        offset = max(0, int(one("offset") or 0))
+        if offset:
+            rows = rows[offset:]
         if limit:
             rows = rows[:int(limit)]
+        more = offset + len(rows) < n
         # AFTER the limit, so a composer search pays for 24 pictures, not all.
         # Declared runtimes are read ONCE for the whole list, not per name.
         defaults = cv.runtime_defaults_now()
         intake = cv.intake_carrier()
         for r in rows:
             r.update(_avatar(corpus, cv, r["participant"], defaults, intake))
-        return {"participants": rows, "matched": n}
+        return {"participants": rows, "matched": n,
+                **({"offset": offset} if offset else {}),
+                **({"next_offset": offset + len(rows)} if more else {})}
 
     if (path.startswith("/api/participants/")
             and path.endswith("/rename") and method == "POST"):

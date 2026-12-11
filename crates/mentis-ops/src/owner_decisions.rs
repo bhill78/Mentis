@@ -44,6 +44,8 @@ pub struct OwnerDecisions;
 #[derive(Clone, Debug, Default)]
 pub struct OwnerDecisionsArgs {
     pub conversation: String,
+    /// How many of each list's newest to skip: a page's start.
+    pub offset: usize,
 }
 
 /// One decision question.
@@ -149,6 +151,9 @@ impl ReadOp for OwnerDecisions {
             }
         }
         let (open_count, answered_count) = (open.len() as u64, settled.len() as u64);
+        let skip = request.args.offset;
+        open.drain(..skip.min(open.len()));
+        settled.drain(..skip.min(settled.len()));
         open.truncate(most);
         settled.truncate(most);
         Ok(ReadAnswer {

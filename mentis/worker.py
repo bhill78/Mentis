@@ -131,7 +131,7 @@ _SOURCE_STATES = ("present", "absent")
 #: now askable of any Conversation by whoever holds a grant.
 READS = ("orient", "find", "resolve", "history", "kinds", "check_rendering",
          "governed", "owner_decisions", "capabilities", "brief", "recall",
-         "work_overview")
+         "work_overview", "participants")
 
 #: THE OPERATIONS THAT WRITE A TURN OF THE CALLER'S OWN MARKDOWN, and the key
 #: of their result naming it. That Turn is read back once written and checked
@@ -629,7 +629,7 @@ OPERATIONS = (READS + SOURCE_READS + ASKS + INTERACTS + HANDS_OFF + FOLLOWS_UP
 #: same: the store refuses its write and the door answers it again outside.
 READ_ONLY = ("orient", "find", "resolve", "history", "kinds",
              "check_rendering", "governed", "owner_decisions", "capabilities",
-             "brief", "recall", "work_overview",
+             "brief", "recall", "work_overview", "participants",
              "sources", "source_history", "source_links", "read_source",
              "search_sources", WORKSPACE_READ, "resources")
 
@@ -1302,6 +1302,30 @@ def package_root() -> str:
 #: can read, not the corpus. Every listing says what it did not return.
 PAGE = 40
 
+#: `participants`' most per page: the whole directory of a small Brain at once.
+PARTICIPANTS_MOST = 200
+
+#: What `governed` says, without a cursor, when a group left rows out.
+GOVERNED_NEXT = ("each group is cut at `limit`; pass `cursor: \"start\"`, then "
+                 "each answer's `next_cursor`, to read every matched row, "
+                 "newest first, `limit` at a time")
+
+
+def _page_offset(name: str, offset):
+    """A page start as asked: 0 for none, or a whole number at least 0 --
+    else the refusal that says so."""
+    if offset in (None, ""):
+        return 0
+    try:
+        n = int(offset)
+    except (TypeError, ValueError):
+        return {"refused": True, "asked": name,
+                "why_not": f"`offset` is a whole number, not {offset!r}"}
+    if n < 0:
+        return {"refused": True, "asked": name,
+                "why_not": f"`offset` is at least 0, not {n}"}
+    return n
+
 #: FILLABLE BLOCKS (forms build, P6). The block types that take answers, as
 #: `isFillable` in ui/src/experimental/spec/fill.ts says; a table only when it
 #: declares `editable=` or `select=one|many`, which is asked of that file's
@@ -1634,10 +1658,15 @@ class Surface:
         return {"work": wid, "lineage": got}
 
     def work_overview(self, conversation=None, limit=None, *,
-                      scope: str | None = None) -> dict:
+                      scope: str | None = None, offset=None) -> dict:
         """Current work, bounded to outstanding items -- from the kept read
         model (`operational.current_work`), not rebuilt from history. Full
-        history is `history` and `resolve`."""
+        history is `history` and `resolve`.
+
+        PAGED BY `offset` in the overview's own order (group, then newest
+        activity): `next_offset`, present only when outstanding items lie past
+        this page, is where the next one starts. Work that moves between pages
+        moves in that order too; `outstanding_count` is the whole."""
         if conversation:
             refused = self._conversation_or_refusal("work_overview",
                                                     conversation)
@@ -1655,6 +1684,9 @@ class Surface:
             return {"refused": True, "asked": "work_overview",
                     "why_not": "`limit` is at least 1"}
         cap = min(cap, 100)
+        skip = _page_offset("work_overview", offset)
+        if isinstance(skip, dict):
+            return skip
         from mentis.operational import current_work as cw
         from mentis.operational import work_overview as wo
         try:
@@ -1689,8 +1721,9 @@ class Surface:
         # for each item shown -- the owner's latest reply in its line of work
         # that was carried as a request -- and said beside it. Nothing closes.
         from mentis.conversation import threads
+        page = outstanding[skip:skip + cap]
         replied = {}
-        for i in outstanding[:cap]:
+        for i in page:
             try:
                 got = threads.owner_replied_later(self.cv, i["expectation"],
                                                   viewer)
@@ -1702,7 +1735,7 @@ class Surface:
         # caused by it; the native twin is `coordination::current`). Said
         # only where one is recorded.
         coordinators = {}
-        for i in outstanding[:cap]:
+        for i in page:
             named = [a for a in self.cv._children(i["expectation"])
                      if a.get("act") == "coordination-assigned"]
             who = ((named[-1].get("detail") or {}).get("coordinator")
@@ -1732,10 +1765,14 @@ class Surface:
                               if i["expectation"] in replied else {}),
                            **({"coordinator": coordinators[i["expectation"]]}
                               if i["expectation"] in coordinators else {})}
-                          for i in outstanding[:cap]],
-                "omitted": max(0, len(outstanding) - cap), "limit": cap,
+                          for i in page],
+                "omitted": max(0, len(outstanding) - skip - len(page)),
+                "limit": cap,
                 "needs_owner_unknown": viewer is None,
                 "needs_owner_why": wo.NO_VIEWER if viewer is None else None,
+                **({"offset": skip} if skip else {}),
+                **({"next_offset": skip + len(page)}
+                   if skip + len(page) < len(outstanding) else {}),
                 **({"standing": standing} if standing else {})}
 
     def kinds(self) -> dict:
@@ -2967,14 +3004,23 @@ class Surface:
     # -- what governs, what was decided, what may be required -------------
 
     def governed(self, *, kind: str | None = None, q: str | None = None,
-                 state: str | None = None, limit=None) -> dict:
+                 state: str | None = None, limit=None, cursor=None) -> dict:
         """The governed-material register, as `/api/governed` serves it to
         the owner's UI (`register.governed`): one read, two callers, so an
         agent and the UI cannot disagree. Each group is bounded by `limit`,
-        PAGE when none is given, and `omitted` says what was left out."""
+        PAGE when none is given, and `omitted` says what was left out.
+
+        PAGED BY THE REGISTER'S OWN CURSOR: `cursor` ("start", then each
+        answer's `next_cursor`) reads every matched row, newest first, `limit`
+        at a time -- the paging `/api/governed` already has. Without one,
+        where a group left rows out, `next` says how to read them all."""
         from mentis.conversation.register import governed
-        return governed(self.brain, kind=kind, q=q, state=state,
-                        limit=PAGE if limit in (None, "") else limit)
+        got = governed(self.brain, kind=kind, q=q, state=state,
+                       limit=PAGE if limit in (None, "") else limit,
+                       cursor=cursor)
+        if cursor is None and any((got.get("omitted") or {}).values()):
+            got["next"] = GOVERNED_NEXT
+        return got
 
     def _conversation_or_refusal(self, name: str, conversation) -> dict | None:
         if not isinstance(conversation, str) or not conversation.strip():
@@ -2987,11 +3033,15 @@ class Surface:
                                f"this record"}
         return None
 
-    def owner_decisions(self, conversation, most=None) -> dict:
+    def owner_decisions(self, conversation, most=None, offset=None) -> dict:
         """The decision questions asked in a Conversation, answered and still
         open, newest first (`Conversations.owner_decisions`) -- what a
         dispatch brief names, so the owner is not asked twice. `most` bounds
-        each list, at most PAGE; the counts are of all of them."""
+        each list, at most PAGE; the counts are of all of them.
+
+        PAGED BY `offset`: each list skips that many of its newest, and
+        `next_offset` -- present only when either list has more -- is where
+        the next page of both starts."""
         refused = self._conversation_or_refusal("owner_decisions",
                                                 conversation)
         if refused:
@@ -3007,10 +3057,78 @@ class Surface:
             if n < 1:
                 return {"refused": True, "asked": "owner_decisions",
                         "why_not": f"`most` is at least 1, not {n}"}
-        return {"conversation": conversation.strip(),
-                **self.cv.owner_decisions(
-                    conversation.strip(),
-                    most=None if n is None else min(n, PAGE))}
+        skip = _page_offset("owner_decisions", offset)
+        if isinstance(skip, dict):
+            return skip
+        per = self.cv.ORIENTATION_DECISIONS if n is None else min(n, PAGE)
+        # Both lists whole, newest first, then this page of each.
+        got = self.cv.owner_decisions(conversation.strip(), most=skip + per)
+        got["open"] = got["open"][skip:]
+        got["answered"] = got["answered"][skip:]
+        more = skip + per < max(got["open_count"], got["answered_count"])
+        return {"conversation": conversation.strip(), **got,
+                **({"offset": skip} if skip else {}),
+                **({"next_offset": skip + per} if more else {})}
+
+    def participants(self, conversation=None, q=None, limit=None,
+                     offset=None) -> dict:
+        """WHO IS HERE TO BE ADDRESSED: the Participant list the owner's
+        composer reads (`/fluid/api/participants`), in the order the names
+        were written, each with its `kind` -- `owner`, `cli_session` (a
+        Participant the session route created for independently launched CLI
+        sessions, or the shared @ManualSession) or `agent` (every other) --
+        and the runtime declared for its work, if any. Given `conversation`,
+        only that Conversation's participants. `q` matches anywhere in the
+        alias. Paged by `offset`; `omitted` and `next_offset` say what lies
+        past this page."""
+        from mentis.operational.work_overview import owner_of
+        from mentis.session_identity import is_cli_participant
+        cid = None
+        if conversation not in (None, ""):
+            refused = self._conversation_or_refusal("participants",
+                                                    conversation)
+            if refused:
+                return refused
+            cid = conversation.strip()
+        try:
+            cap = PAGE if limit in (None, "") else int(limit)
+        except (TypeError, ValueError):
+            return {"refused": True, "asked": "participants",
+                    "why_not": f"`limit` is a whole number, not {limit!r}"}
+        if cap < 1:
+            return {"refused": True, "asked": "participants",
+                    "why_not": "`limit` is at least 1"}
+        cap = min(cap, PARTICIPANTS_MOST)
+        skip = _page_offset("participants", offset)
+        if isinstance(skip, dict):
+            return skip
+        want = str(q or "").strip().lower().lstrip("@")
+        members = set(self.cv.participants(cid)) if cid else None
+        rows = [p for p in self.cv.all_participants()
+                if (members is None or p["id"] in members)
+                and (not want or want in str(p["body"].get("alias") or "")
+                     .lower().lstrip("@"))]
+        page = rows[skip:skip + cap]
+        owner = owner_of(self.cv)
+        declared = self.cv.runtime_defaults_now() if page else {}
+        shown = []
+        for p in page:
+            d = declared.get(p["id"])
+            shown.append({
+                "participant": p["id"],
+                "alias": p["body"].get("alias"),
+                "about": p["body"].get("about"),
+                "kind": ("owner" if owner and p["id"] == owner else
+                         "cli_session" if is_cli_participant(self.cv, p["id"])
+                         else "agent"),
+                "default_runtime": d["runtime"] if d else None,
+                "runtime_mode": ("undeclared" if d is None else
+                                 "default" if d["runtime"] else "auto")})
+        more = skip + len(page) < len(rows)
+        return {"conversation": cid, "participants": shown,
+                "matched": len(rows), "offset": skip, "limit": cap,
+                "omitted": len(rows) - skip - len(page) if more else 0,
+                "next_offset": skip + len(page) if more else None}
 
     def capabilities(self) -> dict:
         """The names a `requires` may use (`api.capability_names`), sorted.
@@ -3428,6 +3546,9 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "conversation": {"type": "string"},
             "limit": {"type": "integer"},
+            "offset": {"type": "integer",
+                       "description": "where a page starts; an answer that "
+                                      "left items out gives `next_offset`"},
             "work": {"type": "string"}}},
     },
     {
@@ -3592,7 +3713,13 @@ TOOLS = [
                                      "description": "proposed, recorded, "
                                                     "standing, history or "
                                                     "unknown"},
-                           "limit": {"type": "integer"}},
+                           "limit": {"type": "integer"},
+                           "cursor": {"type": "string",
+                                      "description": "\"start\", then each "
+                                                     "answer's `next_cursor`: "
+                                                     "every matched row, "
+                                                     "newest first, `limit` "
+                                                     "at a time"}},
         },
     },
     {
@@ -3610,8 +3737,35 @@ TOOLS = [
                                                            "id (ent-...)"},
                            "most": {"type": "integer",
                                     "description": "how many of each to "
-                                                   "list (default 5)"}},
+                                                   "list (default 5)"},
+                           "offset": {"type": "integer",
+                                      "description": "how many of each to "
+                                                     "skip; an answer with "
+                                                     "more gives "
+                                                     "`next_offset`"}},
             "required": ["conversation"],
+        },
+    },
+    {
+        "name": "participants",
+        "description": (
+            "Who can be addressed here: every Participant, in the order they "
+            "were recorded, with alias, about, kind (owner, cli_session or "
+            "agent) and the runtime declared for its work, if any. Name "
+            "`conversation` for only that Conversation's participants; `q` "
+            "matches within aliases. Paged: `omitted` and `next_offset` say "
+            "what lies past this page."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"conversation": {"type": "string",
+                                            "description": "a Conversation "
+                                                           "id (ent-...)"},
+                           "q": {"type": "string"},
+                           "limit": {"type": "integer",
+                                     "description": "default 40, at most "
+                                                    "200"},
+                           "offset": {"type": "integer"}},
         },
     },
     {
@@ -5894,10 +6048,14 @@ def _result(surface: Surface, name: str, args: dict, *,
     if name == "governed":
         return surface.governed(kind=args.get("kind"), q=args.get("q"),
                                 state=args.get("state"),
-                                limit=args.get("limit"))
+                                limit=args.get("limit"),
+                                cursor=args.get("cursor"))
     if name == "owner_decisions":
         return surface.owner_decisions(args.get("conversation"),
-                                       args.get("most"))
+                                       args.get("most"), args.get("offset"))
+    if name == "participants":
+        return surface.participants(args.get("conversation"), args.get("q"),
+                                    args.get("limit"), args.get("offset"))
     if name == "capabilities":
         return surface.capabilities()
     if name == "brief":
@@ -5927,7 +6085,8 @@ def _result(surface: Surface, name: str, args: dict, *,
             return surface.work_lineage(args.get("work"))
         return surface.work_overview(args.get("conversation"),
                                      args.get("limit"),
-                                     scope=effective_scope)
+                                     scope=effective_scope,
+                                     offset=args.get("offset"))
     if name == "check_rendering":
         from mentis.conversation import render_check
         if not args.get("text") and not args.get("syntax"):

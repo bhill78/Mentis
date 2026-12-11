@@ -118,6 +118,22 @@ pub fn limit(raw: Option<&str>, default: u32, most: u32) -> Result<u32, Reply> {
     }
 }
 
+/// `_read._offset`: where a page of a stably ordered list starts, 0 when none is sent.
+pub fn offset(raw: Option<&str>) -> Result<usize, Reply> {
+    let Some(raw) = raw else {
+        return Ok(0);
+    };
+    match python::int(raw) {
+        PythonInt::Unsure => Err(Reply::NotOwned),
+        PythonInt::NotInt => Err(bad_request(&format!(
+            "offset is a number, not {}",
+            python_repr(raw)
+        ))),
+        PythonInt::Value(n) if n < 0 => Err(bad_request("offset is at least 0")),
+        PythonInt::Value(n) => usize::try_from(n).map_err(|_| Reply::NotOwned),
+    }
+}
+
 /// `_read.BadRequest` at Fluid's door.
 pub fn bad_request(why: &str) -> Reply {
     Reply::Answer {

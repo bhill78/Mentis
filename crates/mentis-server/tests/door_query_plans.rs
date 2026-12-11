@@ -879,6 +879,14 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         ),
         ("governed", args(json!({}))),
         ("governed", args(json!({"kind": "rule", "q": "test"}))),
+        ("governed", args(json!({"cursor": "start", "limit": 5}))),
+        (
+            "owner_decisions",
+            args(json!({"conversation": conversation, "most": 1, "offset": 1})),
+        ),
+        ("participants", args(json!({}))),
+        ("participants", args(json!({"conversation": conversation}))),
+        ("participants", args(json!({"q": "cli", "limit": 5, "offset": 2}))),
         ("sources", args(json!({}))),
         ("sources", args(json!({"q": "release", "limit": 5}))),
         (

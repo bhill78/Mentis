@@ -311,7 +311,9 @@ def test_the_granted_capability_establishes_nothing(world):
                                           # what the Brain knows about some
                                           # work, and what is outstanding:
                                           # both reads (CLI reconnect)
-                                          "recall", "work_overview"}
+                                          "recall", "work_overview",
+                                          # who can be addressed (D5)
+                                          "participants"}
     surface = _surface(world["st"])
     before = len(world["corpus"].all_entries())
     for name in ("establish", "supersede", "dispute", "instruct"):

@@ -187,6 +187,17 @@ pub fn read(
         return refused("`limit` is at least 1".into());
     }
     let cap = cap.min(100) as usize;
+    // -- the page start: `_page_offset`, a whole number at least 0 -------------------------------
+    let skip: usize = match args.get("offset") {
+        None | Some(Value::Null) => 0,
+        Some(Value::String(s)) if s.is_empty() => 0,
+        Some(Value::Number(n)) if n.is_i64() => match n.as_i64() {
+            Some(n) if n >= 0 => n as usize,
+            Some(n) => return refused(format!("`offset` is at least 0, not {n}")),
+            None => return Read::NotOwned,
+        },
+        Some(_) => return Read::NotOwned,
+    };
 
     // -- the kept items in scope, as the overview orders them -------------------------------------
     let observes = kept.observes();
@@ -245,7 +256,7 @@ pub fn read(
     };
     let mut rec = Rec::reading(scope.as_mut(), root);
     let mut shown = Vec::new();
-    for (_, item) in outstanding.iter().take(cap) {
+    for (_, item) in outstanding.iter().skip(skip).take(cap) {
         let mut row = Py::Dict(Vec::new());
         for k in KEYS {
             row.set(k, item.get(k).cloned().unwrap_or(Py::None));
@@ -278,7 +289,8 @@ pub fn read(
         }
         shown.push(row);
     }
-    let body = pyjson::dict([
+    let shown_n = shown.len();
+    let mut body = pyjson::dict([
         ("conversation", Py::opt_str(cid.as_deref())),
         ("counts", Py::Dict(counts)),
         (
@@ -294,7 +306,7 @@ pub fn read(
         ("items", Py::List(shown)),
         (
             "omitted",
-            Py::int(outstanding.len().saturating_sub(cap)),
+            Py::int(outstanding.len().saturating_sub(skip + shown_n)),
         ),
         ("limit", Py::int(cap)),
         ("needs_owner_unknown", Py::Bool(viewer.is_none())),
@@ -307,6 +319,13 @@ pub fn read(
             },
         ),
     ]);
+    // PAGED BY `offset`: where the next page starts, while outstanding work lies past this one.
+    if skip > 0 {
+        body.set("offset", Py::int(skip));
+    }
+    if skip + shown_n < outstanding.len() {
+        body.set("next_offset", Py::int(skip + shown_n));
+    }
     Read::Body(body.dumps().into_bytes())
 }
 

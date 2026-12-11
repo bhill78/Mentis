@@ -9,7 +9,7 @@ use mentis_ops::lists::{
 };
 use mentis_ops::window::collections::PyRow;
 
-use super::query::{Query, limit};
+use super::query::{Query, limit, offset};
 use super::r41::{read, reply_live, run, run_live};
 use super::window::ids_named;
 use super::{Ask, Context, Door, Reply, Route};
@@ -85,10 +85,15 @@ fn participants(context: &Context, ask: &Ask) -> Reply {
         Ok(v) => v,
         Err(r) => return r,
     };
+    let offset = match offset(q.first("offset")) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let args = ParticipantsArgs {
         q: q.first("q").map(str::to_owned),
         runtimes: q.first("runtimes") == Some("1"),
         api: false,
+        offset,
     };
     let op = ParticipantsOp { window: None };
     run(context, &op, args, Some(limit), false)
@@ -200,10 +205,19 @@ fn api_participants(context: &Context, ask: &Ask) -> Reply {
         },
         None => None,
     };
+    // `max(0, int(offset))`; anything `int` trips on is Python's.
+    let offset = match q.first("offset") {
+        Some(v) => match v.parse::<i64>() {
+            Ok(n) => usize::try_from(n.max(0)).unwrap_or(0),
+            Err(_) => return Reply::NotOwned,
+        },
+        None => 0,
+    };
     let args = ParticipantsArgs {
         q: q.first("q").map(str::to_owned),
         runtimes: true,
         api: true,
+        offset,
     };
     let op = ParticipantsOp {
         window: Some(&*context.window),
