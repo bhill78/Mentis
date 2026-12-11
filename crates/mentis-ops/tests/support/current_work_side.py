@@ -714,11 +714,11 @@ def _runtime(argv, at):
     return cw.RUNTIME
 
 
-if __name__ == "__main__":
-    what = sys.argv[1]
-    rt = _runtime(sys.argv, None) if "--runtime" in sys.argv else None
-    args = [a for i, a in enumerate(sys.argv) if a != "--runtime"
-            and (i == 0 or sys.argv[i - 1] != "--runtime")]
+def _dispatch(argv):
+    what = argv[1]
+    rt = _runtime(argv, None) if "--runtime" in argv else None
+    args = [a for i, a in enumerate(argv) if a != "--runtime"
+            and (i == 0 or argv[i - 1] != "--runtime")]
     if what == "step":
         step(*args[2:6])
     elif what == "owed":
@@ -742,3 +742,63 @@ if __name__ == "__main__":
             json.dump(runtime_of(args[2]), f)
     else:
         raise SystemExit(f"unknown {what}")
+
+
+def _serve():
+    import contextlib
+    import io
+    import traceback
+    from mentis.operational import stage
+
+    orig_open_corpus = api.open_corpus
+    orig_deployed = stage.deployed_commit
+    opened = []
+
+    def tracked_open_corpus(*a, **kw):
+        corpus = orig_open_corpus(*a, **kw)
+        opened.append(corpus)
+        return corpus
+
+    api.open_corpus = tracked_open_corpus
+    base_env = os.environ.copy()
+    real_out = sys.stdout
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        req_args = req["args"]
+        req_env = req.get("env") or []
+        buf = io.StringIO()
+        try:
+            os.environ.clear()
+            os.environ.update(base_env)
+            for k, v in req_env:
+                os.environ[k] = v
+            stage.deployed_commit = orig_deployed
+            for cache_name in ("_ANCESTORS", "_FAILED", "_GRAPHS", "_VERSIONS", "_SEEN_REPOS", "_ANSWER"):
+                cache_obj = getattr(stage, cache_name, None)
+                if hasattr(cache_obj, "clear"):
+                    cache_obj.clear()
+            with contextlib.redirect_stdout(buf):
+                _dispatch(["current_work_side.py", *req_args])
+            resp = {"ok": True, "stdout": buf.getvalue()}
+        except BaseException:  # noqa: BLE001
+            resp = {"ok": False, "error": traceback.format_exc(), "stdout": buf.getvalue()}
+        finally:
+            while opened:
+                c = opened.pop()
+                with contextlib.suppress(Exception):
+                    c.close()
+            stage.deployed_commit = orig_deployed
+            os.environ.clear()
+            os.environ.update(base_env)
+        real_out.write(json.dumps(resp) + "\n")
+        real_out.flush()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "serve":
+        _serve()
+    else:
+        _dispatch(sys.argv)

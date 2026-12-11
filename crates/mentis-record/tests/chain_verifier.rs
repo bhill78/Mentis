@@ -16,19 +16,29 @@ const TESTS: usize = 5;
 static FINISHED: AtomicUsize = AtomicUsize::new(0);
 static COPY: OnceLock<PathBuf> = OnceLock::new();
 
-/// One fresh copy for this target, checked against its manifest. Copying 3.3 GB per test would
-/// only take longer: each altered copy is a backup of this one, and this one is only ever read.
+/// One fresh database copy for this target, checked against its manifest and migrated once in the
+/// shared prepared-Brain cache. Each altered copy is taken from this isolated checkout, which is
+/// itself only ever read.
 fn brain_copy() -> &'static Path {
     COPY.get_or_init(|| {
         let brain = scratch_dir("brain-copy").join("brain");
+        let master = support::fixtures().join("brain-copy-master");
         let manifest = repo_root()
             .join("docs")
             .join("rust")
             .join("evidence")
             .join("brain-copy-manifest.json");
+        let helper = repo_root()
+            .join("crates")
+            .join("mentis-record")
+            .join("tests")
+            .join("support")
+            .join("prepared_brain.py");
         let done = python(&repo_root())
-            .arg(repo_root().join("tools").join("r1").join("copy_brain.py"))
-            .arg("fresh")
+            .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
+            .arg(helper)
+            .arg("database")
+            .arg(master)
             .arg(&brain)
             .arg("--manifest")
             .arg(manifest)
@@ -38,18 +48,6 @@ fn brain_copy() -> &'static Path {
             done.status.success(),
             "BRAIN-COPY: {}",
             String::from_utf8_lossy(&done.stderr)
-        );
-        // At this clone's schema, which is the one this build's ledger names.
-        let migrated = python(&repo_root())
-            .args(["-m", "mentis.migrate"])
-            .arg(&brain)
-            .args(["--apply", "--allow-breaking"])
-            .output()
-            .expect("Python starts");
-        assert!(
-            migrated.status.success(),
-            "migrating BRAIN-COPY: {}",
-            String::from_utf8_lossy(&migrated.stderr)
         );
         brain
     })
@@ -123,15 +121,17 @@ fn assert_agree(rust: &[TableChain], python: &Value) {
     }
 }
 
-/// Makes the altered copy from the fresh one, through the backup API, with the append-only
-/// triggers dropped from it. Prints the `seq` the break must be reported at, per table.
-const ALTER: &str = r#"
-import json, sqlite3, sys
-source, dest, kind = sys.argv[1:4]
-src = sqlite3.connect(f"file:{source}?mode=ro&immutable=1", uri=True)
+/// Makes the altered copy from the finalized, checkpointed fresh copy, with the append-only
+/// triggers dropped from it, and runs Python's chain walk on the closed altered file. Prints
+/// both the `seq` the break must be reported at per table and Python's chain report.
+const ALTER_AND_WALK: &str = r#"
+import json, os, pathlib, shutil, sqlite3, stat, sys
+tools, source, dest, kind = sys.argv[1:5]
+sys.path.insert(0, tools)
+import copy_brain
+shutil.copyfile(source, dest)
+os.chmod(dest, stat.S_IWUSR | stat.S_IRUSR)
 dst = sqlite3.connect(dest)
-src.backup(dst)
-src.close()
 for (name,) in dst.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
     dst.execute(f'DROP TRIGGER "{name}"')
 expected = {}
@@ -157,7 +157,7 @@ for t in ("entry", "operational", "delivery"):
         raise SystemExit(kind)
 dst.commit()
 dst.close()
-print(json.dumps(expected))
+print(json.dumps({"expected": expected, "python": copy_brain._chain(pathlib.Path(dest))}))
 "#;
 
 fn altered_copy_is_reported_alike(kind: &str) {
@@ -165,10 +165,12 @@ fn altered_copy_is_reported_alike(kind: &str) {
     let source = brain_copy().join("corpus.db");
     let root = scratch_dir(&format!("altered-{kind}"));
     let db = root.join("corpus.db");
+    let tools = repo_root().join("tools").join("r1");
     let done = python(&repo_root())
         .arg("-c")
-        .arg(ALTER)
-        .arg(source.to_str().unwrap().replace('\\', "/"))
+        .arg(ALTER_AND_WALK)
+        .arg(tools)
+        .arg(&source)
         .arg(&db)
         .arg(kind)
         .output()
@@ -178,11 +180,12 @@ fn altered_copy_is_reported_alike(kind: &str) {
         "altering: {}",
         String::from_utf8_lossy(&done.stderr)
     );
-    let expected: Value = serde_json::from_slice(&done.stdout).unwrap();
-    let python = python_walk(&db);
+    let report: Value = serde_json::from_slice(&done.stdout).unwrap();
+    let expected = &report["expected"];
+    let python = &report["python"];
     assert_eq!(python["intact"], false, "Python sees it");
     let rust = rust_walk(&root);
-    assert_agree(&rust, &python);
+    assert_agree(&rust, python);
     for chain in &rust {
         assert_eq!(
             chain.broke_at_seq,

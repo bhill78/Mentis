@@ -52,30 +52,78 @@ const TRANSITIONS: [&str; 30] = [
     "follow_up",
 ];
 
+struct SideWorker {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl SideWorker {
+    fn start() -> Self {
+        let script = support::repo_root()
+            .join("crates")
+            .join("mentis-ops")
+            .join("tests")
+            .join("support")
+            .join("current_work_side.py");
+        let mut child = support::python()
+            .arg(script)
+            .arg("serve")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("Python side worker starts");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, stdin, stdout }
+    }
+
+    fn call(&mut self, args: &[&str], env: &[(&str, &str)]) -> String {
+        use std::io::{BufRead as _, Write as _};
+        let req = serde_json::json!({
+            "args": args,
+            "env": env,
+        });
+        writeln!(self.stdin, "{req}").expect("side worker stdin write");
+        self.stdin.flush().expect("side worker stdin flush");
+        let mut line = String::new();
+        let read = self.stdout.read_line(&mut line).expect("side worker stdout read");
+        assert!(read > 0, "Python side worker exited unexpectedly");
+        let resp: Json = serde_json::from_str(&line).expect("side worker JSON response");
+        assert_eq!(
+            resp["ok"],
+            true,
+            "Python side worker error: {}",
+            resp["error"].as_str().unwrap_or_default()
+        );
+        resp["stdout"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for SideWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+thread_local! {
+    static SIDE_WORKER: std::cell::RefCell<Option<SideWorker>> = const { std::cell::RefCell::new(None) };
+}
+
 fn side(args: &[&str]) -> String {
     side_with(args, &[])
 }
 
-/// The side script with these in its environment.
+/// The side script with these in its environment, served by a persistent per-thread Python worker.
 fn side_with(args: &[&str], env: &[(&str, &str)]) -> String {
-    let script = support::repo_root()
-        .join("crates")
-        .join("mentis-ops")
-        .join("tests")
-        .join("support")
-        .join("current_work_side.py");
-    let done = support::python()
-        .arg(script)
-        .args(args)
-        .envs(env.iter().copied())
-        .output()
-        .expect("Python starts");
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    String::from_utf8(done.stdout).unwrap()
+    SIDE_WORKER.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(SideWorker::start());
+        }
+        guard.as_mut().unwrap().call(args, env)
+    })
 }
 
 fn order(seed: u64, more: usize) -> Vec<&'static str> {
@@ -188,54 +236,39 @@ fn and_in_another_order() {
     run(11);
 }
 
-/// A copy of R1's master Brain (`brain-copy-master`, or `MENTIS_PLAN_BRAIN`), taken through
-/// SQLite's backup API from a read-only connection and migrated to this build's schema, as
-/// `door_query_plans` takes it. The fixture is left as it was.
+/// A copy of R1's master Brain (`brain-copy-master`, or `MENTIS_PLAN_BRAIN`), prepared once in the
+/// shared prepared-Brain cache and checked out into an isolated scratch directory for this test.
 fn real_brain() -> std::path::PathBuf {
     let from = std::env::var_os("MENTIS_PLAN_BRAIN")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| support::fixtures().join("brain-copy-master"));
     let to = Path::new(env!("CARGO_TARGET_TMPDIR")).join("work-status-real");
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::create_dir_all(&to).unwrap();
+    let helper = support::repo_root()
+        .join("crates")
+        .join("mentis-record")
+        .join("tests")
+        .join("support")
+        .join("prepared_brain.py");
     let done = support::python()
-        .arg("-c")
-        .arg(
-            "import sqlite3, sys, pathlib\n\
-             src = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)\n\
-             dst = sqlite3.connect(sys.argv[2])\n\
-             src.backup(dst)\n\
-             dst.close(); src.close()",
-        )
-        .arg(from.join(mentis_record::CORPUS_DB))
-        .arg(to.join(mentis_record::CORPUS_DB))
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-    let corpus = from.join("mentis-corpus.json");
-    if corpus.is_file() {
-        std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
-        let mut perms = std::fs::metadata(to.join("mentis-corpus.json"))
-            .unwrap()
-            .permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
-    }
-    let done = support::python()
-        .arg("-c")
-        .arg(
-            "import sys\n\
-             from mentis.spine import migrations\n\
-             if migrations.plan(sys.argv[1]).get('migrations'):\n\
-             \x20   migrations.apply(sys.argv[1], allow_breaking=True)",
-        )
+        .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
+        .arg(helper)
+        .arg("database")
+        .arg(&from)
         .arg(&to)
         .output()
         .unwrap();
-    assert!(done.status.success(), "migrating the copy: {}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "preparing the Brain copy: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     to
 }
+
+/// Guards `git_read::counts()` assertions in `kept_through_git` against concurrent
+/// `project_json_deployed` calls in sibling test threads (which read git objects and increment the
+/// process-wide `git_read::counts()` counter).
+static GIT_COUNTS_QUIET: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// On the master Brain's copy, a spread of its trunks (every `MENTIS_STATUS_EVERY`th, default 7):
 /// each one's status and whole item, Rust's beside Python's. What Rust leaves to Python is counted
@@ -247,63 +280,68 @@ fn on_a_real_brain_a_spread_of_trunks_reads_as_python_reads_them() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(7);
-    for what in ["status", "items"] {
-        let said: Json = serde_json::from_str(&side(&[
-            what,
-            &dir.to_string_lossy(),
-            &every.to_string(),
-        ]))
-        .unwrap();
-        let viewer = said["viewer"].as_str().map(str::to_owned);
-        // what Python says its server runs, so work that recorded commits is staged here too
-        let deployed = said["deployed"].as_array().map(|d| {
-            (
-                d[0].as_str().map(str::to_owned),
-                d[1].as_str().map(str::to_owned),
-            )
-        });
-        let brain = Brain::open(&dir).unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
-        let (mut same, mut forwarded, mut differ) = (0, Vec::new(), Vec::new());
-        for (trunk, python) in said["items"].as_object().unwrap() {
-            let python = python.as_str().unwrap();
-            let mut scope = brain.read_scope(ReadClass::Background).unwrap();
-            let got = if what == "items" {
-                project_json_deployed(
-                    scope.as_mut(),
-                    &dir,
-                    trunk,
-                    viewer.as_deref(),
-                    now,
-                    None,
-                    deployed.clone(),
-                )
-            } else {
-                trunk_status_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now, None)
-            };
-            match got {
-                Ok(rust) if rust == python => same += 1,
-                Ok(rust) => differ.push(format!("{trunk}
-  rust:   {rust}
-  python: {python}")),
-                Err(why) => forwarded.push(format!("{trunk}: {why}")),
-            }
+    std::thread::scope(|s| {
+        for what in ["status", "items"] {
+            let dir = &dir;
+            s.spawn(move || {
+                let said: Json = serde_json::from_str(&side(&[
+                    what,
+                    &dir.to_string_lossy(),
+                    &every.to_string(),
+                ]))
+                .unwrap();
+                let viewer = said["viewer"].as_str().map(str::to_owned);
+                // what Python says its server runs, so work that recorded commits is staged here too
+                let deployed = said["deployed"].as_array().map(|d| {
+                    (
+                        d[0].as_str().map(str::to_owned),
+                        d[1].as_str().map(str::to_owned),
+                    )
+                });
+                let _git_shared = (what == "items").then(|| GIT_COUNTS_QUIET.read().unwrap());
+                let brain = Brain::open(dir).unwrap();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs_f64();
+                let (mut same, mut forwarded, mut differ) = (0, Vec::new(), Vec::new());
+                for (trunk, python) in said["items"].as_object().unwrap() {
+                    let python = python.as_str().unwrap();
+                    let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+                    let got = if what == "items" {
+                        project_json_deployed(
+                            scope.as_mut(),
+                            dir,
+                            trunk,
+                            viewer.as_deref(),
+                            now,
+                            None,
+                            deployed.clone(),
+                        )
+                    } else {
+                        trunk_status_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now, None)
+                    };
+                    match got {
+                        Ok(rust) if rust == python => same += 1,
+                        Ok(rust) => differ.push(format!(
+                            "{trunk}\n  rust:   {rust}\n  python: {python}"
+                        )),
+                        Err(why) => forwarded.push(format!("{trunk}: {why}")),
+                    }
+                }
+                println!(
+                    "real Brain {what}: {same} the same, {} forwarded, {} different",
+                    forwarded.len(),
+                    differ.len()
+                );
+                for f in &forwarded {
+                    println!("  forwarded {f}");
+                }
+                assert!(differ.is_empty(), "{}", differ.join("\n"));
+                assert!(same > 50, "a spread of trunks compared");
+            });
         }
-        println!(
-            "real Brain {what}: {same} the same, {} forwarded, {} different",
-            forwarded.len(),
-            differ.len()
-        );
-        for f in &forwarded {
-            println!("  forwarded {f}");
-        }
-        assert!(differ.is_empty(), "{}", differ.join("
-"));
-        assert!(same > 50, "a spread of trunks compared");
-    }
+    });
 }
 
 // -- produced work: the stage from git ----------------------------------------------------------
@@ -386,6 +424,7 @@ fn items_as_python(dir: &Path, why: &str, env: &[(&str, &str)]) -> (usize, usize
             d[1].as_str().map(str::to_owned),
         )
     });
+    let _git_shared = GIT_COUNTS_QUIET.read().unwrap();
     let brain = Brain::open(dir).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -510,6 +549,7 @@ fn run_git(seed: u64) {
 /// projected; moved, the items whose answers differ are projected, and the model is then what a
 /// fresh build holds.
 fn kept_through_git(dir: &Path, repo: &Path, deployed: &str) {
+    let _git_exclusive = GIT_COUNTS_QUIET.write().unwrap();
     let brain = Brain::open(dir).unwrap();
     let items = KeptItems::new(dir.to_path_buf());
     items.set_deployed((Some(deployed.to_owned()), None));

@@ -6,6 +6,7 @@ has no Python in it, and the restart compares what a restart adds.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -359,71 +360,150 @@ def _acts_after(brain, seq: int) -> list[dict]:
 
 RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])b?r(#*)"')
 CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^\\'])'")
+_TOKEN_START = re.compile(r'//|/\*|(?<![A-Za-z0-9_])b?r#*"|"|\'')
+_BLOCK_MARK = re.compile(r"/\*|\*/")
+_DQ_STRING = re.compile(r'"(?:\\(?:[\s\S]|$)|[^"\\])*"?')
+_CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
+_BRACE_OR_SEMI = re.compile(r"[{;]")
+_BRACE = re.compile(r"[{}]")
+_USE_STMT = re.compile(r"\buse\s[^;]*;")
+_FS_OR_RUSQLITE = re.compile(r"\bfs\b|\brusqlite\b")
+_CONN_ALIAS = re.compile(r"\b(?:type|const|static)\s+\w+[^;]*=\s*[^;]*\bConnection\b")
 
 
+@functools.lru_cache(maxsize=2048)
 def _strip(source: str) -> tuple[str, str]:
     """A Rust file twice over, less its comments: with its string literals, and with them blanked,
     the two the same length. Comments and strings can each hide the other, so this reads them rather
     than splitting lines."""
-    kept, code, at = [], [], 0
-    while at < len(source):
-        if source.startswith("//", at):
-            found = source.find("\n", at)
-            at = len(source) if found < 0 else found
-        elif source.startswith("/*", at):
-            depth, at = 1, at + 2
-            while at < len(source) and depth:
-                if source.startswith("/*", at):
-                    depth, at = depth + 1, at + 2
-                elif source.startswith("*/", at):
-                    depth, at = depth - 1, at + 2
-                else:
-                    at += 1
+    kept, code, at, n = [], [], 0, len(source)
+    while at < n:
+        match = _TOKEN_START.search(source, at)
+        if match is None:
+            tail = source[at:]
+            kept.append(tail)
+            code.append(tail)
+            break
+        pos = match.start()
+        if pos > at:
+            plain = source[at:pos]
+            kept.append(plain)
+            code.append(plain)
+        tok = match.group(0)
+        if tok == "//":
+            found = source.find("\n", pos + 2)
+            at = n if found < 0 else found
+        elif tok == "/*":
+            depth, cur = 1, pos + 2
+            while cur < n and depth:
+                mark = _BLOCK_MARK.search(source, cur)
+                if mark is None:
+                    cur = n
+                    break
+                depth += 1 if mark.group(0) == "/*" else -1
+                cur = mark.end()
             kept.append(" ")
             code.append(" ")
-        elif (raw := RAW_STRING.match(source, at)) or source[at] == '"':
-            if raw:
-                closing = '"' + raw.group(1)
-                found = source.find(closing, raw.end())
-                end = len(source) if found < 0 else found + len(closing)
+            at = cur
+        elif tok == "'":
+            char = CHAR_LITERAL.match(source, pos)
+            if char:
+                blank = " " * (char.end() - pos)
+                kept.append(blank)
+                code.append(blank)
+                at = char.end()
             else:
-                end = at + 1
-                while end < len(source) and source[end] != '"':
-                    end += 2 if source[end] == "\\" else 1
-                end = min(end + 1, len(source))
-            kept.append(source[at:end])
-            code.append('"' + " " * max(end - at - 2, 0) + '"' if end - at >= 2 else '"')
+                kept.append("'")
+                code.append("'")
+                at = pos + 1
+        elif tok == '"':
+            end = _DQ_STRING.match(source, pos).end()
+            kept.append(source[pos:end])
+            code.append('"' + " " * max(end - pos - 2, 0) + '"' if end - pos >= 2 else '"')
             at = end
-        elif char := CHAR_LITERAL.match(source, at):
-            blank = " " * (char.end() - at)
-            kept.append(blank)
-            code.append(blank)
-            at = char.end()
         else:
-            kept.append(source[at])
-            code.append(source[at])
-            at += 1
+            closing = '"' + "#" * tok.count("#")
+            found = source.find(closing, match.end())
+            end = n if found < 0 else found + len(closing)
+            kept.append(source[pos:end])
+            code.append('"' + " " * max(end - pos - 2, 0) + '"' if end - pos >= 2 else '"')
+            at = end
     return "".join(kept), "".join(code)
 
 
 def _without_test_items(kept: str, code: str) -> tuple[str, str]:
     """Both, less each `#[cfg(test)]` item, which isn't in what ships. Braces are counted in `code`,
     where no string can hold one."""
-    while found := re.search(r"#\[cfg\(test\)\]", code):
-        at = found.end()
-        while at < len(code) and code[at] not in "{;":
-            at += 1
-        if at < len(code) and code[at] == "{":
-            depth = 0
-            while at < len(code):
-                depth += {"{": 1, "}": -1}.get(code[at], 0)
-                at += 1
+    while found := _CFG_TEST.search(code):
+        head = _BRACE_OR_SEMI.search(code, found.end())
+        if head is None:
+            at = len(code)
+        elif head.group(0) == "{":
+            depth, at = 0, len(code)
+            for brace in _BRACE.finditer(code, head.start()):
+                depth += 1 if brace.group(0) == "{" else -1
                 if not depth:
+                    at = brace.end()
                     break
         else:
-            at += 1
+            at = head.end()
         kept, code = kept[:found.start()] + kept[at:], code[:found.start()] + code[at:]
     return kept, code
+
+
+@functools.lru_cache(maxsize=2048)
+def _strip_production(source: str) -> tuple[str, str]:
+    return _without_test_items(*_strip(source))
+
+
+@functools.lru_cache(maxsize=2048)
+def _scan_source_file(
+    name: str,
+    source: str,
+    writer_files: frozenset[str],
+    sqlite_doors_allow: tuple[tuple[str, int], ...],
+    file_doors_allow: tuple[tuple[str, int], ...],
+    names_the_database_in: frozenset[str],
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    wrong: list[str] = []
+    sqlite_doors: list[tuple[str, str]] = []
+    if "/tests/" in name:
+        kept, _ = _strip(source)
+        for statement in kept.split(";"):
+            if FILE_DOOR.search(statement) and NAMES_THE_DATABASE.search(statement):
+                wrong.append(f"{name}: a test opens the database but through SQLite: "
+                             f"{' '.join(statement.split())}")
+        return tuple(wrong), ()
+    kept, code = _strip_production(source)
+    for found in SQLITE_DOOR.finditer(code):
+        sqlite_doors.append((name, code[found.start():code.find(";", found.start())]))
+    for found in WAYS_ROUND_THE_FLAGS.finditer(kept):
+        if ((name in writer_files and found.group(0) in ("journal_mode", "wal_checkpoint"))
+                or (name == "mentis-record/src/open.rs"
+                    and found.group(0) == "journal_mode")):
+            continue
+        wrong.append(f"{name}: {found.group(0)}")
+    for statement in _USE_STMT.findall(code):
+        if _FS_OR_RUSQLITE.search(statement) and DISGUISED_IMPORT.search(statement):
+            wrong.append(f"{name}: an import a door could hide behind: {statement}")
+    if _CONN_ALIAS.search(code):
+        wrong.append(f"{name}: another name for Connection")
+    doors = len(FILE_DOOR.findall(code))
+    sqlite_map = dict(sqlite_doors_allow)
+    allowed = (sqlite_map[name] if name in sqlite_map
+               else dict(file_doors_allow).get(name, 0))
+    if doors > allowed:
+        wrong.append(f"{name}: {doors} ways to open a file by path, and FILE_DOORS allows "
+                     f"{allowed}")
+    names = NAMES_THE_DATABASE.search(kept)
+    if names and name not in names_the_database_in:
+        wrong.append(f"{name}: names the database: {names.group(0)}")
+    if names and doors and name not in sqlite_map:
+        wrong.append(f"{name}: names the database and opens files")
+    if name.split("/")[0] != "mentis-record" and "rusqlite" in code:
+        wrong.append(f"{name}: reaches for rusqlite")
+    return tuple(wrong), tuple(sqlite_doors)
+
 
 def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[str]:
     """Everything wrong with how `crates/` could reach a database, by path relative to `crates/`.
@@ -436,41 +516,16 @@ def door_violations(sources: dict[str, str], manifests: dict[str, str]) -> list[
     """
     wrong: list[str] = []
     sqlite_doors: list[tuple[str, str]] = []
+    writer_files = frozenset(WRITER_FILES)
+    sqlite_doors_allow = tuple(sorted((k, v[1]) for k, v in SQLITE_DOORS.items()))
+    file_doors_allow = tuple(sorted((k, v[0]) for k, v in FILE_DOORS.items()))
+    names_db_in = frozenset(NAMES_THE_DATABASE_IN)
     for name, source in sorted(sources.items()):
-        kept, code = _strip(source)
-        if "/tests/" in name:
-            for statement in kept.split(";"):
-                if FILE_DOOR.search(statement) and NAMES_THE_DATABASE.search(statement):
-                    wrong.append(f"{name}: a test opens the database but through SQLite: "
-                                 f"{' '.join(statement.split())}")
-            continue
-        kept, code = _without_test_items(kept, code)
-        for found in SQLITE_DOOR.finditer(code):
-            sqlite_doors.append((name, code[found.start():code.find(";", found.start())]))
-        for found in WAYS_ROUND_THE_FLAGS.finditer(kept):
-            if ((name in WRITER_FILES and found.group(0) in ("journal_mode", "wal_checkpoint"))
-                    or (name == "mentis-record/src/open.rs"
-                        and found.group(0) == "journal_mode")):
-                continue
-            wrong.append(f"{name}: {found.group(0)}")
-        for statement in re.findall(r"\buse\s[^;]*;", code):
-            if re.search(r"\bfs\b|\brusqlite\b", statement) and DISGUISED_IMPORT.search(statement):
-                wrong.append(f"{name}: an import a door could hide behind: {statement}")
-        if re.search(r"\b(?:type|const|static)\s+\w+[^;]*=\s*[^;]*\bConnection\b", code):
-            wrong.append(f"{name}: another name for Connection")
-        doors = len(FILE_DOOR.findall(code))
-        allowed = (SQLITE_DOORS[name][1] if name in SQLITE_DOORS
-                   else FILE_DOORS.get(name, (0, ""))[0])
-        if doors > allowed:
-            wrong.append(f"{name}: {doors} ways to open a file by path, and FILE_DOORS allows "
-                         f"{allowed}")
-        names = NAMES_THE_DATABASE.search(kept)
-        if names and name not in NAMES_THE_DATABASE_IN:
-            wrong.append(f"{name}: names the database: {names.group(0)}")
-        if names and doors and name not in SQLITE_DOORS:
-            wrong.append(f"{name}: names the database and opens files")
-        if name.split("/")[0] != "mentis-record" and "rusqlite" in code:
-            wrong.append(f"{name}: reaches for rusqlite")
+        file_wrong, file_sqlite = _scan_source_file(
+            name, source, writer_files, sqlite_doors_allow, file_doors_allow, names_db_in
+        )
+        wrong.extend(file_wrong)
+        sqlite_doors.extend(file_sqlite)
 
     # Connection-opening expressions exist only at the registered doors, in their exact counts.
     opened = {name: sum(found == name for found, _ in sqlite_doors) for name in SQLITE_DOORS}

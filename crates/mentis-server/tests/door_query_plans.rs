@@ -96,61 +96,29 @@ fn brain() -> PathBuf {
             .join("brain-copy-master")
         });
     let to = Path::new(env!("CARGO_TARGET_TMPDIR")).join("door-plans-brain");
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::create_dir_all(&to).unwrap();
-    // The record is copied through SQLite, as every Brain copy is (AGENTS.md): the backup API
-    // from a read-only connection. The corpus file beside it is not the database.
     let exe =
         std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
-    let done = std::process::Command::new(&exe)
-        .arg("-c")
-        .arg(
-            "import sqlite3, sys, pathlib\n\
-             src = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)\n\
-             dst = sqlite3.connect(sys.argv[2])\n\
-             src.backup(dst)\n\
-             dst.close(); src.close()",
-        )
-        .arg(from.join(mentis_record::CORPUS_DB))
-        .arg(to.join(mentis_record::CORPUS_DB))
-        .output()
-        .unwrap();
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    let corpus = from.join("mentis-corpus.json");
-    if corpus.is_file() {
-        std::fs::copy(&corpus, to.join("mentis-corpus.json")).unwrap();
-        let mut perms = std::fs::metadata(to.join("mentis-corpus.json"))
-            .unwrap()
-            .permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        std::fs::set_permissions(to.join("mentis-corpus.json"), perms).unwrap();
-    }
-    // The copy is brought to this build's schema by the migration runner, the one way a Brain is
-    // migrated: R1's master copy is older (schema 1), and a `MENTIS_PLAN_BRAIN` already current
-    // has nothing pending. Only the copy is migrated.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let helper = root
+        .join("crates")
+        .join("mentis-record")
+        .join("tests")
+        .join("support")
+        .join("prepared_brain.py");
     let done = std::process::Command::new(&exe)
-        .arg("-c")
-        .arg(
-            "import sys\n\
-             from mentis.spine import migrations\n\
-             if migrations.plan(sys.argv[1]).get('migrations'):\n\
-             \x20   migrations.apply(sys.argv[1], allow_breaking=True)",
-        )
+        .arg(helper)
+        .arg("database")
+        .arg(&from)
         .arg(&to)
         .current_dir(&root)
+        .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
         .env("PYTHONPATH", &root)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .unwrap();
     assert!(
         done.status.success(),
-        "migrating the copy: {}",
+        "preparing the Brain copy: {}",
         String::from_utf8_lossy(&done.stderr)
     );
     to

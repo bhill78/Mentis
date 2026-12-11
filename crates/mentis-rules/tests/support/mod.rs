@@ -74,18 +74,55 @@ pub fn side(arg: &str, brain: &Path) -> String {
     run(python().arg(script).arg(arg).arg(brain))
 }
 
+fn copy_dir_writable(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_writable(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+            let mut perms = std::fs::metadata(&to).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            std::fs::set_permissions(&to, perms).unwrap();
+        }
+    }
+}
+
+fn prepared_seed_template() -> &'static Path {
+    static TEMPLATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let helper = repo_root()
+            .join("crates")
+            .join("mentis-record")
+            .join("tests")
+            .join("support")
+            .join("prepared_brain.py");
+        let out = run(python()
+            .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
+            .arg(helper)
+            .args(["seed", "--template-only"]));
+        let path = PathBuf::from(out.lines().last().expect("prepared_brain prints path").trim());
+        assert!(
+            path.join("corpus.db").is_file(),
+            "no prepared BRAIN-SEED at {}",
+            path.display()
+        );
+        path
+    })
+}
+
 /// BRAIN-SEED at `dest`, as `seed_brain.py` builds it, and its identity checked by that script;
 /// then brought to this clone's schema by this clone's `mentis.migrate` (0002-erasure raises
-/// `min_reader`, and this build's ledger names it).
+/// `min_reader`, and this build's ledger names it). Prepared once per `(seed inputs, migrations)`
+/// key and copied into an isolated mutable directory per test.
 pub fn seed(dest: &Path) {
-    let script = repo_root().join("tools").join("r1").join("seed_brain.py");
     let _ = std::fs::remove_dir_all(dest);
     std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-    run(python().arg(script).arg(dest));
-    run(python()
-        .args(["-m", "mentis.migrate"])
-        .arg(dest)
-        .args(["--apply", "--allow-breaking"]));
+    copy_dir_writable(prepared_seed_template(), dest);
 }
 
 /// A new scratch directory holding a BRAIN-SEED with the changes written.
