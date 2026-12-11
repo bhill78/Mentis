@@ -49,6 +49,9 @@ class ScriptedAgent:
         self.auth_failure = auth_failure
         self.conn: Any = None
         self.sessions: dict[str, dict[str, Any]] = {}
+        # Every session gets a new id, also after others closed: numbering by how many are open
+        # gave a new session a live one's id, and closing either then lost the other.
+        self.opened = 0
 
     def on_connect(self, conn: Any) -> None:
         self.conn = conn
@@ -67,7 +70,8 @@ class ScriptedAgent:
     ) -> NewSessionResponse:
         if self.auth_failure:
             raise RequestError.auth_required({"authMethods": ["test-login"]})
-        session_id = f"test-{os.getpid()}-{len(self.sessions)}"
+        session_id = f"test-{os.getpid()}-{self.opened}"
+        self.opened += 1
         self.sessions[session_id] = {
             "cwd": cwd,
             "mcp_names": [server.name for server in (mcp_servers or [])],
