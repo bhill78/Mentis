@@ -972,7 +972,13 @@ async fn artifact_answer(
     // A Magnet-scoped grant's `read_artifact` was confined at the door; its `return_artifact` is
     // confined in the job, inside its key.
     let magnet = rules::magnet_kind(&granted.grant().scope).is_some();
-    if !(quick || magnet || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
+    if !(quick
+        || magnet
+        || matches!(
+            granted.grant().scope.as_str(),
+            "worker" | "organising" | "manual-session"
+        ))
+    {
         return Err("a scope whose reach is Python's");
     }
     if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {
@@ -1003,13 +1009,12 @@ async fn artifact_answer(
     let root = shared.mirror.brain().to_path_buf();
     let op = op.to_owned();
     let context = shared.context.clone();
+    let reach = reach_request(&grant, &parsed);
     let ran = tokio::task::spawn_blocking(move || {
         // The object references on the request's asking Turns and its lineage, read by the engine
         // before the job (never inside it), so its reach can follow them; unread, they forward.
-        let objects = grant
-            .expectation
+        let objects = reach
             .as_deref()
-            .filter(|e| !e.is_empty())
             .and_then(|exp| {
                 let engine = crate::objectref::Engine {
                     window: &context.window,
@@ -1070,12 +1075,11 @@ async fn workspace_answer(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let context = shared.context.clone();
+    let reach = reach_request(&grant, &parsed);
     let ran = tokio::task::spawn_blocking(move || {
         let manifest = wid.and_then(|wid| workspace_objects::load(&root, &wid));
-        let objects = grant
-            .expectation
+        let objects = reach
             .as_deref()
-            .filter(|e| !e.is_empty())
             .and_then(|exp| {
                 let engine = crate::objectref::Engine {
                     window: &context.window,
@@ -1097,6 +1101,21 @@ async fn workspace_answer(
     })
     .await;
     job_answered(ran, "workspace read")
+}
+
+/// The request whose reach the engine reads before a job: the grant's, or for a hand-started
+/// session the one it names in `under` (whether it carries it is the job's to say,
+/// `session_work::carried_grant`; reading a request's object references writes nothing).
+fn reach_request(grant: &artifacts::Grant, args: &mentis_ops::pyjson::Py) -> Option<String> {
+    if grant.scope == "manual-session" {
+        return match args.get("under") {
+            Some(mentis_ops::pyjson::Py::Str(u)) if !u.trim().is_empty() => {
+                Some(u.trim().to_owned())
+            }
+            _ => None,
+        };
+    }
+    grant.expectation.clone().filter(|e| !e.is_empty())
 }
 
 /// A door write job's end, for the door: its answer, or a forward. A job that forwarded was rolled
@@ -1249,7 +1268,7 @@ async fn turn_answer(
     // in `respond` carrying an `adm-` part or `delegate` handing on `artifacts`) is read before
     // the writer job, never inside it.
     let mut exact: Option<std::sync::Arc<crate::objectref::Readings>> = None;
-    let reply_wanted = if op == "respond"
+    let reply_wanted = if matches!(op.as_str(), "respond" | "record_request")
         && let Some(mentis_ops::pyjson::Py::List(items)) = parsed.get("parts")
         && items.iter().any(crate::objectref::is_object)
     {
@@ -1257,10 +1276,9 @@ async fn turn_answer(
     } else {
         None
     };
-    let needs_reach = grant
-        .expectation
+    let reach = reach_request(&grant, &parsed);
+    let needs_reach = reach
         .as_deref()
-        .filter(|e| !e.is_empty())
         .filter(|_| {
             (op == "respond"
                 && matches!(parsed.get("parts"), Some(mentis_ops::pyjson::Py::List(items))

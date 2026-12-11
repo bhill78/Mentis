@@ -138,9 +138,13 @@ fn the_rust_door_answers_workspace_objects_as_python_s_door_does() {
     let mut keyed = calls[0].clone();
     keyed["args"]["op_key"] = json!("k");
     assert!(rust_answer(&writer, &root, &keyed).is_err());
+    // A hand-started session is answered here (D3a): naming no request in `under`, the request
+    // its grant names is not the work it carries, so it is refused as Python refuses it.
     let mut session = calls[0].clone();
     session["grant"]["scope"] = json!("manual-session");
-    assert!(rust_answer(&writer, &root, &session).is_err());
+    let (status, body) = rust_answer(&writer, &root, &session).expect("answered here");
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("carries no request"), "{body}");
     drop(writer);
     task.join();
     assert_eq!(records(&root), before, "a read writes nothing");

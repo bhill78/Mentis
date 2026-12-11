@@ -151,13 +151,14 @@ fn ready_now(rec: &mut Rec<'_, '_>, sid: &str) -> R<Option<Py>> {
     ])))
 }
 
-/// `_where(asked)` for a dispatched run: its own Conversation, or one opened under its request.
-/// A hand-started session carries no request here, so it is refused before this.
+/// `_where(asked)`: its own Conversation, or one opened under its request -- for a hand-started
+/// session carrying a request (`session_work::carried_grant`), one its own execution opened.
 fn where_refused(
     rec: &mut Rec<'_, '_>,
     asked: &str,
     here: Option<&str>,
     parent: &str,
+    session: Option<&str>,
 ) -> R<Option<Answer>> {
     if here == Some(asked) {
         return Ok(None);
@@ -171,8 +172,11 @@ fn where_refused(
             repr(asked)?
         ))));
     }
-    let mine = rec
-        .children(parent)?
+    let opened = match session {
+        Some(execution) => rec.of_execution(execution)?,
+        None => rec.children(parent)?,
+    };
+    let mine = opened
         .iter()
         .any(|a| a.is(CONVERSATION_OPENED) && a.conversation.as_deref() == Some(asked));
     if mine {
@@ -463,7 +467,10 @@ pub(crate) fn request_input(
     let Some(conversation) = conversation_of(rec, &root)? else {
         return Ok(plain_refusal(format!("{} is not a post in a Conversation", repr(&root)?)));
     };
-    if let Some(refused) = where_refused(rec, &conversation, w.here.as_deref(), &parent)? {
+    let session =
+        (grant.scope == "manual-session").then(|| grant.execution.as_deref().unwrap_or(""));
+    if let Some(refused) = where_refused(rec, &conversation, w.here.as_deref(), &parent, session)?
+    {
         return Ok(refused);
     }
     if !alone(rec, &root)? {

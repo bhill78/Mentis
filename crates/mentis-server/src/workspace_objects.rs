@@ -12,7 +12,9 @@
 //! reference. Python builds those from a `frozenset`, whose order differs between its own processes;
 //! this writes them in the order the manifest's types declare.
 //!
-//! Forwards: a call carrying an `op_key`, a scope other than a dispatched run's, authority the owner
+//! A hand-started session reads under a request it carries (`under`), as a run carrying it would.
+//!
+//! Forwards: a call carrying an `op_key`, a scope other than a dispatched run's or a session's, authority the owner
 //! has since withdrawn (Python words it), a manifest `pyjson` can't hold, a manifest that is a
 //! link, and every shape the reach rules forward.
 
@@ -899,6 +901,16 @@ fn run(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, manifest: Option<&Kept>)
     if args.get("op_key").is_some() {
         return fwd("a read carrying an op_key");
     }
+    // A HAND-STARTED SESSION reads a workspace only under a request it carries, named in `under`
+    // and checked against what it carries (`session_work::carried_grant`).
+    let carried = match crate::session_work::carried_grant(rec, grant, "workspace_objects", args)? {
+        Ok(carried) => carried,
+        Err(refused) => return Ok(refused),
+    };
+    let (grant, args) = match &carried {
+        Some((g, a)) => (g, a),
+        None => (grant, args),
+    };
     if !crate::turns::admitted(rec, grant, "workspace_objects")? {
         return fwd("workspace_objects not admitted by the authority in force");
     }
@@ -1039,7 +1051,9 @@ pub fn answer_with_objects(
     manifest: Option<&Kept>,
     objects: Option<&crate::objectref::Readings>,
 ) -> Result<Answer, WriteError> {
-    let decided = if !args.is_dict() || !matches!(grant.scope.as_str(), "worker" | "organising") {
+    let decided = if !args.is_dict()
+        || !matches!(grant.scope.as_str(), "worker" | "organising" | "manual-session")
+    {
         Ok(Err(Forward("a scope whose reach is Python's")))
     } else {
         let mut rec = Rec::new(tx, root);
