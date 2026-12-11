@@ -1180,6 +1180,8 @@ def in_conversation(corpus, cv, conversation, ref, *,
     if st not in ("held", "held-but-missing", "held-but-corrupt"):
         return None, f"it is {st}"
     made = producing_act(corpus, cv, ref)
+    if made is not None and _held_by_its_returner(made):
+        return _posted_by_returner(corpus, cv, conversation, ref, made)
     if made is None or made.get("conversation") != conversation:
         return None, "it is not held in this Conversation"
     producer = {"act": made["id"], "kind": made["act"],
@@ -1219,6 +1221,135 @@ def in_conversation(corpus, cv, conversation, ref, *,
                     "conversation": conversation, "turn": row["turn"],
                     "producer": producer}, ""
     return None, "no live Turn in this Conversation carries it"
+
+
+def _held_by_its_returner(made: dict) -> bool:
+    """A file a hand-started session held WITHOUT a request (`return_artifact`
+    naming no `under`): returned, in no Conversation, under no work."""
+    return (made.get("act") == RETURNED and not made.get("conversation")
+            and not made.get("caused_by"))
+
+
+def _posted_by_returner(corpus, cv, conversation, ref, made):
+    """`in_conversation` for a file held by its returner and no work: held in
+    `conversation` while a live Turn there BY WHOEVER RETURNED IT carries it --
+    the rule a person's attachment reused without re-upload follows. Somebody
+    else quoting the ref does not place it (the laundering `in_conversation`
+    refuses), and it goes when every such Turn is deleted."""
+    for row in cv.turns(conversation):
+        if row["entry"].get("attributed_to") != made.get("actor"):
+            continue
+        if ref in held_refs(corpus, _parts_of(corpus, row["turn"])):
+            return {"ref": ref, "because": "posted-in-conversation",
+                    "conversation": conversation, "turn": row["turn"],
+                    "producer": {"act": made["id"], "kind": made["act"],
+                                 "actor": made.get("actor"),
+                                 "execution": made.get("execution"),
+                                 "expectation": None}}, ""
+    return None, ("no live Turn in this Conversation by whoever returned it "
+                  "carries it")
+
+
+#: How a hand-started session's Participant takes part in a Conversation
+#: (`participation`), and the reasons its reads give (`session_reach`).
+SESSION_RETURNED = "returned-by-this-participant"
+SESSION_PARTICIPATES = "in-a-conversation-it-takes-part-in"
+
+
+def participation(cv, participant, conversation) -> str | None:
+    """How `participant` takes part in `conversation`, or None.
+
+    WHAT "PARTICIPATES IN" MEANS FOR A SESSION'S READS (D3b), from the record
+    and nothing else: `joined` -- a `participates-in` link to it, which opening
+    it, being summoned into it or being added writes; `posted` -- the author
+    of a Turn in it; `addressed` -- named in a Turn's `addressed_to` there.
+    Deleted Turns count for nothing (`cv.turns` lists the live ones).
+    Rust: `artifacts::participation`."""
+    if not participant or not conversation:
+        return None
+    if conversation in cv.conversations_of(participant):
+        return "joined"
+    for row in cv.turns(conversation):
+        entry = row["entry"]
+        if entry.get("attributed_to") == participant:
+            return "posted"
+        if participant in ((entry.get("body") or {}).get("addressed_to") or ()):
+            return "addressed"
+    return None
+
+
+def session_reach(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
+    """`reachable` for a hand-started session: `(reason, "")` or `(None,
+    why_not)`. NOT BRAIN-WIDE (D3b). What it reaches, in this order:
+
+      * with a request it carries named in `under` (`session_carried_grant`
+        put it on the grant), what a run carrying that request reaches --
+        the ordinary rule, unchanged;
+      * an acquired file, as anybody's read does (`acquired_reach`);
+      * a file its own Participant returned (`return_artifact`), whatever
+        work, if any, it was returned under;
+      * a file held in a Conversation its Participant takes part in
+        (`participation`), by the rule a run's Conversation reach asks
+        (`in_conversation`): restricted work's returns stay closed, a
+        deleted Turn holds nothing, and a ref quoted into a Conversation it
+        was not brought into is not held there.
+
+    Nothing else: not another Conversation's, and not the Caretaker's held
+    evidence. Rust: `artifacts::session_reach`."""
+    why_not = "this session names no request in `under`"
+    if grant.get("expectation"):
+        got, why_not = reachable(corpus, cv, grant, ref, as_run=True)
+        if got is not None:
+            return got, ""
+    acquired = acquired_reach(corpus, ref)
+    if acquired is not None:
+        return acquired
+    st = describe(corpus, ref, verify=False)["state"]
+    if st not in ("held", "held-but-missing", "held-but-corrupt"):
+        return None, f"it is {st}"
+    made = producing_act(corpus, cv, ref)
+    if made is None:
+        return None, "nothing in the record brought it in"
+    producer = {"act": made["id"], "kind": made["act"],
+                "actor": made.get("actor"), "execution": made.get("execution"),
+                "expectation": made.get("caused_by")}
+    me = grant.get("participant")
+    if made["act"] == RETURNED and me and made.get("actor") == me:
+        return {"ref": ref, "because": SESSION_RETURNED,
+                "producer": producer}, ""
+    conversation = made.get("conversation")
+    if not conversation and not _held_by_its_returner(made):
+        return None, (f"{why_not}; it is held in no Conversation, and this "
+                      f"session's Participant did not return it")
+    # Held by somebody else and no work: wherever its returner posted it.
+    for here in ([conversation] if conversation else
+                 _posted_in(corpus, cv, ref, made)):
+        how = participation(cv, me, here)
+        if how is None:
+            continue
+        got, not_here = in_conversation(corpus, cv, here, ref)
+        if got is None:
+            return None, f"{why_not}; {not_here}"
+        return {**got, "because": SESSION_PARTICIPATES,
+                "held_as": got["because"], "participation": how}, ""
+    return None, (f"{why_not}; it is held in "
+                  + (f"{conversation}, " if conversation else "no ")
+                  + "Conversation this session's Participant takes part in "
+                    "(has posted in, opened, been addressed or summoned in)")
+
+
+def _posted_in(corpus, cv, ref, made) -> list[str]:
+    """The Conversations a file held by its returner was posted in, by that
+    returner: where `_posted_by_returner` can place it."""
+    out, seen = [], set()
+    for a in cv.history(actor=made.get("actor")):
+        here, turn = a.get("conversation"), a.get("turn")
+        if not here or not turn or here in out or turn in seen:
+            continue
+        seen.add(turn)
+        if ref in held_refs(corpus, _parts_of(corpus, turn)):
+            out.append(here)
+    return out
 
 
 #: A Magnet-confined run's own held material (`magnet_own_reach`).
@@ -1272,15 +1403,20 @@ def magnet_own_reach(corpus, cv, grant: dict, ref: str):
                      f"scope, and this is that Magnet's own held material"}, ""
 
 
-def reachable(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
+def reachable(corpus, cv, grant: dict, ref: str, *,
+              as_run: bool = False) -> tuple[dict | None, str]:
     """Whether THIS execution may read `ref`, and why -- what the door checks.
 
     `(reason, "")` when it may, `(None, why_not)` when it may not. The reason
     is recorded on the SUPPLIED act, so the record says why bytes went where.
+    A hand-started session's reach is `session_reach`, which asks this again
+    `as_run` for the request it names in `under`.
     """
-    from mentis.worker import TRANSIENT_SCOPE
+    from mentis.worker import SESSION_SCOPE, TRANSIENT_SCOPE
     if grant.get("scope") == TRANSIENT_SCOPE:
         return quick_ask_reach(corpus, cv, ref)
+    if grant.get("scope") == SESSION_SCOPE and not as_run:
+        return session_reach(corpus, cv, grant, ref)
     from mentis.read_access import caretaker
     access = caretaker(corpus, cv, grant)
     if not access["caretaker"]:

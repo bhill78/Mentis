@@ -697,18 +697,64 @@ SESSION_ACTS = ("record_request", "record_outcome", "take_up", "contribute")
 SESSION_COORDINATION = ("delegate", "summon_participant", "attach_follow_up",
                         "change_workflow", RESUME_INTAKE, "write_source")
 
-#: Every op a session may name `under` for: the coordinating ones, and those
-#: whose lineage needs carried work.
+#: WHAT A SESSION DOES WITH A REQUEST AS ITS CARRIED WORK (D3a, agent
+#: accessibility 2026-12-11). Each is what a dispatched run does with the
+#: request it carries -- answering it, asking the owner under it, waiting under
+#: it, returning into it, reading what it reaches -- and a session that names
+#: `under=<a request it carries>` (`_session_carries`) does it with THAT
+#: request as its carried work: `session_carried_grant` turns the session's
+#: grant and the verified request into the grant such a run would hold, in one
+#: place, and every op below reads that grant exactly as it reads a run's.
+#: `respond`, `return_artifact`, `read_artifact`, `propose_revision` and a
+#: timer's read also work without `under` (`SESSION_UNDER_OPTIONAL`).
+SESSION_CARRIED_UNDER = ("respond", "request_decision", "request_input",
+                         "answer", "timer", "await_work", "return_artifact",
+                         "propose_revision", "read_artifact", "record_verdict",
+                         WORKSPACE_READ)
+
+#: Every op a session may name `under` for: the coordinating ones, those
+#: whose lineage needs carried work, and the carried ones.
 SESSION_UNDER = SESSION_COORDINATION + ("record_discovered_work", "take_up",
-                                        "contribute")
+                                        "contribute") + SESSION_CARRIED_UNDER
 
 #: What a session may call only with `under`: refused without one.
-SESSION_NEEDS_UNDER = SESSION_COORDINATION + ("record_discovered_work",
-                                              "take_up")
+SESSION_NEEDS_UNDER = SESSION_COORDINATION + (
+    "record_discovered_work", "take_up", "request_decision", "request_input",
+    "answer", "await_work", "record_verdict", WORKSPACE_READ)
 
 _NEEDS_UNDER_WORDS = ("Hand-started session: only with under=<a request this "
-                      "session recorded with record_request>; refused without "
-                      "it. ")
+                      "session recorded with record_request, took up, or was "
+                      "granted>; refused without it. ")
+
+#: WHAT A CARRIED OP DOES FOR A SESSION WITHOUT `under`, said first in its
+#: description (`session_tools`) so the tool list is truthful; the door decides.
+SESSION_UNDER_OPTIONAL = {
+    "respond": (
+        "Hand-started session: without `under`, posts in `conversation` (a "
+        "Conversation of this record; optionally replying to the Turn "
+        "`reply_to`) as your Participant, answering nothing -- no `fulfils`, "
+        "`outcome` or `results`. With under=<a request you carry> it answers "
+        "that request, as a dispatched run answers its own. "),
+    "return_artifact": (
+        "Hand-started session: the path is a regular file this process can "
+        "read, relative to where it was started. Without `under` the file is "
+        "held as yours and the `ref` can go in a post's parts, in "
+        "record_request's parts or record_outcome's references; with "
+        "under=<a request you carry> it is returned into that request. "),
+    "read_artifact": (
+        "Hand-started session: reaches artifacts held in Conversations your "
+        "Participant takes part in (has posted in, opened, been addressed or "
+        "summoned in), ones you returned yourself, and with under=<a request "
+        "you carry> what that request reaches. Not the whole Brain. "),
+    "propose_revision": (
+        "Hand-started session: proposes a successor to any material you can "
+        "read; `under` is optional and only places the proposal under that "
+        "request. "),
+    "timer": (
+        "Hand-started session: marking a timer needs under=<a request you "
+        "carry> (the owner's direction); reading one needs it unless the "
+        "post is in a Conversation you opened. "),
+}
 
 
 def session_orient(grant: dict | None, value: dict) -> dict:
@@ -720,11 +766,19 @@ def session_orient(grant: dict | None, value: dict) -> dict:
     later = [o for o in value["you_may"] if o in SESSION_NEEDS_UNDER]
     return {**value, "you_may": now,
             "you_may_only_under_a_request": later,
-            "you_may_only_under_why": (
-                "a hand-started session coordinates, and finds work, only "
-                "under a request it recorded: record_request first, then pass "
-                "its expectation as `under`. Without it these are refused. "
-                "contribute needs no request.")}
+            "you_may_only_under_why": SESSION_ONLY_UNDER_WHY}
+
+
+#: Why `you_may_only_under_a_request` lists what it lists. Rust:
+#: `orient::SESSION_ONLY_UNDER_WHY`.
+SESSION_ONLY_UNDER_WHY = (
+    "a hand-started session coordinates, finds work, asks the owner, waits, "
+    "answers a form, records a verdict and reads a workspace only under a "
+    "request it carries (one it recorded with record_request, took up, or was "
+    "granted): pass its expectation as `under`. Without it these are refused. "
+    "contribute needs no request; respond, return_artifact, read_artifact, "
+    "propose_revision and timer reads work without one, and act on that "
+    "request when `under` names it.")
 
 
 def session_tools(tools: list[dict]) -> list[dict]:
@@ -733,20 +787,21 @@ def session_tools(tools: list[dict]) -> list[dict]:
     for t in tools:
         if t["name"] in SESSION_NEEDS_UNDER:
             t = {**t, "description": _NEEDS_UNDER_WORDS + t["description"]}
+        elif t["name"] in SESSION_UNDER_OPTIONAL:
+            t = {**t, "description": SESSION_UNDER_OPTIONAL[t["name"]]
+                 + t["description"]}
         out.append(t)
     return out
 
-#: WHAT ONLY A CARRIED REQUEST GIVES MEANING TO: answering it, asking the
-#: owner to decide under it, waiting under it, finding work under it, committing or
-#: returning into it, revising what it delivered, and reading what it reaches.
-#: Each refuses without one ("this execution carries no expectation"), so a
-#: session is not shown them -- a tool that always refuses is a worse surface
-#: than a smaller one (`serve`).
-SESSION_CARRIED = ("respond", "request_decision", "request_input", "answer",
-                   "timer",
-                   "await_work", "arm_detached", "return_artifact",
-                   "propose_revision", "read_artifact", "record_verdict",
-                   WORKSPACE_READ)
+#: WHAT ONLY A MARS RUN IDENTITY GIVES MEANING TO, withheld from a session.
+#: Arming a detached helper needs the request's current carrier as a run, and a
+#: helper's report resumes a run; a session is neither (`submit_job` and
+#: `initiate_release` are not organising operations at all, `GOVERNED`). Every
+#: other carried op is a session's under a request it carries
+#: (`SESSION_CARRIED_UNDER`) -- withholding them all, as this once did, left a
+#: session that had recorded its work unable to answer it, return a file or
+#: read one (agent accessibility 2026-12-11, D3).
+SESSION_CARRIED = ("arm_detached",)
 
 #: WHO A HAND-STARTED SESSION IS RECORDED AS. One durable Participant, never a
 #: runtime's name: which runtime ran a session is the act's own `runtime`, and
@@ -817,8 +872,8 @@ def permitted(scope: str | None, operations=None) -> tuple[str, ...]:
     # rule, having no request of its own (`mentis.artifacts.reachable`).
     if scope == TRANSIENT_SCOPE:
         return READS + SOURCE_READS + ("read_artifact",)
-    # A HAND-STARTED SESSION: what @Caretaker may do, less what only a carried
-    # request gives meaning to (`SESSION_SCOPE`, `SESSION_CARRIED`).
+    # A HAND-STARTED SESSION: what @Caretaker may do, less what only a run
+    # identity gives meaning to (`SESSION_SCOPE`, `SESSION_CARRIED`).
     if scope == SESSION_SCOPE:
         return tuple(o for o in permitted(
             "organising", AUTHORITY if operations is None else operations)
@@ -5833,6 +5888,35 @@ for _tool in ACT_TOOLS:
 
 ALL_TOOLS = TOOLS + ACT_TOOLS
 
+#: WHAT A SESSION'S CARRIED CALLS TAKE (D3): `under` on every carried op, and
+#: what a post and a recorded request say beside it. A dispatched run that
+#: sends `under` is refused at the door, as before.
+_CARRIED_UNDER_SCHEMA = {
+    "type": "string",
+    "description": "hand-started session: a request it carries (recorded "
+                   "with record_request, took up, or was granted) to act "
+                   "under, as a dispatched run acts under its own"}
+for _tool in ALL_TOOLS:
+    _props = _tool.setdefault("inputSchema", {"type": "object"}).setdefault(
+        "properties", {})
+    if _tool["name"] in SESSION_CARRIED_UNDER:
+        _props.setdefault("under", dict(_CARRIED_UNDER_SCHEMA))
+    if _tool["name"] == "respond":
+        _props.setdefault("conversation", {
+            "type": "string",
+            "description": "hand-started session without `under`: the "
+                           "Conversation to post in"})
+        _props.setdefault("reply_to", {
+            "type": "string",
+            "description": "hand-started session without `under`: the post "
+                           "(Turn) in that Conversation this replies to"})
+    if _tool["name"] == "record_request":
+        _props.setdefault("parts", {
+            "type": "array", "items": {"type": "object"},
+            "description": "content parts after the text, e.g. {\"type\": "
+                           "\"file\", \"ref\": \"adm-...\"} for a file you "
+                           "returned with return_artifact"})
+
 
 #: What a worker is told it can run. The names are the same reads the MCP
 #: server offers, because they are the same operations.
@@ -6242,6 +6326,9 @@ def _operate(surface: Surface, name: str, args: dict, grant: dict) -> dict:
     in `rendering` and the result is otherwise the operation's own.
     """
     try:
+        # A SESSION'S CARRIED CALL READS AS A RUN'S (D3a): its `under`, once
+        # verified, is the grant's carried request for everything below.
+        grant = session_carried_grant(surface.cv, grant, name, args)
         with _session_annotations(grant, args):
             out = _operation(surface, name, args, grant)
     except NotPermitted as exc:
@@ -6347,6 +6434,54 @@ def _session_carries(cv, expectation, actor) -> bool:
         return True
     from mentis.operational import session_grants
     return session_grants.granted(cv, expectation, actor) is not None
+
+
+def _not_carried(name, carried) -> NotPermitted:
+    """The ownership refusal of an `under` that names work a session does not
+    carry: one wording for every op that takes it."""
+    return NotPermitted(
+        op=name, boundary="ownership",
+        why=f"`under` names {carried!r}, which is not a request a "
+            f"hand-started session recorded, nor side work one took "
+            f"up",
+        recovery=["record_request(conversation, text, "
+                  "authorized_by) to record the request you are "
+                  "working on, then pass its `expectation` as "
+                  "`under`",
+                  "contribute(kind, text) to keep what you found "
+                  "without carrying anything"],
+        who="the owner, by asking for the work in Mentis")
+
+
+def session_carried_grant(cv, grant: dict, name: str, args: dict) -> dict:
+    """A session's grant, with the request it names in `under` as its carried
+    work -- the ONE place a carried op's session call becomes a carried call.
+
+    For a hand-started session calling one of `SESSION_CARRIED_UNDER` with
+    `under`, verified by `_session_carries`: the same grant with that request
+    as `expectation` and that request's Conversation as `conversation`, which
+    is what a run dispatched to carry it holds. Every carried op then reads it
+    as it reads a run's grant: the expectation it answers or waits under, the
+    Conversation it acts in, and what `artifacts.reachable` lets it read. The
+    scope stays the session's, so what it may call does not change, and no
+    run identity is invented: `run` stays absent, and an op that needs one
+    (`respond`'s one-answer-per-run check) asks the session's own question.
+    Without `under` the session's carried op carries nothing. Any other
+    grant or op is returned unchanged. Rust: `session_work::carried_grant`."""
+    if ((grant or {}).get("scope") != SESSION_SCOPE
+            or name not in SESSION_CARRIED_UNDER):
+        return grant
+    carried = str((args or {}).get("under") or "").strip()
+    if not carried:
+        # A SESSION'S CARRIED WORK IS ONLY EVER WHAT IT NAMES: a session grant
+        # carries no request of its own, and one that somehow named one would
+        # not read or answer by it.
+        return {**grant, "expectation": None, "conversation": None}
+    if not _session_carries(cv, carried, grant.get("participant")):
+        raise _not_carried(name, carried)
+    carrying = cv._act(carried) or {}
+    return {**grant, "expectation": carried,
+            "conversation": carrying.get("conversation")}
 
 
 # -- a workspace's curated references, to work routed from it -------------------
@@ -6747,18 +6882,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                           [f"call {name} without `under`"]))
         carrying = cv._act(carried)
         if not _session_carries(cv, carried, actor):
-            raise NotPermitted(
-                op=name, boundary="ownership",
-                why=f"`under` names {carried!r}, which is not a request a "
-                    f"hand-started session recorded, nor side work one took "
-                    f"up",
-                recovery=["record_request(conversation, text, "
-                          "authorized_by) to record the request you are "
-                          "working on, then pass its `expectation` as "
-                          "`under`",
-                          "contribute(kind, text) to keep what you found "
-                          "without carrying anything"],
-                who="the owner, by asking for the work in Mentis")
+            raise _not_carried(name, carried)
         parent = carried
         here = carrying.get("conversation")
 
@@ -6958,6 +7082,12 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     f"Workflow {workflow!r} does not stand, so it cannot "
                     f"govern a request")
         request_runtime = str(args.get("runtime") or "").strip() or None
+        # WHAT THE REQUEST WAS MADE WITH (D3c): content parts after its text,
+        # an attachment as the `adm-` it is held as -- so whoever carries the
+        # request is offered it (`artifacts.asked_with`), not a description.
+        attached = (_carried_parts(surface, cv, grant, args["parts"],
+                                   what="a recorded request")
+                    if args.get("parts") else [])
         detail = {"expects": "result", "manual_session": True,
                   "session_execution": execution,
                   **({"follow_up": follow_up} if follow_up != "ask" else {}),
@@ -6979,7 +7109,8 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     raise NotPermitted(_owner_stop.why(cv, held)
                                        + "; nothing may be recorded under it")
             turn = cv.say(conversation, actor,
-                          [text_part("\n\n".join(lines))], written_by=wrote)
+                          [text_part("\n\n".join(lines))] + attached,
+                          written_by=wrote)
             expectation = cv.expect(
                 turn, of=actor, kind="result", by=actor,
                 because=note or said, caused_by=request_parent, detail=detail)
@@ -7926,7 +8057,13 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             raise NotPermitted(
                 "return_artifact carries bytes read on the worker's side; a "
                 "path alone is not a return and is never followed here")
-        if not parent:
+        # A HAND-STARTED SESSION HOLDS A FILE WITHOUT A REQUEST (D3b): held
+        # as its own -- in no Conversation, under no work -- for it to put in
+        # a post, a recorded request or an outcome. Held in a Conversation
+        # only by being posted there by whoever returned it
+        # (`artifacts.in_conversation`). A run still returns only into the
+        # request it carries.
+        if not parent and not session:
             raise NotPermitted(
                 op=name, boundary="lineage",
                 why="this execution carries no request, so a returned file "
@@ -7947,8 +8084,10 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             claimed_media_type=args.get("media_type"),
             claimed_path=args.get("claimed_path"),
             claimed_digest=args.get("sha256"),
-            execution=execution, runtime=runtime, conversation=here,
-            turn=cv.expectation_state(parent)["turn"], caused_by=parent,
+            execution=execution, runtime=runtime,
+            conversation=here if parent else None,
+            turn=cv.expectation_state(parent)["turn"] if parent else None,
+            caused_by=parent,
             because=args.get("because") or "returned deliberately by the "
                                             "execution",
             written_by=wrote,
@@ -9334,17 +9473,38 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # including follow-up delivery, forms and completion reconciliation.
         # This also serializes unkeyed callers and joins a keyed transaction.
         # _operate's render/prose hooks deliberately remain outside this scope.
+        # A HAND-STARTED SESSION NAMING NO REQUEST POSTS (D3b): a Turn in a
+        # Conversation it may write in, answering nothing.
+        if session and not parent:
+            return _post_as_session(
+                surface, cv, args, grant,
+                conversation=_named_conversation(args.get("conversation")),
+                wrote=wrote)
         with cv.corpus.atomic():
             run = grant.get("run")
             start = cv._act(run) if isinstance(run, str) and run else None
             request = cv._act(parent) if parent else None
-            if (not start or start.get("act") != "execution-started"
+            # A SESSION'S IDENTITY IS ITS VERIFIED `under` (D3a,
+            # `session_carried_grant`): the request it carries, with its Turn,
+            # in the Conversation the grant now names. It has no run, so no
+            # run start is asked and no one-answer-per-run rule applies: a
+            # session's replies are its own, and what closes the work is a
+            # claim, as for any carrier.
+            if session:
+                identified = bool(
+                    execution and request and request.get("turn")
+                    and request.get("act") == "expectation-recorded"
+                    and request.get("conversation") == here)
+            else:
+                identified = not (
+                    not start or start.get("act") != "execution-started"
                     or not execution or start.get("execution") != execution
                     or not request or start.get("caused_by") != parent
                     or not request.get("turn")
                     or start.get("turn") != request["turn"]
                     or start.get("conversation") != here
-                    or request.get("conversation") != here):
+                    or request.get("conversation") != here)
+            if not identified:
                 raise NotPermitted(
                     op="respond", boundary="validation",
                     why="identity-validation: respond needs a server-bound committed execution-started "
@@ -9352,13 +9512,15 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                         "the grant's run identity is missing or invalid",
                     recovery=["report this identity-validation failure to the carrier; "
                               "no answer, claim or form was written"])
-            answers = [a for a in cv.corpus.operational(execution=execution)
+            answers = [] if session else [
+                       a for a in cv.corpus.operational(execution=execution)
                        if a.get("act") == "turn-said" and a.get("turn")
                        and a.get("caused_by") == parent
                        and (a.get("detail") or {}).get("run") == run
                        and (a.get("detail") or {}).get("answers_request") == parent
                        and (a.get("detail") or {}).get("answers_turn") == request["turn"]]
-            order = cv.corpus.operational_order([run] + [a["id"] for a in answers])
+            order = (cv.corpus.operational_order([run] + [a["id"] for a in answers])
+                     if answers else {})
             if any(order.get(a["id"], -1) > order[run] for a in answers):
                 raise NotPermitted(
                     op="respond", boundary="ownership",
@@ -9424,6 +9586,21 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                 "end": appended["start"]}
                     parts = list(parts[:-1]) + [{**parts[-1], "text": rendered}]
             claims_met = claimed is not None and claimed["result"] == "met"
+            # A SESSION CLAIMS ONLY ITS OWN WORK, by `record_outcome`'s rule:
+            # the request this Participant recorded, work it carries, or work
+            # the owner granted it. Another session may post under it.
+            if session and claimed is not None:
+                from mentis.operational import session_grants
+                if not ((request or {}).get("actor") == actor
+                        or cv.assigned_carrier(parent).get("carrier") == actor
+                        or session_grants.granted(cv, parent, actor)):
+                    raise NotPermitted(
+                        op="respond", boundary="ownership",
+                        why="a claim is made only by the session participant "
+                            "that recorded this request or took it up",
+                        recovery=["respond without `fulfils`/`outcome` to "
+                                  "post under it",
+                                  "take_up(expectation) and then claim"])
             # WORK WAITING ON AN UNANSWERED DECISION IS NOT ANSWERED WORK, and the
             # record must not be able to say both at once. Asked BEFORE anything is
             # written, so a refusal records nothing -- not the reply, not the act.
@@ -9639,6 +9816,110 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
 _PLACEMENT_ARGS = ("replies_to", "reply_to", "in_reply_to", "reply_turn")
 
 
+def _carried_parts(surface: Surface, cv, grant: dict, parts, *, what: str,
+                   anchored: bool = False):
+    """The content parts a session writes outside answering work (a post, a
+    recorded request), checked as `respond` checks a reply's before anything is
+    written: a list of objects each naming its type; a held artifact only one
+    this grant reaches (`artifacts.reachable`, the session's own reach) and not
+    deleted material passed on; a cited Turn that is not deleted; an object
+    reference by the owner's rule. THE ATTACHMENT KEEPS ITS IDENTITY: the
+    part is written as given, naming the same `adm-` it was held as. Returns
+    the parts. Rust: `turns::carried_parts`."""
+    from mentis import artifacts
+    from mentis.conversation import objectref
+    from mentis.conversation.versions import inert_refusal
+    if not isinstance(parts, list) or not parts:
+        raise NotPermitted(f"{what}'s `parts` is a list of content parts")
+    for i, p in enumerate(parts):
+        if not isinstance(p, dict) or not isinstance(p.get("type"), str) \
+                or not p.get("type"):
+            raise NotPermitted(f"every content part names its type (\"text\", "
+                               f"\"file\", ...); part {i} does not")
+        if p["type"] == "anchor" and not anchored:
+            raise NotPermitted(f"{what} replies to no post, so it cannot "
+                               f"carry an anchor (part {i})")
+        ref = p.get("ref")
+        if ref and str(ref).startswith("adm-"):
+            ok, why_not = artifacts.reachable(surface.corpus, cv, grant, ref)
+            if ok is None:
+                raise NotPermitted(
+                    f"{ref!r} is not reachable by this session ({why_not}), "
+                    f"so {what} cannot carry it")
+            gone = artifacts.deleted_handoff(surface.corpus, cv, ok, ref)
+            if gone:
+                raise NotPermitted(f"{ref!r} cannot be carried by {what}: {gone}")
+    refusal = inert_refusal(
+        surface.corpus, *[p.get("ref") for p in parts if p.get("type") == "turn"])
+    if refusal:
+        raise NotPermitted(f"{refusal['entry']!r} cannot be cited by {what}: "
+                           f"{refusal['error']}")
+    refused_object = objectref.refusal(surface.corpus, parts)
+    if refused_object:
+        raise NotPermitted(
+            f"{what} cannot carry that object reference (part "
+            f"{refused_object['part']}): {refused_object['error']}")
+    return list(parts)
+
+
+def _post_as_session(surface: Surface, cv, args: dict, grant: dict, *,
+                     conversation: str, wrote) -> dict:
+    """`respond` by a hand-started session naming no request (D3b): a post.
+
+    A Turn in `conversation` -- a Conversation of this record, the same ones
+    `record_request` may write in, no more -- as the session's Participant,
+    replying to `reply_to` when that names a post there. IT ANSWERS NOTHING:
+    no expectation is met, nothing is claimed, no `answers_request` is
+    recorded, and asking for any of that is refused here rather than ignored,
+    because answering a request is what `under` is for. Rust:
+    `turns::session_post`."""
+    from mentis.conversation.versions import Refused
+    claims = [k for k in ("fulfils", "outcome", "results", "result_kind")
+              if args.get(k) not in (None, False, [], "")]
+    if claims:
+        raise NotPermitted(
+            op="respond", boundary="lineage",
+            why=f"{', '.join(claims)} claim(s) an answer to a request, and "
+                f"this post names none in `under`; a post answers nothing",
+            recovery=["respond(conversation, text) without them to post",
+                      "respond(..., under=<a request you carry>) to answer "
+                      "that request",
+                      "record_outcome(expectation, ...) to close a request "
+                      "you recorded"])
+    reply_to = str(args.get("reply_to") or "").strip() or None
+    if reply_to and cv.conversation_of(reply_to) != conversation:
+        raise NotPermitted(f"{reply_to!r} is not a post in {conversation!r}, "
+                           f"so this post cannot reply to it")
+    parts = args.get("parts")
+    if not parts:
+        said = (args.get("text") or "").strip()
+        if not said:
+            raise NotPermitted("a post needs something to say")
+        parts = [text_part(said)]
+    parts = _carried_parts(surface, cv, grant, parts, what="a post",
+                           anchored=bool(reply_to))
+    actor, execution = grant.get("participant"), grant.get("instance")
+    try:
+        with cv.corpus.atomic():
+            turn = cv.say(conversation, actor, parts, replies_to=reply_to,
+                          written_by=wrote)
+            # THE SAME ACT AN OWNER'S POST RECORDS, by this session's
+            # execution, caused by nothing: no request is answered by it. No
+            # runtime on it, as on a run's answer (`respond`).
+            said_act = cv.record_act(
+                actor=actor, act="turn-said", execution=execution,
+                conversation=conversation, turn=turn,
+                because="a hand-started session's post; it answers nothing")
+    except Refused as refused:
+        raise NotPermitted(f"this post cannot be written: "
+                           f"{refused.refusal.get('error')}")
+    return {"ok": True, "turn": turn, "conversation": conversation,
+            "said_act": said_act,
+            **({"reply_to": reply_to} if reply_to else {}),
+            "note": "posted as your Participant; it answers no request and "
+                    "claims nothing"}
+
+
 def _refuse_answer_placement(cv, args, *, expectation, own_turn, actor):
     """Refuse an answer placed anywhere but under the request's own post.
 
@@ -9699,7 +9980,8 @@ def _outcome_misplaced(cv, args, *, expectation, here, actor) -> str | None:
     return None
 
 
-def _read_for_return(args: dict, workroot: str, also=()) -> dict:
+def _read_for_return(args: dict, workroot: str, also=(), *,
+                     bounded: bool = True) -> dict:
     """Read ONE file for `return_artifact`, on the worker's side, or refuse.
 
     THE ONE PLACE A FILE IS READ, and it is read here -- in the worker's own
@@ -9711,6 +9993,13 @@ def _read_for_return(args: dict, workroot: str, also=()) -> dict:
     `also` is the project this run was given, where it has one: a file made
     there may be returned too, because the project is intentionally shared.
     Nothing else is -- in particular not another execution's scratch.
+
+    A HAND-STARTED SESSION IS NOT BOUNDED (`bounded=False`, D3b): a starting
+    directory is context, not a limit (`docs/execution.md`), and the session
+    already reads what it likes as itself. Its path is resolved against the
+    directory it was started in, and must still be one regular file within the
+    size cap. Nothing else is refused for it: Mentis keeps no list of secret
+    files, for a session or a run.
     """
     import base64
     import hashlib
@@ -9726,7 +10015,7 @@ def _read_for_return(args: dict, workroot: str, also=()) -> dict:
             return os.path.commonpath([real, root]) == root
         except ValueError:                  # another drive, on Windows
             return False
-    if not any(under(r) for r in (workroot, *also) if r):
+    if bounded and not any(under(r) for r in (workroot, *also) if r):
         raise NotPermitted(f"{asked!r} is outside this worker's directory "
                            f"({workroot}"
                            + (f" and the project {also[0]}" if also else "")
@@ -9777,7 +10066,8 @@ def _materialise(got: dict, workroot: str) -> tuple[dict, bytes]:
     return meta, data
 
 
-def _over_for(via, record, name, args, capability, workroot, also=()):
+def _over_for(via, record, name, args, capability, workroot, also=(), *,
+              bounded: bool = True):
     """One operation over the wire, with the two that carry bytes handled on
     THIS side of it. Shared by both transports so they cannot differ.
 
@@ -9786,7 +10076,8 @@ def _over_for(via, record, name, args, capability, workroot, also=()):
     """
     if name == "return_artifact":
         return _over(via, record, name,
-                     _read_for_return(args, workroot, also), capability), None
+                     _read_for_return(args, workroot, also, bounded=bounded),
+                     capability), None
     if name == "read_artifact":
         got = _over(via, record, name, args, capability)
         return _materialise(got, workroot)
@@ -10198,12 +10489,12 @@ def serve(corpus_path: str, *, via: str | None = None,
     def _call(name, args):
         try:
             return _over_for(via, corpus_path, name, args, _granted(),
-                             workroot, also)
+                             workroot, also, bounded=not hand_started)
         except NotPermitted as exc:
             if not (session and "needs a live worker grant" in str(exc)):
                 raise
             return _over_for(via, corpus_path, name, args, _granted(True),
-                             workroot, also)
+                             workroot, also, bounded=not hand_started)
 
     def send(msg: dict) -> None:
         out.write(json.dumps(msg) + "\n")
@@ -10287,7 +10578,8 @@ def serve(corpus_path: str, *, via: str | None = None,
                 if grant:
                     def as_it(op, a, _g=grant):
                         return _over_for(via, corpus_path, op, a, _g,
-                                         workroot, also)
+                                         workroot, also,
+                                         bounded=not hand_started)
                 else:
                     as_it = _call
                 try:

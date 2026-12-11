@@ -608,13 +608,24 @@ def test_an_unreadable_workspace_says_so_and_quotes_nothing(world):  # noqa: F81
 
 # -- which grants -------------------------------------------------------------
 
-@pytest.mark.parametrize("scope", [TRANSIENT_SCOPE, SESSION_SCOPE])
+@pytest.mark.parametrize("scope", [TRANSIENT_SCOPE])
 def test_grants_without_the_operation_refuse(world, scope):  # noqa: F811
     wid = a_workspace(world, reference("magnet", "mag-x"))
     assert WORKSPACE_READ not in permitted(scope)
     got = routed(world, {"workspace": wid})
     token = a_run(world, got["expectations"][0], scope=scope)
     assert "is not admissible" in refused(door(world, token, workspace=wid))
+
+
+def test_a_session_reads_only_under_a_request_it_carries(world):  # noqa: F811
+    """A hand-started session holds the read (agent accessibility D3a), and its
+    carried work is only ever what it names in `under`: a session grant that
+    somehow names an expectation reads nothing by it."""
+    wid = a_workspace(world, reference("magnet", "mag-x"))
+    assert WORKSPACE_READ in permitted(SESSION_SCOPE)
+    got = routed(world, {"workspace": wid})
+    token = a_run(world, got["expectations"][0], scope=SESSION_SCOPE)
+    assert "carries no request" in refused(door(world, token, workspace=wid))
 
 
 @pytest.mark.parametrize("scope", ["worker", "organising", "intake", None,

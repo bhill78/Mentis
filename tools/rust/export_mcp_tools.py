@@ -46,6 +46,7 @@ def exported() -> str:
         "session_permits": list(worker.permitted(worker.SESSION_SCOPE)),
         "session_needs_under": list(worker.SESSION_NEEDS_UNDER),
         "needs_under_words": worker._NEEDS_UNDER_WORDS,
+        "session_under_optional": dict(worker.SESSION_UNDER_OPTIONAL),
         "session_route": worker.SESSION_ROUTE,
         "tools": worker.ALL_TOOLS,
     }
