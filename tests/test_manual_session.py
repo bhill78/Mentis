@@ -117,7 +117,7 @@ def test_session_sees_and_may_do_what_caretaker_may(world):
     got = _mcp(world, "claude", [])
     names = {t["name"] for t in got[1]["result"]["tools"]}
     assert names == set(permitted(SESSION_SCOPE))
-    assert "establish" not in names and "respond" not in names
+    assert "establish" not in names and "arm_detached" not in names
 
 
 def test_session_is_told_what_mentis_is_and_orients_a_page_at_a_time(world):

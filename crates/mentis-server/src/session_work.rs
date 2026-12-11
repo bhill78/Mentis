@@ -206,7 +206,7 @@ pub(crate) fn not_writable(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Optio
 
 /// `cv.version_refusal(conversation)` raised from `say`, as the route answers it: 400, its words,
 /// `kind: Refused`.
-fn a_version(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
+pub(crate) fn a_version(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
     Ok(version_of(rec, conversation)?.map(|root| Answer {
         status: 400,
         body: pyjson::dict([
@@ -369,6 +369,22 @@ pub(crate) fn record_request(
         Err(refused) => return Ok(refused),
     };
     let runtime = spelled_arg(args, "runtime")?;
+    // WHAT THE REQUEST WAS MADE WITH (D3c): content parts after its text, an attachment as the
+    // `adm-` it is held as, so whoever carries the request is offered it (`asked_with`).
+    let attached = match args.get("parts") {
+        Some(given) if given.truthy() => match crate::turns::carried_parts(
+            rec,
+            grant,
+            given,
+            "a recorded request",
+            false,
+            world.exact,
+        )? {
+            Ok(parts) => parts,
+            Err(refused) => return Ok(refused),
+        },
+        _ => Vec::new(),
+    };
     let mut detail = pyjson::dict([
         ("expects", Py::str("result")),
         ("manual_session", Py::Bool(true)),
@@ -411,8 +427,16 @@ pub(crate) fn record_request(
         return Ok(refused);
     }
     let text = lines.join("\n\n");
-    let parts = vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&text))])];
-    let turn = say(rec, world, &asked, &w.actor, parts, None, &w.wrote, Vec::new())?;
+    let mut parts = vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&text))])];
+    let turn = if attached.is_empty() {
+        say(rec, world, &asked, &w.actor, parts, None, &w.wrote, Vec::new())?
+    } else {
+        parts.extend(attached);
+        let (now, new_id) = (world.now, &mut *world.new_id);
+        crate::turns::say_written(
+            rec, now, new_id, &asked, &w.actor, parts, None, &w.wrote, Vec::new(), false, true,
+        )?
+    };
     let because = if note.is_empty() { &said } else { &note };
     let expectation = act(
         rec,
@@ -615,6 +639,55 @@ pub(crate) fn carried(
         return fwd("`under` granted on a request the record doesn't hold");
     };
     Ok(Ok(Some((under, carrying.conversation))))
+}
+
+/// `worker.SESSION_CARRIED_UNDER`: what a hand-started session does with a request as its carried
+/// work, as a run does with the request it carries.
+pub const SESSION_CARRIED_UNDER: [&str; 11] = [
+    "respond",
+    "request_decision",
+    "request_input",
+    "answer",
+    "timer",
+    "await_work",
+    "return_artifact",
+    "propose_revision",
+    "read_artifact",
+    "record_verdict",
+    "workspace_objects",
+];
+
+/// `worker.session_carried_grant(cv, grant, name, args)`: the ONE place a session's carried call
+/// becomes a carried call. For a hand-started session calling one of [`SESSION_CARRIED_UNDER`]:
+/// with `under` verified ([`session_carries`]), the grant with that request as `expectation` and
+/// its Conversation as `conversation` -- what a run dispatched to carry it holds -- and the
+/// arguments without `under`, so every op reads it as it reads a run's call; without `under`, the
+/// grant carrying nothing. `Ok(None)` for any other grant or op (unchanged); `Err` the ownership
+/// refusal, nothing read further.
+pub(crate) fn carried_grant(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    op: &str,
+    args: &Py,
+) -> R<Result<Option<(Grant, Py)>, Answer>> {
+    if grant.scope != "manual-session" || !SESSION_CARRIED_UNDER.contains(&op) {
+        return Ok(Ok(None));
+    }
+    let actor = grant.participant.clone().unwrap_or_default();
+    let under = match carried(rec, args, op, &actor)? {
+        Ok(under) => under,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let mut carrying = grant.clone();
+    (carrying.expectation, carrying.conversation) = match &under {
+        Some((request, conversation)) => (Some(request.clone()), conversation.clone()),
+        None => (None, None),
+    };
+    let args = match args {
+        Py::Dict(items) => Py::Dict(items.iter().filter(|(k, _)| k != "under").cloned().collect()),
+        other => other.clone(),
+    };
+    Ok(Ok(Some((carrying, args))))
 }
 
 /// `discovery(cv, expectation)`: the original request and the generations of findings above.

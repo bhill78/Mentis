@@ -88,11 +88,21 @@
   "source_links",
   "read_source",
   "search_sources",
+  "request_decision",
+  "request_input",
+  "answer",
+  "timer",
   "record_discovered_work",
+  "return_artifact",
+  "read_artifact",
+  "await_work",
+  "propose_revision",
+  "record_verdict",
   "propose_suitability",
   "change_workflow",
   "transfer_coordination",
   "coordinate_work",
+  "workspace_objects",
   "record_material",
   "request_adoption",
   "challenge",
@@ -109,6 +119,7 @@
   "open_conversation",
   "summon_participant",
   "propose_material",
+  "respond",
   "write_source",
   "deep_dive",
   "resume_intake",
@@ -125,9 +136,22 @@
   "resume_intake",
   "write_source",
   "record_discovered_work",
-  "take_up"
+  "take_up",
+  "request_decision",
+  "request_input",
+  "answer",
+  "await_work",
+  "record_verdict",
+  "workspace_objects"
  ],
- "needs_under_words": "Hand-started session: only with under=<a request this session recorded with record_request>; refused without it. ",
+ "needs_under_words": "Hand-started session: only with under=<a request this session recorded with record_request, took up, or was granted>; refused without it. ",
+ "session_under_optional": {
+  "respond": "Hand-started session: without `under`, posts in `conversation` (a Conversation of this record; optionally replying to the Turn `reply_to`) as your Participant, answering nothing -- no `fulfils`, `outcome` or `results`. With under=<a request you carry> it answers that request, as a dispatched run answers its own. ",
+  "return_artifact": "Hand-started session: the path is a regular file this process can read, relative to where it was started. Without `under` the file is held as yours and the `ref` can go in a post's parts, in record_request's parts or record_outcome's references; with under=<a request you carry> it is returned into that request. ",
+  "read_artifact": "Hand-started session: reaches artifacts held in Conversations your Participant takes part in (has posted in, opened, been addressed or summoned in), ones you returned yourself, and with under=<a request you carry> what that request reaches. Not the whole Brain. ",
+  "propose_revision": "Hand-started session: proposes a successor to any material you can read; `under` is optional and only places the proposal under that request. ",
+  "timer": "Hand-started session: marking a timer needs under=<a request you carry> (the owner's direction); reading one needs it unless the post is in a Conversation you opened. "
+ },
  "session_route": "/api/worker/session",
  "tools": [
   {
@@ -727,6 +751,13 @@
       "required": [
        "source"
       ]
+     },
+     "parts": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "content parts after the text, e.g. {\"type\": \"file\", \"ref\": \"adm-...\"} for a file you returned with return_artifact"
      }
     },
     "required": [
@@ -2002,6 +2033,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     }
    }
@@ -2058,6 +2093,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     }
    }
@@ -2155,6 +2194,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": []
@@ -2300,6 +2343,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     }
    }
@@ -2522,6 +2569,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [
@@ -3000,6 +3051,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [
@@ -3049,6 +3104,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [
@@ -3065,6 +3124,10 @@
      "workspace": {
       "type": "string",
       "description": "its wsp- id"
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [
@@ -3080,6 +3143,10 @@
     "properties": {
      "ref": {
       "type": "string"
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [
@@ -3634,6 +3701,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [
@@ -4363,6 +4434,18 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
+     },
+     "conversation": {
+      "type": "string",
+      "description": "hand-started session without `under`: the Conversation to post in"
+     },
+     "reply_to": {
+      "type": "string",
+      "description": "hand-started session without `under`: the post (Turn) in that Conversation this replies to"
      }
     }
    }

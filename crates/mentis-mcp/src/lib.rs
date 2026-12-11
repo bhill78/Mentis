@@ -60,6 +60,9 @@ pub struct Surface {
     pub session_permits: Vec<String>,
     pub session_needs_under: Vec<String>,
     pub needs_under_words: String,
+    /// `worker.SESSION_UNDER_OPTIONAL`: what a carried op does for a session without `under`,
+    /// said first in its description.
+    pub session_under_optional: Vec<(String, String)>,
     pub session_route: String,
     pub tools: Vec<V>,
 }
@@ -114,6 +117,18 @@ pub fn surface() -> &'static Surface {
                 .get("needs_under_words")
                 .and_then(V::as_text)
                 .expect("needs_under_words"),
+            session_under_optional: match v.get("session_under_optional") {
+                Some(V::Dict(items)) => items
+                    .iter()
+                    .map(|(k, w)| {
+                        (
+                            String::from_utf16_lossy(k),
+                            w.as_text().expect("session_under_optional words"),
+                        )
+                    })
+                    .collect(),
+                _ => panic!("tools.json holds no session_under_optional"),
+            },
             session_route: v
                 .get("session_route")
                 .and_then(V::as_text)
@@ -385,15 +400,22 @@ impl Bridge {
             .map(|mut t: V| {
                 // `session_tools`: what needs `under` says so first.
                 let named = t.get("name").and_then(V::as_text).unwrap_or_default();
-                if hand_started && s.session_needs_under.contains(&named) {
+                let first = if !hand_started {
+                    None
+                } else if s.session_needs_under.contains(&named) {
+                    Some(s.needs_under_words.as_str())
+                } else {
+                    s.session_under_optional
+                        .iter()
+                        .find(|(op, _)| *op == named)
+                        .map(|(_, words)| words.as_str())
+                };
+                if let Some(first) = first {
                     let was = t
                         .get("description")
                         .and_then(V::as_text)
                         .unwrap_or_default();
-                    t.set(
-                        "description",
-                        pyjson::s(&format!("{}{was}", s.needs_under_words)),
-                    );
+                    t.set("description", pyjson::s(&format!("{first}{was}")));
                 }
                 t
             })
@@ -501,6 +523,7 @@ impl Bridge {
                 &self.workroot,
                 self.also.as_deref(),
                 surface().max_bytes,
+                self.session.is_none(),
             )?;
             return Ok((self.door.over(&self.config.record, name, &sent, cap)?, None));
         }

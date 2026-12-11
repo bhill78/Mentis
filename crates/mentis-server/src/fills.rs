@@ -528,7 +528,8 @@ pub(crate) fn answer(
     let Some(conversation) = take!(fill::conversation_of(&mut scope(rec), &root)) else {
         return Ok(plain_refusal(format!("{} is not a post in a Conversation", repr(&root)?)));
     };
-    if let Err(refused) = check_where(rec, grant, Some(&conversation), false, &w, "answer")? {
+    let session = grant.scope == "manual-session";
+    if let Err(refused) = check_where(rec, grant, Some(&conversation), session, &w, "answer")? {
         return Ok(refused);
     }
     let owner = owner(rec)?;
@@ -717,7 +718,8 @@ pub(crate) fn timer(
     let Some(conversation) = take!(fill::conversation_of(&mut scope(rec), &root)) else {
         return Ok(plain_refusal(format!("{} is not a post in a Conversation", repr(&root)?)));
     };
-    if let Err(refused) = check_where(rec, grant, Some(&conversation), false, &w, "timer")? {
+    let session = grant.scope == "manual-session";
+    if let Err(refused) = check_where(rec, grant, Some(&conversation), session, &w, "timer")? {
         return Ok(refused);
     }
     if let Some(action) = action {

@@ -43,6 +43,8 @@ pub const MOVED: [&str; 2] = ["read_artifact", "return_artifact"];
 /// Magnet-scoped grant too, confined first inside its op key (`magnet_scope::decide`).
 pub const MAGNET_SERVED: [&str; 1] = ["return_artifact"];
 
+const PARTICIPATES_IN: &str = "participates-in";
+const IN_CONVERSATION: &str = "in-conversation";
 const RETURNED: &str = "artifact-returned";
 const SUBMITTED: &str = "artifact-submitted";
 const SUPPLIED: &str = "artifact-supplied";
@@ -94,6 +96,11 @@ const ACTS_OF_EXECUTION: &str = concat!(
     "SELECT ",
     act_cols!(),
     " FROM operational WHERE execution = ?1 ORDER BY seq"
+);
+const ACTS_OF_ACTOR: &str = concat!(
+    "SELECT ",
+    act_cols!(),
+    " FROM operational WHERE actor = ?1 ORDER BY seq"
 );
 const ACTS_OF_KIND: &str = concat!(
     "SELECT ",
@@ -986,6 +993,11 @@ impl<'t, 's> Rec<'t, 's> {
 
     pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
         self.acts_by(ACTS_OF_EXECUTION, execution)
+    }
+
+    /// Every act of one actor, in record order (`idx_operational_actor`): `operational(actor=)`.
+    pub(crate) fn of_actor(&mut self, actor: &str) -> R<Vec<Act>> {
+        self.acts_by(ACTS_OF_ACTOR, actor)
     }
 
     /// Every act of one kind, in record order (`idx_operational_act`).
@@ -2247,6 +2259,11 @@ pub(crate) fn in_conversation(
         return Ok(Err(format!("it is {}", st.state())));
     }
     let made = producing_act(rec, r)?;
+    if let Some(made) = made.as_ref().filter(|m| held_by_its_returner(m))
+        && let Some(here) = conversation
+    {
+        return posted_by_returner(rec, here, r, made);
+    }
     let Some(made) = made.filter(|m| m.conversation.as_deref() == conversation) else {
         return Ok(Err("it is not held in this Conversation".into()));
     };
@@ -2313,6 +2330,213 @@ pub(crate) fn in_conversation(
         }
     }
     fwd("an attachment no longer on the Turn it came in on")
+}
+
+/// `_held_by_its_returner(made)`: a file a hand-started session held WITHOUT a request -- returned,
+/// in no Conversation, under no work.
+fn held_by_its_returner(made: &Act) -> bool {
+    made.is(RETURNED)
+        && made.conversation.as_deref().is_none_or(str::is_empty)
+        && made.caused_by.as_deref().is_none_or(str::is_empty)
+}
+
+/// `_returner_posts(corpus, cv, ref, made, conversation)`: the live Turns whoever returned `r`
+/// wrote that carry it, as (Conversation, Turn) in record order, read off that Participant's own
+/// acts -- in `conversation` only, when one is named.
+fn returner_posts(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    made: &Act,
+    conversation: Option<&str>,
+) -> R<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let Some(actor) = made.actor.clone().filter(|a| !a.is_empty()) else {
+        return Ok(out);
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for a in rec.of_actor(&actor)? {
+        let (Some(here), Some(turn)) = (
+            a.conversation.clone().filter(|c| !c.is_empty()),
+            a.turn.clone().filter(|t| !t.is_empty()),
+        ) else {
+            continue;
+        };
+        if seen.contains(&turn) || conversation.is_some_and(|c| c != here) {
+            continue;
+        }
+        seen.insert(turn.clone());
+        let by = rec.entry(&turn)?.and_then(|e| e.attributed_to);
+        if by.as_deref() != Some(actor.as_str()) || !live(rec, &turn)? {
+            continue;
+        }
+        let parts = rec.parts_of(&turn)?;
+        if rec.held_refs(&parts)?.iter().any(|x| x == r) {
+            out.push((here, turn));
+        }
+    }
+    Ok(out)
+}
+
+/// `_posted_by_returner`: a file held by its returner and no work is held in `conversation` while
+/// a live Turn there BY WHOEVER RETURNED IT carries it; somebody else quoting it does not place it.
+fn posted_by_returner(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+    r: &str,
+    made: &Act,
+) -> R<Result<Py, String>> {
+    if let Some((_, turn)) = returner_posts(rec, r, made, Some(conversation))?.into_iter().next() {
+        return Ok(Ok(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("because", Py::str("posted-in-conversation")),
+            ("conversation", Py::str(conversation)),
+            ("turn", Py::str(turn)),
+            (
+                "producer",
+                pyjson::dict([
+                    ("act", Py::str(&made.id)),
+                    ("kind", Py::str(&made.act)),
+                    ("actor", opt(&made.actor)),
+                    ("execution", opt(&made.execution)),
+                    ("expectation", Py::None),
+                ]),
+            ),
+        ])));
+    }
+    Ok(Err(
+        "no live Turn in this Conversation by whoever returned it carries it".into(),
+    ))
+}
+
+/// `artifacts.SESSION_RETURNED`, `artifacts.SESSION_PARTICIPATES`.
+const SESSION_RETURNED: &str = "returned-by-this-participant";
+const SESSION_PARTICIPATES: &str = "in-a-conversation-it-takes-part-in";
+
+/// `participation(cv, participant, conversation)`: how a Participant takes part in a Conversation
+/// -- `joined` (a `participates-in` link: it opened it, was summoned into it or added), `posted`
+/// (the author of a live Turn there) or `addressed` (named in a live Turn's `addressed_to`) -- or
+/// `None`.
+pub(crate) fn participation(
+    rec: &mut Rec<'_, '_>,
+    participant: &str,
+    conversation: &str,
+) -> R<Option<&'static str>> {
+    if participant.is_empty() || conversation.is_empty() {
+        return Ok(None);
+    }
+    if rec
+        .links_to(conversation, PARTICIPATES_IN)?
+        .iter()
+        .any(|(_, from)| from.as_deref() == Some(participant))
+    {
+        return Ok(Some("joined"));
+    }
+    for (_, turn) in rec.links_to(conversation, IN_CONVERSATION)? {
+        let Some(turn) = turn.filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let Some(entry) = rec.entry(&turn)? else {
+            continue;
+        };
+        if entry.def_name.as_deref() != Some("contribution") {
+            continue;
+        }
+        let Some(now) = rec.presented(&turn)? else {
+            continue;
+        };
+        if now.deleted {
+            continue;
+        }
+        if entry.attributed_to.as_deref() == Some(participant) {
+            return Ok(Some("posted"));
+        }
+        let addressed = match now.body.get("addressed_to") {
+            Some(Py::List(to)) => to.iter().any(|p| p.as_str() == Some(participant)),
+            _ => false,
+        };
+        if addressed {
+            return Ok(Some("addressed"));
+        }
+    }
+    Ok(None)
+}
+
+/// `session_reach(corpus, cv, grant, ref)`: what a hand-started session reaches -- NOT BRAIN-WIDE.
+/// With a request it carries named in `under` (on the grant by `session_work::carried_grant`), what
+/// a run carrying it reaches; an acquired file as anybody's read; a file its own Participant
+/// returned; a file held in a Conversation its Participant takes part in, by `in_conversation`'s
+/// rule. Nothing else.
+fn session_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    let mut why_not = "this session names no request in `under`".to_owned();
+    if grant.expectation.as_deref().is_some_and(|e| !e.is_empty()) {
+        match run_reachable(rec, grant, r)? {
+            Ok(got) => return Ok(Ok(got)),
+            Err(not) => why_not = not,
+        }
+    }
+    if let Some(acquired) = acquired_reach(rec, r)? {
+        return Ok(acquired);
+    }
+    let st = rec.held(r)?;
+    if !st.is_held() {
+        return Ok(Err(format!("it is {}", st.state())));
+    }
+    let Some(made) = producing_act(rec, r)? else {
+        return Ok(Err("nothing in the record brought it in".into()));
+    };
+    let me = grant.participant.clone().unwrap_or_default();
+    if made.is(RETURNED) && !me.is_empty() && made.actor.as_deref() == Some(me.as_str()) {
+        return Ok(Ok(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("because", Py::str(SESSION_RETURNED)),
+            ("producer", producer(&made, true)),
+        ])));
+    }
+    let conversation = made.conversation.clone().filter(|c| !c.is_empty());
+    if conversation.is_none() && !held_by_its_returner(&made) {
+        return Ok(Err(format!(
+            "{why_not}; it is held in no Conversation, and this session's Participant did not \
+             return it"
+        )));
+    }
+    let places = match &conversation {
+        Some(c) => vec![c.clone()],
+        None => {
+            let mut places: Vec<String> = Vec::new();
+            for (here, _) in returner_posts(rec, r, &made, None)? {
+                if !places.contains(&here) {
+                    places.push(here);
+                }
+            }
+            places
+        }
+    };
+    for here in places {
+        let Some(how) = participation(rec, &me, &here)? else {
+            continue;
+        };
+        return Ok(match in_conversation(rec, Some(&here), r, None)? {
+            Err(not_here) => Err(format!("{why_not}; {not_here}")),
+            Ok(mut got) => {
+                let held_as = got.get("because").cloned().unwrap_or(Py::None);
+                got.set("because", Py::str(SESSION_PARTICIPATES));
+                got.set("held_as", held_as);
+                got.set("participation", Py::str(how));
+                Ok(got)
+            }
+        });
+    }
+    Ok(Err(match &conversation {
+        Some(c) => format!(
+            "{why_not}; it is held in {}, which this session's Participant does not take part in \
+             (has not posted in, opened, been addressed or summoned in)",
+            repr(c)?
+        ),
+        None => format!(
+            "{why_not}; it is held in no Conversation this session's Participant takes part in \
+             (has posted in, opened, been addressed or summoned in)"
+        ),
+    }))
 }
 
 /// `reach_of(cv, expectation)`: (reach, Conversation, because).
@@ -2587,6 +2811,16 @@ fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<R
 /// `artifacts.reachable` for a worker, organising or Magnet-scoped grant: `Ok(why)` or
 /// `Err(why_not)`.
 pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    // A hand-started session's reach is its own (`session_reach`), the ordinary rule for the
+    // request it names in `under`.
+    if grant.scope == "manual-session" {
+        return session_reach(rec, grant, r);
+    }
+    run_reachable(rec, grant, r)
+}
+
+/// `reachable(..., as_run=True)`: what a run carrying the grant's request reaches.
+fn run_reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
     let access = crate::read_access::caretaker(rec, grant)?;
     if !access.is_caretaker()
         && let Some(own) = magnet_own_reach(rec, grant, r)?
@@ -3255,7 +3489,7 @@ fn read_artifact(
         answer.set("note", Py::str(format!("{existing} {note}")));
     }
     let id = (world.new_id)("opr");
-    rec.tx.append_act(&ActRecord {
+    let mut supplied = ActRecord {
         id,
         at: world.now,
         actor,
@@ -3272,7 +3506,11 @@ fn read_artifact(
             ("reachable", why),
         ])),
         ..ActRecord::default()
-    })?;
+    };
+    if let Some(an) = &rec.annotation {
+        an.stamp(&mut supplied)?;
+    }
+    rec.tx.append_act(&supplied)?;
     Ok(Answer {
         status: 200,
         body: answer,
@@ -3590,7 +3828,12 @@ fn return_artifact(
                 .into(),
         ));
     };
-    let Some(parent) = grant.expectation.clone().filter(|p| !p.is_empty()) else {
+    // A HAND-STARTED SESSION HOLDS A FILE WITHOUT A REQUEST (D3b): held as its own -- in no
+    // Conversation, under no work -- for it to put in a post, a recorded request or an outcome;
+    // held in a Conversation only by being posted there by whoever returned it (`in_conversation`).
+    // A run still returns only into the request it carries.
+    let parent = grant.expectation.clone().filter(|p| !p.is_empty());
+    if parent.is_none() && grant.scope != "manual-session" {
         return Ok(structured(
             "return_artifact",
             "lineage",
@@ -3598,7 +3841,7 @@ fn return_artifact(
             vec!["leave the file where it is and name its path in your answer".into()],
             None,
         ));
-    };
+    }
     let Some(data) = sent.as_str().and_then(b64_strict) else {
         return fwd("base64 Python's decoder reads its own way");
     };
@@ -3627,12 +3870,21 @@ fn return_artifact(
         _ => "returned deliberately by the execution".to_owned(),
     };
     // `cv.expectation_state(parent)["turn"]`, which raises on anything but a request.
-    let Some(exp) = rec.expectation(Some(&parent))? else {
-        return fwd("a grant whose request isn't an expectation");
-    };
-    if !matches!(exp.detail, Py::Dict(_)) || exp.detail_get("form")?.is_some_and(Py::truthy) {
-        return fwd("a request expectation_state reads its own way");
+    let mut turn = None;
+    if let Some(parent) = &parent {
+        let Some(exp) = rec.expectation(Some(parent))? else {
+            return fwd("a grant whose request isn't an expectation");
+        };
+        if !matches!(exp.detail, Py::Dict(_)) || exp.detail_get("form")?.is_some_and(Py::truthy) {
+            return fwd("a request expectation_state reads its own way");
+        }
+        turn = exp.turn.clone();
     }
+    let conversation = if parent.is_some() {
+        grant.conversation.clone()
+    } else {
+        None
+    };
     let Some(produced) = rec.relation_version(PRODUCED)? else {
         return fwd("no `produced` relation");
     };
@@ -3702,21 +3954,21 @@ fn return_artifact(
     let drawn = caretaker_drawn(
         rec,
         grant.execution.as_deref(),
-        Some(parent.as_str()),
+        parent.as_deref(),
         grant.conversation.as_deref(),
     )?;
     let act = (world.new_id)("opr");
-    rec.tx.append_act(&ActRecord {
+    let mut returned = ActRecord {
         id: act.clone(),
         at: world.now,
         actor: actor.clone(),
         act: RETURNED.into(),
-        conversation: grant.conversation.clone(),
-        turn: exp.turn.clone(),
+        conversation,
+        turn,
         execution: grant.execution.clone(),
         runtime: grant.runtime.clone(),
         because: Some(because),
-        caused_by: Some(parent),
+        caused_by: parent,
         about: Some(Py::List(vec![Py::str(&adm)])),
         detail: Some({
             let mut detail = pyjson::dict([
@@ -3732,7 +3984,12 @@ fn return_artifact(
             }
             detail
         }),
-    })?;
+    };
+    // A hand-started session's call says its claimed host and who authorized it on every act.
+    if let Some(an) = &rec.annotation {
+        an.stamp(&mut returned)?;
+    }
+    rec.tx.append_act(&returned)?;
     let link = (world.new_id)("ent");
     rec.tx.append_entry(&EntryRecord {
         id: link,
@@ -3769,6 +4026,16 @@ fn run(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    // A HAND-STARTED SESSION'S `under`, checked against what it carries, becomes the work this
+    // call carries (`session_work::carried_grant`, `worker.session_carried_grant`).
+    let carried = match crate::session_work::carried_grant(rec, grant, op, args)? {
+        Ok(carried) => carried,
+        Err(refused) => return Ok(refused),
+    };
+    let (grant, args) = match &carried {
+        Some((g, a)) => (g, a),
+        None => (grant, args),
+    };
     if op == "read_artifact" {
         read_artifact(rec, grant, args, world)
     } else {
@@ -3798,9 +4065,32 @@ fn decide(
     // its key's transaction, after the key's look (`_operate` runs under `keyed`), so a resend of a
     // recorded return replays whatever the confinement would now say.
     let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
-    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE) || magnet) {
+    let session = grant.scope == "manual-session";
+    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE)
+        || magnet
+        || session)
+    {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
+    // A HAND-STARTED SESSION'S CALL says its claimed host and who authorized it on every act it
+    // writes, the key's own included (`_session_annotations` around `keyed`).
+    let annotation = if session {
+        match crate::turns::session_annotation(grant, args, op) {
+            Ok(Ok(an)) => an,
+            Ok(Err(refused)) => return Ok(Ok(refused)),
+            Err(Stop::Forward(f)) => return Ok(Err(Forward(f))),
+            Err(Stop::Write(e)) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let key_extra = annotation
+        .as_ref()
+        .filter(|an| {
+            let owner = grant.participant.as_deref().or(grant.execution.as_deref());
+            owner.is_some_and(|o| an.applies(o, grant.execution.as_deref()))
+        })
+        .map(|an| Py::Dict(an.extra.clone()));
     let granted = crate::magnet_scope::Granted {
         scope: &grant.scope,
         expectation: grant.expectation.as_deref(),
@@ -3858,6 +4148,7 @@ fn decide(
         };
         let mut rec = Rec::new(tx, root);
         rec.objects = objects.cloned();
+        rec.annotation = annotation.clone();
         return match run(&mut rec, op, grant, &plain, &mut inner) {
             Ok(a) => Ok(Ok(a)),
             Err(Stop::Forward(why)) => Ok(Err(Forward(why))),
@@ -3871,7 +4162,7 @@ fn decide(
         execution: grant.execution.as_deref(),
         runtime: grant.runtime.as_deref(),
         at: now,
-        extra: None,
+        extra: key_extra.as_ref(),
     };
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
         if magnet {
@@ -3902,6 +4193,7 @@ fn decide(
         };
         let mut rec = Rec::new(tx, root);
         rec.objects = objects.cloned();
+        rec.annotation = annotation.clone();
         match run(&mut rec, op, grant, plain, &mut inner) {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));

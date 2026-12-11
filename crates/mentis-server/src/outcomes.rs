@@ -99,7 +99,7 @@ pub(crate) fn squeeze(text: &str) -> String {
 }
 
 /// `completion.one_line(value, limit)` of text: one clipped printable line.
-fn one_line(text: &str, limit: usize) -> String {
+pub(crate) fn one_line(text: &str, limit: usize) -> String {
     let said: String = squeeze(text)
         .chars()
         .filter(|&c| pyunicode::isprintable(c))

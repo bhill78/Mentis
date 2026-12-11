@@ -285,21 +285,9 @@ const SESSION_ACTS: [&str; 4] = [
     "contribute",
 ];
 
-/// `worker.SESSION_CARRIED`.
-const SESSION_CARRIED: [&str; 12] = [
-    "respond",
-    "request_decision",
-    "request_input",
-    "answer",
-    "timer",
-    "await_work",
-    "arm_detached",
-    "return_artifact",
-    "propose_revision",
-    "read_artifact",
-    "record_verdict",
-    "workspace_objects",
-];
+/// `worker.SESSION_CARRIED`: what only a MARS run identity gives meaning to. Every other carried
+/// op is a session's under a request it carries (`worker.SESSION_CARRIED_UNDER`).
+const SESSION_CARRIED: [&str; 1] = ["arm_detached"];
 
 /// `magnet.scope.MAY_CALL`: what a Magnet-scoped execution may call, whichever kind it is.
 const MAGNET_MAY_CALL: [&str; 18] = [

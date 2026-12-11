@@ -6043,3 +6043,179 @@ fn outcome_refs_on_any_kind_match_python() {
         ]
     });
 }
+
+/// A step's answer through the door's job for its op: an artifact op's, a workspace read's, or a
+/// Turn op's.
+fn rust_door_answer(w: &Writer, window: &Arc<Window>, root: &Path, s: &Value) -> Value {
+    let op = s["op"].as_str().unwrap();
+    if !mentis_server::artifacts::MOVED.contains(&op) {
+        return rust_answer(w, window, s);
+    }
+    let s = s.clone();
+    let root = root.to_path_buf();
+    let ran = w.run(move |tx| {
+        let mut ids: Vec<String> = s["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i.as_str().unwrap().to_owned())
+            .collect();
+        let mut next = |_: &str| ids.remove(0);
+        let mut world = mentis_server::artifacts::World {
+            now: s["at"].as_f64().unwrap(),
+            root: &root,
+            new_id: &mut next,
+        };
+        let args = pyjson::loads(&s["args"].to_string()).unwrap();
+        let g = grant_of(&s["grant"]);
+        mentis_server::artifacts::answer(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)
+    });
+    let ran = ran.or_else(|e| turns::unwritten(&e).ok_or(e));
+    match ran {
+        Ok(Answer { status, body }) => json!({"status": status,
+            "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
+        Err(e) => json!({"forwarded": turns::forwarded(&e).expect("a forward, not a failure")}),
+    }
+}
+
+/// HAND-STARTED SESSIONS CARRY WORK (D3), natively and as Python does it -- the same answers and
+/// the same rows: a session with no request posts, replies, returns a file and posts its ref, and
+/// records a request carrying it; it reads a file held in a Conversation it takes part in and is
+/// refused one held where it does not; under the request it recorded it answers it, asks the
+/// owner, waits, and returns and reads under it; under a request another session recorded it is
+/// refused for ownership.
+#[test]
+fn a_session_posts_returns_reads_and_carries_work_as_python_does() {
+    let (base, ids) = seeded("session-carried");
+    let (a, b) = (base.with_file_name("carried-python"), base.with_file_name("carried-rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let me = session_grant(&ids, "S-carried-aaaa", Some("devbox"));
+    let mut other = session_grant(&ids, "S-carried-bbbb", None);
+    other["participant"] = ids["other_session"].clone();
+    let (c1, c3) = (s("c1"), s("c3"));
+    let file0 = ids["files"][0].as_str().unwrap().to_owned();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let mut n = 0usize;
+    let mut phase = |steps: Vec<(Value, &str, Value)>| -> Vec<Value> {
+        let steps: Vec<Value> = steps
+            .into_iter()
+            .map(|(grant, op, args)| {
+                n += 1;
+                json!({"grant": grant, "op": op, "args": args, "at": T0 + n as f64,
+                       "ids": (0..40).map(|i| format!("ent-sc{n:02}{i:06x}")).collect::<Vec<_>>()})
+            })
+            .collect();
+        let file = base.with_file_name(format!("carried-steps-{n}.json"));
+        std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+        let python_says: Vec<Value> = serde_json::from_str(&side(&[
+            "run",
+            a.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ]))
+        .unwrap();
+        let mut got = Vec::new();
+        for (i, step) in steps.iter().enumerate() {
+            let rust = rust_door_answer(&writer, &w, &b, step);
+            assert!(rust.get("forwarded").is_none(), "{} {}: {rust}; Python: {}", step["op"], step["args"], python_says[i]);
+            assert_eq!(rust, python_says[i], "{} {}", step["op"], step["args"]);
+            got.push(rust);
+        }
+        got
+    };
+    let body = |v: &Value, k: &str| v["body"][k].as_str().unwrap_or_default().to_owned();
+
+    // WITHOUT A REQUEST: return a file (held as its own), post it, reply, and be refused a claim,
+    // a reply outside the Conversation and a Conversation that isn't one.
+    let first = phase(vec![
+        (me.clone(), "return_artifact", json!({"bytes_b64": "aGVsbG8gc2Vzc2lvbg==",
+            "claimed_name": "notes.txt", "media_type": "text/plain", "op_key": "sr1"})),
+        (other.clone(), "return_artifact", json!({"bytes_b64": "b3RoZXIgZmlsZQ==",
+            "claimed_name": "other.txt", "media_type": "text/plain", "op_key": "sr2"})),
+        (me.clone(), "respond", json!({"conversation": c1, "text": "a plain post",
+            "op_key": "sp1"})),
+        (me.clone(), "respond", json!({"conversation": "ent-nothere00", "text": "x",
+            "op_key": "sp2"})),
+        (me.clone(), "respond", json!({"conversation": c1, "text": "x", "fulfils": true,
+            "op_key": "sp3"})),
+        (me.clone(), "respond", json!({"conversation": c1, "text": "  ", "op_key": "sp4"})),
+    ]);
+    let (mine, theirs) = (body(&first[0], "ref"), body(&first[1], "ref"));
+    let posted = body(&first[2], "turn");
+    let second = phase(vec![
+        // Posted by its returner: then held in that Conversation.
+        (me.clone(), "respond", json!({"conversation": c1, "reply_to": posted,
+            "parts": [{"type": "text", "text": "the notes"},
+                      {"type": "file", "ref": mine, "alt": "notes.txt"}],
+            "op_key": "sp5"})),
+        (other.clone(), "respond", json!({"conversation": c3,
+            "parts": [{"type": "file", "ref": theirs, "alt": "other.txt"}], "op_key": "sp6"})),
+        (me.clone(), "respond", json!({"conversation": c3, "reply_to": posted, "text": "x",
+            "op_key": "sp7"})),
+        (me.clone(), "respond", json!({"conversation": c1,
+            "parts": [{"type": "file", "ref": theirs}], "op_key": "sp8"})),
+        // Reach: its own return; one held in c1, where it posts; one held only in c3, where it
+        // takes no part.
+        (me.clone(), "read_artifact", json!({"ref": mine})),
+        (me.clone(), "read_artifact", json!({"ref": file0})),
+        (me.clone(), "read_artifact", json!({"ref": theirs})),
+        // A request carrying the file, as the `adm-` it is held as.
+        (me.clone(), "record_request", json!({"conversation": c1, "text": "use these notes",
+            "parts": [{"type": "file", "ref": mine, "alt": "notes.txt"}],
+            "authorized_by": {"source": "owner-in-chat"}, "op_key": "sq1"})),
+    ]);
+    let request = body(&second[7], "expectation");
+    let third = phase(vec![
+        (me.clone(), "record_request", json!({"conversation": c1, "text": "and wait on that",
+            "op_key": "sq2"})),
+        (me.clone(), "record_request", json!({"conversation": c1, "text": "and finish this",
+            "op_key": "sq3"})),
+    ]);
+    let (waiting, finishing) = (body(&third[0], "expectation"), body(&third[1], "expectation"));
+    // The owner's request to @Coach, which no session recorded, took up or was granted.
+    let plain = s("with_files");
+    let plan_post = ids["fills"]["plan"].as_str().unwrap().to_owned();
+    // UNDER THE REQUEST IT CARRIES, and refused under one it does not (the owner's own).
+    phase(vec![
+        (me.clone(), "return_artifact", json!({"bytes_b64": "dW5kZXIgaXQ=",
+            "claimed_name": "under.txt", "under": request, "op_key": "su1"})),
+        (me.clone(), "read_artifact", json!({"ref": mine, "under": request})),
+        (me.clone(), "request_decision", {
+            let mut q = one_choice("su2");
+            q["under"] = json!(request);
+            q
+        }),
+        (me.clone(), "respond", json!({"under": request, "text": "asked; waiting on the owner",
+            "op_key": "su3"})),
+        (me.clone(), "await_work", json!({"under": waiting, "expectation": request,
+            "op_key": "su4"})),
+        (me.clone(), "record_verdict", json!({"under": waiting, "verdict": "pass",
+            "summary": "reviewed", "op_key": "su5"})),
+        (me.clone(), "respond", json!({"under": finishing, "text": "done; the notes are read",
+            "fulfils": true, "op_key": "su6"})),
+        // Asks for the owner's input on a form in the request's Conversation, and answers one.
+        (me.clone(), "request_input", json!({"under": waiting, "post": plan_post,
+            "block": "plan", "op_key": "su6i"})),
+        (me.clone(), "answer", json!({"under": waiting, "post": plan_post, "block": "plan",
+            "field": "count", "value": "3", "op_key": "su6a"})),
+        (me.clone(), "respond", json!({"under": plain, "text": "x", "op_key": "su7"})),
+        (me.clone(), "read_artifact", json!({"ref": mine, "under": plain})),
+        (me.clone(), "return_artifact", json!({"bytes_b64": "eA==", "under": plain,
+            "op_key": "su8"})),
+        (me.clone(), "request_decision", {
+            let mut q = one_choice("su9");
+            q["under"] = json!(plain);
+            q
+        }),
+        (me.clone(), "await_work", json!({"under": plain, "expectation": request,
+            "op_key": "su10"})),
+        (me.clone(), "record_verdict", json!({"under": plain, "verdict": "pass",
+            "summary": "s", "op_key": "su11"})),
+    ]);
+    drop(phase);
+    drop(writer);
+    task.join();
+    same_rows(&a, &b);
+}

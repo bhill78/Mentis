@@ -454,8 +454,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     let planner = grant(&s("planner"), "E-plan", Some(&s("child")), &c1);
     let mut magnet = coach.clone();
     magnet["scope"] = json!("magnet:ent-000000000000");
-    let mut session = coach.clone();
-    session["scope"] = json!("manual-session");
     let quick = json!({"instance": "qa-1", "scope": "transient-read"});
     let mut untold = coach.clone();
     untold.as_object_mut().unwrap().remove("delivered");
@@ -486,11 +484,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"bytes_b64": b64(b"x"), "claimed_name": 7,
                                                     "op_key": "f4"}),
         ),
-        (
-            session,
-            "return_artifact",
-            json!({"bytes_b64": b64(b"x"), "op_key": "f5"}),
-        ),
+        // A hand-started session's artifact ops are answered here now (D3: `session_reach`, a
+        // return held as its own); `turns.rs` holds them to Python's answers and rows.
     ];
     let (before, before_files) = (rows(&base), files(&base));
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();

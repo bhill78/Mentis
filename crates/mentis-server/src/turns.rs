@@ -26,7 +26,7 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
 use mentis_record::{Flow, Param};
 
 use crate::artifacts::{
-    Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, repr, standings, text_arg, text_col,
+    Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, repr, spelled_arg, standings, text_arg, text_col,
     under_refused,
 };
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
@@ -84,8 +84,17 @@ pub const MAGNET_SERVED: [&str; 7] = [
 
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
-/// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 22] = [
+/// The carried ops among them act under the request the session names in `under`
+/// (`session_work::carried_grant`).
+pub const SESSION_SERVED: [&str; 30] = [
+    "respond",
+    "request_decision",
+    "request_input",
+    "answer",
+    "timer",
+    "await_work",
+    "record_verdict",
+    "propose_revision",
     "record_discovered_work",
     "withdraw_decision",
     "contribute",
@@ -585,7 +594,7 @@ pub(crate) fn say_at(
 /// `anchors.check_parts` (an anchored reply), which `say` asks again and finds the same, and a
 /// Turn reference its caller found usable (`inert_refusal`).
 #[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
-fn say_written(
+pub(crate) fn say_written(
     rec: &mut Rec<'_, '_>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
@@ -1195,12 +1204,15 @@ fn claim_with_reply(
     if met {
         already_met = crate::outcomes::own_acts(rec, parent)?.iter().any(|a| a.is("expectation-met"));
         if !already_met {
+            // A HAND-STARTED SESSION HAS NO RUN of the work it carries: `_rules` reads no run of
+            // the claimant, so nothing of rule 1 holds it, and the claim is the newest write.
+            let session = grant.scope == SESSION_SCOPE;
             (reasons, notes) = crate::outcomes::claim_reasons(
                 rec,
                 request,
                 Some(actor),
                 Some(execution),
-                None,
+                if session { Some(i64::MAX) } else { None },
                 world.now,
             )?;
             if let Some(invalid) = &refused {
@@ -1227,6 +1239,7 @@ fn claim_with_reply(
         detail,
     )?;
     let strs = |items: &[String]| Py::List(items.iter().map(Py::str).collect());
+    let mut fulfilled: Option<String> = None;
     let (reconciled, note) = if !met {
         let mut reconciled = pyjson::dict([
             ("recorded", Py::str(claimed.result)),
@@ -1258,6 +1271,60 @@ fn claim_with_reply(
                 ("already", Py::Bool(true)),
             ]),
             "the objective is recorded met".to_owned(),
+        )
+    } else if reasons.is_empty() {
+        // NOTHING HOLDS IT (a hand-started session's claim: it has no run to end), so it is
+        // reconciled met now, as `completion._reconcile_met` writes it.
+        let mut about: Vec<Py> = std::iter::once(turn)
+            .chain(results.iter().map(String::as_str))
+            .filter(|x| !x.is_empty())
+            .map(Py::str)
+            .collect();
+        if about.is_empty() {
+            about.push(Py::str(&claim));
+        }
+        let why = match (&because, claimed.summary.is_empty()) {
+            (Some(Py::Str(b)), _) => b.clone(),
+            (_, false) => claimed.summary.clone(),
+            _ => "claimed met and reconciled".to_owned(),
+        };
+        let mut met_detail = pyjson::dict([
+            ("claimed_by", Py::str(execution)),
+            ("reconciled_from", Py::str(&claim)),
+            ("reconciled_by", Py::str("mentis")),
+            ("via", Py::str("respond")),
+            ("result_kind", result_kind.clone().unwrap_or(Py::None)),
+        ]);
+        if !notes.is_empty() {
+            met_detail.set("notes", strs(&notes));
+        }
+        let met = act(
+            rec,
+            world,
+            actor,
+            "expectation-met",
+            Some(here),
+            Some(turn),
+            Some((&grant.execution, &grant.runtime)),
+            Py::str(crate::outcomes::one_line(&why, 400)),
+            Some(parent),
+            about,
+            met_detail,
+        )?;
+        let mut note = "the objective is recorded met".to_owned();
+        if !notes.is_empty() {
+            note.push_str(". ");
+            note.push_str(&notes.join("; "));
+        }
+        fulfilled = Some(met.clone());
+        (
+            pyjson::dict([
+                ("recorded", Py::str("met")),
+                ("reasons", Py::List(Vec::new())),
+                ("notes", strs(&notes)),
+                ("act", Py::str(met)),
+            ]),
+            note,
         )
     } else {
         let mut pending = pyjson::dict([
@@ -1303,8 +1370,9 @@ fn claim_with_reply(
         body.set("outcome_unclaimed", diagnostic);
     }
     body.set("reconciled", reconciled);
-    // `expectation-met` is reconciliation's to write, when the run ends.
-    body.set("fulfilled_by", Py::None);
+    // `expectation-met` is reconciliation's to write, when the run ends -- or now, when nothing
+    // holds the claim.
+    body.set("fulfilled_by", Py::opt_str(fulfilled.as_deref()));
     body.set(
         "note",
         Py::str(format!(
@@ -2112,9 +2180,17 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if let Some(refused) = under_refused(args, "respond")? {
         return Ok(refused);
     }
+    // A HAND-STARTED SESSION NAMING NO REQUEST POSTS (D3b): a Turn in a Conversation it may write
+    // in, answering nothing.
+    let session = grant.scope == SESSION_SCOPE;
+    if session && w.parent.is_none() {
+        return session_post(rec, grant, args, world, &w);
+    }
     // THE RUN COMES FROM THE CHECKED GRANT: its start, this execution's, of the request it
     // carries and that request's Turn, in this Conversation; otherwise Python's identity refusal,
-    // nothing written.
+    // nothing written. A SESSION'S IDENTITY IS ITS VERIFIED `under` (`session_work::
+    // carried_grant`): the request it carries, with its Turn, in the Conversation the grant now
+    // names; it has no run, so no start is asked and no one-answer-per-run rule applies.
     let execution = grant.execution.clone().filter(|e| !e.is_empty());
     let run = grant.run.clone().filter(|r| !r.is_empty());
     let parent = w.parent.clone().filter(|p| !p.is_empty());
@@ -2128,6 +2204,11 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     };
     let here = w.here.clone();
     let identified = match (&start, &execution, &request, &parent) {
+        (_, Some(_), Some(request), Some(_)) if session => {
+            request.is(EXPECTATION)
+                && request.turn.as_deref().is_some_and(|t| !t.is_empty())
+                && request.conversation == here
+        }
         (Some(start), Some(execution), Some(request), Some(parent)) => {
             start.is("execution-started")
                 && start.execution.as_deref() == Some(execution.as_str())
@@ -2153,11 +2234,10 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             None,
         ));
     }
-    let (Some(execution), Some(run), Some(parent), Some(start), Some(request)) =
-        (execution, run, parent, start, request)
-    else {
+    let (Some(execution), Some(parent), Some(request)) = (execution, parent, request) else {
         unreachable!("identified above");
     };
+    let _ = start;
     let own_turn = request.turn.clone().unwrap_or_default();
     // (A run of no Conversation whose start and request name none either is Python's to answer.)
     let Some(here) = here else {
@@ -2165,7 +2245,12 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     };
     // ONE ANSWER PER RUN: an answer of this run after its start, to this request and its Turn.
     let mut after_start = false;
-    for a in rec.of_execution(&execution)? {
+    let runs = match &run {
+        Some(_) if !session => rec.of_execution(&execution)?,
+        _ => Vec::new(),
+    };
+    let run = run.unwrap_or_default();
+    for a in runs {
         if a.id == run {
             after_start = true;
             continue;
@@ -2261,6 +2346,28 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         Ok(said) => said,
         Err(refused) => return Ok(refused),
     };
+    // A SESSION CLAIMS ONLY ITS OWN WORK, by `record_outcome`'s rule: the request this Participant
+    // recorded, work it carries, or work the owner granted it. Another session may post under it.
+    if session
+        && said.claimed.is_some()
+        && !(request.actor.as_deref() == Some(w.actor.as_str())
+            || crate::session_work::assigned_carrier(rec, &request)?.0.as_deref()
+                == Some(w.actor.as_str())
+            || crate::session_work::granted(rec, &parent, &w.actor)?)
+    {
+        return Ok(structured(
+            "respond",
+            "ownership",
+            "a claim is made only by the session participant that recorded this request or took \
+             it up"
+                .into(),
+            vec![
+                "respond without `fulfils`/`outcome` to post under it".into(),
+                "take_up(expectation) and then claim".into(),
+            ],
+            None,
+        ));
+    }
     if said.claimed.as_ref().is_some_and(|c| c.result == "met") {
         // A FOLLOW-UP THIS RUN WAS NOT GIVEN is shown before the work is claimed met, as before
         // a delegation: claimed met, nothing would ever hand it over. Shown once.
@@ -2429,7 +2536,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         )?
     };
     let mut said_detail = pyjson::dict([
-        ("run", Py::str(&run)),
+        ("run", if session { Py::None } else { Py::str(&run) }),
         ("answers_request", Py::str(&parent)),
         ("answers_turn", Py::str(&own_turn)),
     ]);
@@ -2525,6 +2632,241 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     Ok(Answer { status: 200, body })
 }
 
+/// `worker._carried_parts`: the content parts a session writes outside answering work (a post, a
+/// recorded request), checked as `respond` checks a reply's before anything is written. The part
+/// is written as given, naming the same `adm-` it was held as. `Err` the refusal, in Python's
+/// words; a Turn part, or an object part where the engine's readings aren't here, forwards.
+pub(crate) fn carried_parts(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    parts: &Py,
+    what: &str,
+    anchored: bool,
+    exact: Option<&crate::objectref::Readings>,
+) -> R<Result<Vec<Py>, Answer>> {
+    let items = match parts {
+        Py::List(items) if !items.is_empty() => items.clone(),
+        _ => {
+            return Ok(Err(plain_refusal(format!(
+                "{what}'s `parts` is a list of content parts"
+            ))));
+        }
+    };
+    let mut cited: Vec<String> = Vec::new();
+    for (i, p) in items.iter().enumerate() {
+        let kind = match p.get("type") {
+            Some(Py::Str(t)) if p.is_dict() && !t.is_empty() => t.clone(),
+            _ => {
+                return Ok(Err(plain_refusal(format!(
+                    "every content part names its type (\"text\", \"file\", ...); part {i} does \
+                     not"
+                ))));
+            }
+        };
+        if kind == "anchor" && !anchored {
+            return Ok(Err(plain_refusal(format!(
+                "{what} replies to no post, so it cannot carry an anchor (part {i})"
+            ))));
+        }
+        match p.get("ref") {
+            Some(Py::Str(r)) if r.starts_with("adm-") => {
+                let why = match crate::artifacts::reachable(rec, grant, r)? {
+                    Ok(why) => why,
+                    Err(why_not) => {
+                        return Ok(Err(plain_refusal(format!(
+                            "{} is not reachable by this session ({why_not}), so {what} cannot \
+                             carry it",
+                            repr(r)?
+                        ))));
+                    }
+                };
+                if let Some(gone) = crate::artifacts::deleted_handoff(rec, &why, r)? {
+                    return Ok(Err(plain_refusal(format!(
+                        "{} cannot be carried by {what}: {gone}",
+                        repr(r)?
+                    ))));
+                }
+            }
+            Some(Py::Str(r)) if kind == "turn" && !r.is_empty() => cited.push(r.clone()),
+            Some(Py::Str(_)) | None => {}
+            Some(v) if !v.truthy() => {}
+            Some(_) => return fwd("a part naming something `str()` spells"),
+        }
+    }
+    // A Turn a part cites is new use of it: forwarded wherever `inert_refusal` might refuse it.
+    for r in &cited {
+        if !crate::delegate::usable(rec, r)? {
+            return fwd("a cited Turn that is deleted or not material (inert_refusal)");
+        }
+    }
+    if items.iter().any(crate::objectref::is_object) {
+        let Some(exact) = exact else {
+            return fwd("an object reference the engine hasn't read for this call");
+        };
+        if let Some(refused) = crate::objectref::refusal(rec, &items, Some(exact))? {
+            let (Some(part), Some(error)) = (
+                refused.get("part").and_then(|p| match p { Py::Int(n) => Some(n.clone()), _ => None }),
+                refused.get("error").and_then(Py::as_str),
+            ) else {
+                return fwd("an object refusal without words");
+            };
+            return Ok(Err(plain_refusal(format!(
+                "{what} cannot carry that object reference (part {part}): {error}"
+            ))));
+        }
+    }
+    Ok(Ok(items))
+}
+
+/// `worker._post_as_session`: `respond` by a hand-started session naming no request -- a Turn in
+/// `conversation` (a Conversation of this record, where `record_request` may write) as the
+/// session's Participant, replying to `reply_to` when that names a post there. It answers nothing:
+/// a claim is refused, and the act it records is the owner's post's `turn-said`, caused by nothing.
+fn session_post(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    w: &Who,
+) -> R<Answer> {
+    // `_named_conversation`.
+    let asked = spelled_arg(args, "conversation")?;
+    if asked.is_empty() || !crate::session_work::is_kind(rec, &asked, "conversation")? {
+        return Ok(plain_refusal(format!(
+            "{} is not a Conversation in this record",
+            repr(&asked)?
+        )));
+    }
+    let claims: Vec<&str> = ["fulfils", "outcome", "results", "result_kind"]
+        .into_iter()
+        .filter(|k| args.get(k).is_some_and(|v| v.truthy() || matches!(v, Py::Dict(_))))
+        .collect();
+    if !claims.is_empty() {
+        return Ok(structured(
+            "respond",
+            "lineage",
+            format!(
+                "{} claim(s) an answer to a request, and this post names none in `under`; a post \
+                 answers nothing",
+                claims.join(", ")
+            ),
+            vec![
+                "respond(conversation, text) without them to post".into(),
+                "respond(..., under=<a request you carry>) to answer that request".into(),
+                "record_outcome(expectation, ...) to close a request you recorded".into(),
+            ],
+            None,
+        ));
+    }
+    let reply_to = Some(spelled_arg(args, "reply_to")?).filter(|r| !r.is_empty());
+    if let Some(r) = &reply_to
+        && crate::thread_placement::conversation_of(rec, r)?.as_deref() != Some(asked.as_str())
+    {
+        return Ok(plain_refusal(format!(
+            "{} is not a post in {}, so this post cannot reply to it",
+            repr(r)?,
+            repr(&asked)?
+        )));
+    }
+    let given = match args.get("parts") {
+        Some(v) if v.truthy() => v.clone(),
+        _ => {
+            let said = text_arg(args, "text")?;
+            if said.is_empty() {
+                return Ok(plain_refusal("a post needs something to say".into()));
+            }
+            Py::List(vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])])
+        }
+    };
+    let parts = match carried_parts(rec, grant, &given, "a post", reply_to.is_some(), world.exact)? {
+        Ok(parts) => parts,
+        Err(refused) => return Ok(refused),
+    };
+    // `say`'s own anchor rule, asked before it writes (`anchors.check_parts`).
+    if parts.iter().any(|p| p.get("type").and_then(Py::as_str) == Some("anchor"))
+        && let Some(refused) = crate::anchors::check_parts(rec, &asked, &parts, reply_to.as_deref())?
+    {
+        let Some(why) = refused.get("error").and_then(Py::as_str) else {
+            return fwd("an anchor refusal without words");
+        };
+        return Ok(plain_refusal(format!("this post cannot be written: {why}")));
+    }
+    let mut texts: Vec<(usize, String)> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        if p.get("type").and_then(Py::as_str) == Some("text") {
+            match p.get("text") {
+                Some(Py::Str(t)) => texts.push((i, t.clone())),
+                _ => return fwd("a text part whose text isn't text"),
+            }
+        }
+    }
+    // `say`'s own refusals, asked before it writes: the Conversation in Trash or deleted (409, as
+    // `record_request` answers it), then a later version of one (`versions.Refused`, in this
+    // post's words).
+    if let Some(refused) = crate::session_work::not_writable(rec, &asked)? {
+        return Ok(refused);
+    }
+    if let Some(refused) = crate::session_work::a_version(rec, &asked)? {
+        let Some(why) = refused.body.get("error").and_then(Py::as_str) else {
+            return fwd("a version refusal without words");
+        };
+        return Ok(plain_refusal(format!("this post cannot be written: {why}")));
+    }
+    let turn = {
+        let (now, new_id) = (world.now, &mut *world.new_id);
+        say_written(
+            rec,
+            now,
+            new_id,
+            &asked,
+            &w.actor,
+            parts,
+            reply_to.as_deref(),
+            &w.wrote,
+            Vec::new(),
+            false,
+            true,
+        )?
+    };
+    let said_act = act(
+        rec,
+        world,
+        &w.actor,
+        TURN_SAID,
+        Some(&asked),
+        Some(&turn),
+        Some((&grant.execution, &None)),
+        Py::str("a hand-started session's post; it answers nothing"),
+        None,
+        Vec::new(),
+        Py::None,
+    )?;
+    let indexed: Vec<(usize, &str)> = texts.iter().map(|(i, t)| (*i, t.as_str())).collect();
+    let rendering = rendering_of_parts(rec, world, &indexed)?;
+    let raised = grant
+        .execution
+        .as_deref()
+        .map(|e| crate::mars::run_reply::raised_decision(rec, e))
+        .transpose()?
+        .unwrap_or(false);
+    let rendering = render_report::with_choices_of_parts(rendering, &indexed, raised, None);
+    let mut body = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("turn", Py::str(&turn)),
+        ("conversation", Py::str(&asked)),
+        ("said_act", Py::str(said_act)),
+    ]);
+    if let Some(r) = &reply_to {
+        body.set("reply_to", Py::str(r));
+    }
+    body.set(
+        "note",
+        Py::str("posted as your Participant; it answers no request and claims nothing"),
+    );
+    body.set("rendering", rendering);
+    Ok(Answer { status: 200, body })
+}
+
 /// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on
 /// no post yet, goes on `turn`, once: a form already on a post is never moved.
 pub(crate) fn attach_pending_forms(
@@ -2566,7 +2908,8 @@ pub(crate) fn attach_pending_forms(
     Ok(made)
 }
 
-/// `worker.SESSION_UNDER`: what a hand-started session may call with `under`.
+/// `worker.SESSION_UNDER`: what a hand-started session may call with `under` (and the carried ops,
+/// `session_work::SESSION_CARRIED_UNDER`).
 const SESSION_UNDER: [&str; 9] = [
     "delegate",
     "summon_participant",
@@ -2588,7 +2931,9 @@ fn under_misused(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py) -> R
         return Ok(None);
     }
     let session = grant.scope == SESSION_SCOPE;
-    if session && SESSION_UNDER.contains(&op) {
+    if session
+        && (SESSION_UNDER.contains(&op) || crate::session_work::SESSION_CARRIED_UNDER.contains(&op))
+    {
         return Ok(None);
     }
     who(grant)?;
@@ -2611,6 +2956,16 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
     if let Some(refused) = under_misused(rec, op, grant, args)? {
         return Ok(refused);
     }
+    // A SESSION'S CARRIED CALL READS AS A RUN'S (D3a): its `under`, once verified, is the grant's
+    // carried request for everything below (`session_work::carried_grant`).
+    let carrying = match crate::session_work::carried_grant(rec, grant, op, args)? {
+        Ok(carrying) => carrying,
+        Err(refused) => return Ok(refused),
+    };
+    let (grant, args) = match &carrying {
+        Some((g, a)) => (g, a),
+        None => (grant, args),
+    };
     match op {
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),

@@ -226,13 +226,14 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     assert_eq!(status, 200, "{session}");
     assert_eq!(session["alias"], "@Codex-CLI-fresh-host", "{session}");
     let grant = session["grant"].as_str().unwrap();
-    // A hand-started session carries no request's organising authority. The native door refuses
-    // it in Python's structured 403 words before looking at the operation's shape.
+    // A hand-started session holds no MARS run identity, so it is not given what only one means
+    // (`arm_detached`). The native door refuses it in Python's structured 403 words before
+    // looking at the operation's shape.
     let (status, unadmitted) = send_with_grant(
         address,
         "POST",
         "/api/worker",
-        Some(&json!({"op": "respond", "args": {"text": "not mine"}})),
+        Some(&json!({"op": "arm_detached", "args": {"text": "not mine"}})),
         Some(grant),
     )
     .await;
@@ -240,13 +241,28 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     let held = mentis_ops::rules::permitted::permitted(Some("manual-session"), None);
     let expected: Value = serde_json::from_str(
         &mentis_ops::rules::permitted::not_permitted_body(
-            "respond",
+            "arm_detached",
             Some("manual-session"),
             &held,
         ),
     )
     .unwrap();
     assert_eq!(unadmitted, expected);
+
+    // It posts with no request, where it may write (D3b), answered without Python.
+    let (status, posted) = send_with_grant(
+        address,
+        "POST",
+        "/api/worker",
+        Some(&json!({"op": "respond", "args": {
+            "conversation": welcome, "text": "a note from the terminal", "op_key": "post-1"
+        }})),
+        Some(grant),
+    )
+    .await;
+    assert_eq!(status, 200, "{posted}");
+    assert_eq!(posted["conversation"], welcome, "{posted}");
+    assert!(posted["turn"].as_str().is_some_and(|t| !t.is_empty()), "{posted}");
 
     let (status, foreign_topic) = send_with_grant(
         address,
