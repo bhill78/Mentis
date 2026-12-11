@@ -24,7 +24,7 @@ pub const STATEMENTS: [&str; 1] = [DESIGNATIONS];
 pub(crate) fn permissions(raw: &Py) -> R<Result<Vec<(&'static str, Py)>, String>> {
     let Py::Dict(items) = raw else {
         return Ok(Err(
-            "ask_mentis is an object of consent, coordinate and follow_up".into(),
+            "ask_mentis is an object of coordinate and follow_up".into(),
         ));
     };
     let mut unknown: Vec<&str> = items
@@ -38,6 +38,10 @@ pub(crate) fn permissions(raw: &Py) -> R<Result<Vec<(&'static str, Py)>, String>
             "unknown ask_mentis fields: {}",
             py_repr(&Py::List(unknown.into_iter().map(Py::str).collect()))?
         )));
+    }
+    // Run consent was retired on 2026-12-10: a submission still naming it is refused.
+    if raw.get("consent").is_some() {
+        return Ok(Err(crate::agent_post::CONSENT_RETIRED.into()));
     }
     let mut out = Vec::new();
     if let Some(reach) = raw.get("reach") {
@@ -55,25 +59,6 @@ pub(crate) fn permissions(raw: &Py) -> R<Result<Vec<(&'static str, Py)>, String>
             ));
         };
         out.push(("coordinate", Py::Bool(*coordinate)));
-    }
-    if let Some(consent) = raw.get("consent") {
-        if let Py::Dict(said) = consent
-            && said
-                .iter()
-                .any(|(key, _)| !["mode", "workspaces", "categories"].contains(&key.as_str()))
-        {
-            return Ok(Err(
-                "ask_mentis consent fields are mode, workspaces and categories".into(),
-            ));
-        }
-        // Refused here rather than handed to Python for its wording: the consent path is native
-        // only (execution simplification, 2026-12-10).
-        let Ok(Some(consent)) = mentis_ops::consent::stated(consent) else {
-            return Ok(Err(
-                "consent is not valid: name a mode (ask, task, deny, all), absolute workspaces outside Mentis's own data, and known categories".into(),
-            ));
-        };
-        out.push(("consent", consent));
     }
     if let Some(follow_up) = raw.get("follow_up") {
         if let Py::Dict(said) = follow_up

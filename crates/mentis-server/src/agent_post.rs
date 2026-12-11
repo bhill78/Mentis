@@ -9,7 +9,8 @@
 //! references (Topic, Turn, Conversation, acquired source) as parts. For `ask-participant`: new
 //! work, or a reply that may continue work (`crate::agent_post_reply`); one or more dispatch specs naming a
 //! current Participant, each with an optional named runtime, model, effort, Persona (or `none`),
-//! `coordinate`, `authority`, `follow_up`, `consent` and `governed`; `replies_to` a Turn that
+//! `coordinate`, `authority`, `follow_up` and `governed` (a spec naming the retired `consent` is
+//! refused, [`CONSENT_RETIRED`]); `replies_to` a Turn that
 //! stands, `addressed_to`, `topics` of this Conversation, `because` and `op`; for `ask-mentis`
 //! no spec, with `ask_mentis` and `governed`; for `record-only`, what a post that only records
 //! ignores. No answer chosen, execution mode, repository, reach, stated requirements, staged
@@ -40,6 +41,10 @@ use crate::outcomes::strip;
 use crate::pypath;
 use crate::resumption;
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
+
+/// Why a post, dispatch or Ask Mentis submission naming `consent` is refused (422): run consent
+/// was retired on 2026-12-10 (docs/execution.md). Python's posting refuses it in the same words.
+pub(crate) const CONSENT_RETIRED: &str = "run consent was retired on 2026-12-10: Mentis does not approve individual runtime operations; a run's reach is its runtime and Execution Mode";
 
 pub const ACTION: &str = "ask-participant";
 pub const RECORD_ONLY: &str = "record-only";
@@ -148,7 +153,8 @@ pub struct Spec {
     /// What the author said may follow, and which operations need no asking, as said: judged
     /// in the job, in Python's order.
     follow_up: Option<Py>,
-    consent: Option<Py>,
+    /// The spec names `consent`: refused ([`CONSENT_RETIRED`]).
+    consent: bool,
     /// The governing material the author named; `[]` says nothing governs this work.
     governed: Option<Vec<String>>,
     solution: Option<Py>,
@@ -389,7 +395,7 @@ fn spec(value: &Json) -> Option<Spec> {
         coordinate: optional_bool(object, "coordinate").ok()?,
         authority: texts(object.get("authority"))?,
         follow_up: said(object.get("follow_up"))?,
-        consent: said(object.get("consent"))?,
+        consent: object.contains_key("consent"),
         governed: texts(object.get("governed"))?,
         solution: said(object.get("solution"))?,
         reasoning: said(object.get("reasoning"))?,
@@ -1366,7 +1372,6 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
 struct Planned {
     plan: Plan,
     follow_up: Option<Py>,
-    consent: Option<Py>,
     execution_mode: Option<Py>,
     repository: Option<Py>,
     requirements: Option<Py>,
@@ -1382,9 +1387,6 @@ impl Planned {
         }
         if let Some(follow_up) = &self.follow_up {
             out.set("follow_up", follow_up.clone());
-        }
-        if let Some(consent) = &self.consent {
-            out.set("consent", consent.clone());
         }
         if let Some(execution_mode) = &self.execution_mode {
             out.set("execution_mode", execution_mode.clone());
@@ -1472,6 +1474,9 @@ fn planned(
     by_owner: bool,
 ) -> R<PlannedResult> {
     let refused = |p: Py| Ok(PlannedResult::Refused(p));
+    if spec.consent {
+        return refused(dict([("error", Py::str(CONSENT_RETIRED))]));
+    }
     let replying_to = asked.replies_to.as_deref();
     if let Some(reach_raw) = &spec.reach {
         match reach_raw {
@@ -1519,7 +1524,7 @@ fn planned(
         Said {
             coordinate: spec.coordinate,
             authority: spec.authority.as_deref(),
-            permissions: spec.consent.is_some() || spec.follow_up.is_some(),
+            permissions: spec.follow_up.is_some(),
         },
         &asked.author,
         replying_to,
@@ -1537,23 +1542,6 @@ fn planned(
     let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
         Some(Err(words)) => return refused(dict([("error", Py::str(words))])),
         Some(Ok(value)) => Some(value),
-        None => None,
-    };
-    let consent = match &spec.consent {
-        Some(raw) => match mentis_ops::consent::stated(raw) {
-            Ok(Some(consent)) => Some(consent),
-            // Refused here rather than handed to Python for its wording: the consent path is
-            // native only (execution simplification, 2026-12-10).
-            Ok(None) => {
-                return refused(dict([(
-                    "error",
-                    Py::str(
-                        "consent is not valid: name a mode (ask, task, deny, all), absolute workspaces outside Mentis's own data, and known categories",
-                    ),
-                )]));
-            }
-            Err(error) => return refused(dict([("error", Py::str(format!("consent could not be read: {error}")))])),
-        },
         None => None,
     };
     let planned_mode = if spec.execution_mode.is_some() || spec.execution_mode_ack.is_some() {
@@ -1718,7 +1706,6 @@ fn planned(
     Ok(PlannedResult::Ok(Planned {
         plan,
         follow_up,
-        consent,
         execution_mode: planned_mode,
         repository: planned_repo,
         requirements: required.requirements,
@@ -1870,9 +1857,6 @@ fn owe(
     {
         detail.push(("follow_up".into(), follow_up.clone()));
     }
-    if let Some(consent) = &planned.consent {
-        detail.push(("consent".into(), consent.clone()));
-    }
     if let Some(execution_mode) = &planned.execution_mode {
         detail.push(("execution_mode".into(), execution_mode.clone()));
     }
@@ -2018,7 +2002,7 @@ pub(crate) fn owe_addressed(
         coordinate: false,
         authority: None,
         follow_up: None,
-        consent: None,
+        consent: false,
         governed: None,
         solution: None,
         reasoning: None,
@@ -2056,7 +2040,6 @@ pub(crate) fn owe_addressed(
     let planned = Planned {
         plan,
         follow_up: None,
-        consent: None,
         execution_mode: None,
         repository: None,
         requirements: None,

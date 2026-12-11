@@ -54,7 +54,7 @@ pub(crate) const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
 pub(crate) struct Said<'a> {
     pub(crate) coordinate: bool,
     pub(crate) authority: Option<&'a [String]>,
-    /// A consent or a follow-up permission is stated.
+    /// A follow-up permission is stated.
     pub(crate) permissions: bool,
 }
 

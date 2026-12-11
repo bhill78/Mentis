@@ -778,7 +778,6 @@ fn ask_mentis(conversation: &str, author: &str, op: &str, extra: Value) -> Value
 fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
-    let task = json!({"mode": "task", "workspaces": [s("workspace")]});
     let steps = [
         ("a1", &c1, &owner, json!({})),
         ("a2", &c4, &owner, json!({})),
@@ -786,16 +785,17 @@ fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
             "a3",
             &c1,
             &owner,
-            json!({"ask_mentis": {"follow_up": {"depth": 3}, "consent": task, "coordinate": false}}),
+            json!({"ask_mentis": {"follow_up": {"depth": 3}, "coordinate": false}}),
         ),
         ("a4", &c1, &owner, json!({"ask_mentis": {"reach": "work", "coordinate": true}})),
-        ("a5", &c1, &owner, json!({"ask_mentis": {"consent": null, "follow_up": null}})),
+        ("a5", &c1, &owner, json!({"ask_mentis": {"follow_up": null}})),
         ("a6", &c1, &owner, json!({"ask_mentis": {}})),
         ("a7", &c1, &owner, json!({"ask_mentis": "all"})),
         ("a8", &c1, &owner, json!({"ask_mentis": {"zeal": 1, "also": 2}})),
         ("a9", &c1, &owner, json!({"ask_mentis": {"reach": "conversation"}})),
         ("a10", &c1, &owner, json!({"ask_mentis": {"coordinate": "yes"}})),
-        ("a11", &c1, &owner, json!({"ask_mentis": {"consent": {"mode": "task", "extra": 1}}})),
+        // Run consent was retired on 2026-12-10: naming it is refused (422), whatever its value.
+        ("a11", &c1, &owner, json!({"ask_mentis": {"consent": {"mode": "task"}}})),
         ("a12", &c1, &owner, json!({"ask_mentis": {"follow_up": {"depth": 1, "more": 2}}})),
         ("a13", &c1, &owner, json!({"ask_mentis": {"follow_up": {"depth": 0}}})),
         ("a14", &c1, &s("coach"), json!({"ask_mentis": {"coordinate": true}})),
@@ -810,12 +810,12 @@ fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
         // A reply the record hands straight to open work: resumed with it, or left for a run
         // that has yet to start.
         ("a23", &c1, &owner, json!({"replies_to": s("done_result")})),
-        // The same, saying what the work may do: live runs of it are rechecked after the commit.
+        // The same, saying what the work may do.
         (
             "a26",
             &c1,
             &owner,
-            json!({"replies_to": s("ordinary_turn"), "ask_mentis": {"consent": {"mode": "all"}}}),
+            json!({"replies_to": s("ordinary_turn"), "ask_mentis": {"follow_up": {"depth": 1}}}),
         ),
         ("a24", &c1, &owner, json!({"replies_to": s("ordinary_turn")})),
         (
@@ -914,28 +914,20 @@ fn replies(ids: &Value, out: &mut Vec<(Value, Value)>) {
     ));
 }
 
-/// What an author says the work may do, on new work and on replies: authority, follow-up,
-/// consent and governing material, accepted and refused.
+/// What an author says the work may do, on new work and on replies: authority, follow-up and
+/// governing material, accepted and refused; the retired run consent, refused.
 fn permissions(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let (owner, c1) = (s("owner"), s("c1"));
     let lacks = json!({"lacks": {"claude": ["build_ui", "drive_browser"]}});
-    let task = json!({"mode": "task", "workspaces": [s("workspace"), s("workspace")]});
     let said = [
         ("p1", None, "coach", json!({"follow_up": "ask"})),
         ("p2", None, "coach", json!({"follow_up": "unrestricted"})),
         ("p3", None, "coach", json!({"follow_up": {"depth": 2, "more": true}})),
         ("p4", None, "coach", json!({"follow_up": {"depth": 0}})),
         ("p5", None, "coach", json!({"follow_up": "sometimes"})),
-        ("p6", None, "coach", json!({"consent": "ask"})),
+        // Run consent was retired on 2026-12-10: a spec naming it is refused (422).
         ("p7", None, "coach", json!({"consent": {"mode": "all"}})),
-        ("p8", None, "coach", json!({"consent": task})),
-        (
-            "p9",
-            None,
-            "coach",
-            json!({"consent": {"mode": "deny", "categories": ["git", "read", "git"]}}),
-        ),
         (
             "p10",
             None,
@@ -951,15 +943,13 @@ fn permissions(ids: &Value, out: &mut Vec<(Value, Value)>) {
         // On a reply: each word reaches the continued work, and silence inherits.
         ("p17", Some("authorised_turn"), "coach", json!({"authority": []})),
         ("p18", Some("ordinary_turn"), "coach", json!({"follow_up": "ask"})),
-        ("p19", Some("ordinary_turn"), "coach", json!({"consent": "ask"})),
         ("p20", Some("loose_result"), "builder", json!({"governed": []})),
         ("p21", Some("governed_result"), "builder", json!({"governed": [s("discipline")]})),
         ("p22", Some("both"), "checker", json!({"authority": ["coordinate"]})),
         ("p23", Some("both"), "checker", json!({"follow_up": "unrestricted"})),
         ("p24", Some("parent_turn"), "coach", json!({"authority": ["respond"], "coordinate": true})),
-        // A consent on work with a run open: the runs are rechecked once it is durable.
-        ("p25", Some("running_turn"), "coach", json!({"consent": {"mode": "all"}})),
-        ("p26", Some("running_turn"), "coach", json!({"consent": "ask"})),
+        // Task Gravity said on work with a run open.
+        ("p25", Some("running_turn"), "coach", json!({"follow_up": "unrestricted"})),
     ];
     for (op, to, carrier, extra) in said {
         let dispatch = json!([who(&s(carrier), extra)]);
@@ -1403,20 +1393,26 @@ fn what_an_agent_post_forwards_writes_nothing() {
     // Shapes it reads, whose facts Python words.
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let before = rows(&base);
-    // A consent that is not valid (a workspace that isn't there, an unknown mode) is refused
-    // natively since execution simplification (2026-12-10), never handed to Python, and writes
-    // nothing.
+    // Any run consent, valid as it once was or not, is refused natively (422) since run consent
+    // was retired on 2026-12-10, never handed to Python, and writes nothing.
     for consent in [
         json!({"mode": "task", "workspaces": ["/nowhere/at/all"]}),
         json!({"mode": "always"}),
+        json!("ask"),
     ] {
         let mut body = plain.clone();
         body["dispatch"] = json!([who(&s("coach"), json!({"consent": consent}))]);
         let step = json!({"body": body, "at": T0, "ids": (0..12).map(|i| format!("f-{i}")).collect::<Vec<_>>()});
         let said = decide(&writer, &base, &step, None).unwrap();
-        assert!(
-            matches!(&said, Decision::Refused { status: 422, .. }),
-            "{consent}: {said:?}"
+        let Decision::Refused { status: 422, body } = &said else {
+            panic!("{consent}: {said:?}");
+        };
+        assert_eq!(
+            body.get("error").and_then(|e| e.as_str()),
+            Some(
+                "run consent was retired on 2026-12-10: Mentis does not approve individual runtime operations; a run's reach is its runtime and Execution Mode"
+            ),
+            "{consent}"
         );
     }
     for (key, value) in [
