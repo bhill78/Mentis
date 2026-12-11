@@ -24,7 +24,7 @@ of M3.
 ## What it owns, and what it does not
 
 It decides nothing about authority. Every call goes to `POST /api/worker` under the run's grant;
-the door admits or refuses it (`permitted`, the grant, Magnet confinement, consent). What it owns
+the door admits or refuses it (`permitted`, the grant, Magnet confinement). What it owns
 is what `serve` owned in dispatched mode, rule for rule:
 
 | Python | Rust |

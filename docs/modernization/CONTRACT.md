@@ -1,5 +1,10 @@
 # Execution, Accountability and Coordination Modernization — shared contract
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Source: the 2026-11-10 investigation ("Mentis Execution Independence & Authority
 Boundaries", sections 1–11). The owner has authorized the three priorities below. This file
 fixes the **interfaces between workstreams** so they can be built in parallel and merged onto
@@ -138,7 +143,7 @@ when resolution fails.
 - A changed Workflow, a revoked or narrowed grant or consent, a withdrawn request, or a
   different runtime, model or participant forces a fresh session.
 
-## WS-A — Permission enforcement (Priority 2)
+## WS-A — Permission enforcement (Priority 2) (retired 2026-12-10; history)
 
 1. **Replay (experiment E3).** `tools/permission_replay.py` reads a Brain **read-only**
    (sqlite `mode=ro`), reconstructs each recorded `operation-answered` request with its
@@ -730,7 +735,7 @@ notes.txt` allowed by grant.
 Unchanged: `runtime_rules` are Claude-only; only `mentis-tools` and `approve-all` are compiled;
 no shell, edit or path rule is ever compiled as an allow.
 
-### Permission-enforcement matrix
+### Permission-enforcement matrix (retired 2026-12-10; history)
 
 "Runtime" = the runtime's own mechanism; "MARS" = MARS's own refusal or confinement; "Mentis" =
 permission requests Mentis answers; "Not enforced" = nothing. Pins: Mentis `tests/…`, MARS
@@ -754,7 +759,7 @@ Owner escalations stay synchronous, audit ordered and durable (`test_permission_
 `test_a_crash_loses_at_most_what_was_queued_and_never_a_refusal`,
 `test_readers_of_a_runs_answers_see_every_answer_given`).
 
-### O2 — narrowing and restart, by requirement
+### O2 — narrowing and restart, by requirement (retired 2026-12-10; history)
 
 | Requirement | Pinned by |
 |---|---|
@@ -1067,7 +1072,7 @@ case.
   delegated child with no run, claiming it in the record first so two sweeps, or a sweep and
   the door, cannot both start it): a dispatch-side change, not made here.
 
-## Round 2 — X (Antigravity narrow-consent refusal recovery)
+## Round 2 — X (Antigravity narrow-consent refusal recovery) (retired 2026-12-10; history)
 
 - **The path taken: the turn continues.** Measured live 2026-11-10 (agy 1.5.5, decoy home,
   flash-low): with no rule a refused command ends the turn empty; with an explicit
@@ -1163,7 +1168,7 @@ rollouts condensed, agy logs, direct probes `agyprobe-*.txt`, `cargo-test.txt`, 
 **Live Brain, read-only: entry 47276, operational 80829 before the first run (00:52) and after
 the last (02:08), unchanged; every harness run also checked it before/after (unchanged).**
 
-### 1. Codex: a request to leave the sandbox is decided by the consent
+### 1. Codex: a request to leave the sandbox is decided by the consent (retired 2026-12-10; history)
 
 **(a) Shell wrappers read** (`mentis/operations.py`: `wrapped_command`, used first by
 `_describe_command`). `powershell[.exe] [-NoProfile|-NoLogo|-NonInteractive|-nop|-noni]

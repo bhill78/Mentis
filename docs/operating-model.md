@@ -189,8 +189,8 @@ work" / "May pursue side work N generation(s) deep" / "May pursue side work free
   does (`detail.follow_up` absent for "ask"). A reply continuing earlier work keeps
   the permission it was asked with unless the owner says otherwise on it (owner,
   2026-11-28): then that is recorded on the continuing request ("ask" included) and
-  governs it and what it hands on. The same holds for consent, and for an owner's
-  follow-up handed to the work with `attach_follow_up`. The permission in force is
+  governs it and what it hands on. The same holds for an owner's follow-up handed to
+  the work with `attach_follow_up`. The permission in force is
   the nearest the owner gave up the lineage (`follow_up_for`); an agent's value below
   the original request is never read, so nothing an agent records widens it.
 - A hand-started session that recorded a request carries it: it may call

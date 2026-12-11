@@ -1,5 +1,10 @@
 # M3 remaining agent operations at `602e2216`
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 This is the inventory taken before completing M3, after native M4 dispatch reached
 `test/integration`.  The source of truth is the 54 names in
 `mentis.worker.ALL_TOOLS`, the `/api/worker/session` bootstrap used by

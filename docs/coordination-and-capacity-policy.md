@@ -21,7 +21,7 @@ work delegated under it moving, integrates what comes back and routes what needs
 - **Where.** Only trunk Work: not a question (`expects` decision/input), not work delegated under
   another (coordinated with its parent), not met or withdrawn Work. The target is a Participant
   that stands.
-- **What it grants.** Nothing. Authority, consent, Task Gravity and reach are unchanged.
+- **What it grants.** Nothing. Authority, Task Gravity and reach are unchanged.
 - **Where it shows.** `work_overview` items carry `coordinator: {participant, since, act, by}`.
 - Code: `crates/mentis-server/src/coordination.rs`; Python shows it in `Surface.work_overview` and
   refuses the op (it is answered natively). Tests: `tests/turns.rs`

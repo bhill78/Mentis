@@ -119,11 +119,6 @@ scheduled Magnet reads the definition catalogue and does nothing else at all.
 
 Tests: `tests/test_magnet_due_runner.py`, `tests/test_scheduled_activity_authority.py`.
 
-## Restart after a consent change
-
-Restarting an execution after a consent change (O2) is one decision per owner action, with a
-restart limit. It never overrides an owner's Stop.
-
 ## Native coordination: dependency release, routing, liveness pass, bounded continuation
 
 Owner directions 2026-12-03 14:35 (dependency-driven suspension and release) and 15:00
@@ -222,7 +217,7 @@ spent rediscovering that it still waits.
   that, one question per stall (`work-supervised` `action: asked`, never twice for one basis): to
   the Work's coordinator, else the owner. A stale process-owned run is cancelled only after this
   durable report commits.
-- **What it may not do**: decide scope, change a Workflow, consent, grants or coordination,
+- **What it may not do**: decide scope, change a Workflow, grants or coordination,
   override an owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the
   window except to report/cancel a stale process-owned run. It never writes governance.
 - **Tests**: `tests/supervision.rs` (`the_liveness_pass_keeps_to_its_bounds`: one pass acts on at

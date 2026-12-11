@@ -510,8 +510,10 @@ TEST is independent of production:
 - **agents are on** (`"agents": true`, the owner's decision of 2026-11-16): TEST starts its own
   MARS from the release's `bin\mars.exe` with TEST's own data folder, resume key and backends
   file, so its sessions and execution history are TEST's alone. Runs use the owner's runtime
-  accounts and run on this machine. No consent in TEST reaches the production Brain or MARS
-  data: `%LOCALAPPDATA%\Mentis` and `%LOCALAPPDATA%\mars` are protected paths in every Mentis.
+  accounts and run on this machine as the owner's user. Nothing in TEST's configuration points
+  at the production Brain or MARS data (`%LOCALAPPDATA%\Mentis`, `%LOCALAPPDATA%\mars`); a run
+  keeping out of them is governance it is given (never edit Brain, Mentis or MARS data files),
+  not a technical block (`docs/execution.md`).
   Setting `"agents": false` and restarting puts `agents_off.py` where MARS would be: no runtime
   is listed and anything dispatched fails and is recorded as failed;
 - runs get no user-level MCP servers (`mcp-policy.json` in the copy).

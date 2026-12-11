@@ -1,5 +1,10 @@
 # M4: execution telemetry parity and explicit placement
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 What the native dispatcher records at a run's start and end, measured against the retained Python
 dispatcher, how a request names where it runs, what a dispatch's caller says of it, and what is
 left of each runtime. State on branch `rust-m4-telem`, 2026-12-01.
@@ -186,7 +191,7 @@ raised); where writing the evaluation meets one, nothing is written and the log 
 `tests/native_learning.rs` (answers and every record written, compared with Python's),
 `tests/native_dispatch.rs`, `tests/test_learning_bridge.py`.
 
-## Consent a runtime enforces
+## Consent a runtime enforces (retired 2026-12-10; history)
 
 - **Options sent to MARS** (`permissions.runtime_options`), decided by the runtime's declared
   contract: the exact secret-file read deny, the sandbox escalation review route, the pre-turn shell

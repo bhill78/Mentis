@@ -1,5 +1,10 @@
 # Findings U: the `@Caretaker` pill and the `Caretaker · local ›` summary (before any change)
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Read from `composer-pills` at 62a67e4 (`apps/fluid-web/src/fluid/Composer.tsx`, `composer/Operations.tsx`,
 `composer/drafts.ts`, `composer/choose.ts`, `composer/words.ts`) and driven headless in Chromium against
 this clone's own build on :8797 over the rehearsal Brain copy (`C:\Work\Mentis-Test-Server\r2-release\brain`),

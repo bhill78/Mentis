@@ -1,5 +1,10 @@
 # M5 remaining: every route and op that can still forward to Python
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Coordinator requirement (2026-11-30 01:00, `builders/m5find.md`): M5 is complete when its Python
 routes are retired (MIGRATION-PLAN.md M5 row: posting, fields, threads, composition, condensation,
 brief, recall, find, governance read and write; `conversation/*`, `fluid` commands). This document
@@ -300,7 +305,7 @@ EXPLAIN-indexed statements and tenfold guards) and the remaining forwards are ex
 optional capabilities, M5's Python routes can be retired family by family and the lane claims
 READY FOR INTEGRATION with this document's final state.
 
-## `GET`/`POST /api/runs/<run>/consent` — native (2026-12-01)
+## `GET`/`POST /api/runs/<run>/consent` — native (2026-12-01) (retired 2026-12-10; history)
 
 `crates/mentis-server/src/run_consent.rs`, wired in `front/dispatch.rs` (POST beside the run stop, GET in
 `front/connection.rs`) while the front dispatches natively (a Python-free core changes a live run's mode).

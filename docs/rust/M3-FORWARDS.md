@@ -1,5 +1,10 @@
 # M3 forwards: classification (closed by m3close at `8da0f450`, 2026-12-02)
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Every place a request Rust owns can go to Python (`fwd(` in `mentis-server`, `python_says(` in `mentis-ops`, `Door::Forward` in `front/`), in exactly one class under the owner's 2026-12-01 17:55 rule.
 Generated from the code at `8da0f450` by `builders\fwdclass.py` and hand-audited by lane **m3close** across all 32 original mandatory-core sites (from `278306b7`), all forwards added since `278306b7`, all `Door::Forward` sites, and all route-level mandatory items.
 

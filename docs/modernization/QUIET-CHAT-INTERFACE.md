@@ -1,5 +1,10 @@
 # Quiet Chat Mark 2 — interface changes from WS-C (completion and accountability)
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Documentation only. Quiet Chat (`apps/fluid-web/src/quiet*`, branch `quiet-mark-2`) is not
 changed by WS-C. This file lists the server fields and values that changed or were added, and
 what Quiet Chat's presentation needs to do to stay true to the record. The binding rules are

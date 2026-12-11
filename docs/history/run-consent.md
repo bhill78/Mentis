@@ -1,3 +1,7 @@
+> **Historical.** Retired on 2026-12-10 (execution simplification) and removed from the code on
+> 2026-12-11. This describes a mechanism Mentis no longer has; it is not current architecture or
+> implementation guidance. Current: [docs/execution.md](../execution.md).
+
 # Run-scoped execution consent (2026-10-29)
 
 The contract the Mentis, MARS and Fluid parts of run consent build to. An authorized

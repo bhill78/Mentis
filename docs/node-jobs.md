@@ -44,39 +44,23 @@ A run calls `submit_job` (MCP tool) with:
   a place of the node (an oracle interpreter, fixtures), it `requires` the node's own variable
   (`env:NAME`, below) instead of sending one.
 
-**Authority (rev2 F1).** A job runs commands on a node, so nothing about it may widen what the
-submitting run may do. Two checks, both required:
+**Authority (rev2 F1).** A job runs commands on a node, so it is held to the Work's explicit
+grant. `submit_job` is a governed operation (`worker.GOVERNED`, with longrun's
+`initiate_release`): it is offered only when the owner's authority on the carried Work names it,
+and the door re-reads the authority in force before acting (never the minted grant). Ordinary
+dispatched runs and hand-started sessions do not hold it. The owner grants it on the Work. An
+explicit authority list is the whole of what the Work may organise (it replaces the ordinary
+organising operations, it does not add to them). A Work granted only `submit_job` holds no
+`respond`, so its run cannot post a promise of its own; it submits without `arming_post` and the
+job is armed on the request it carries (B4a; before that fix such a Work never submitted, live on
+TEST 12-04 and in demoE's probe P3). Grant `respond` too where the run should also say things in
+the thread.
 
-1. **The Work's explicit grant.** `submit_job` is a governed operation (`worker.GOVERNED`, with
-   longrun's `initiate_release`): it is offered only when the owner's authority on the carried
-   Work names it, and the door re-reads the authority in force before acting (never the minted
-   grant). Ordinary dispatched runs and hand-started sessions do not hold it. The owner grants it
-   on the Work; that grant is the consent to submit at all. An explicit authority list is the
-   whole of what the Work may organise (it replaces the ordinary organising operations, it does
-   not add to them). A Work granted only `submit_job` holds no `respond`, so its run cannot post a
-   promise of its own; it submits without `arming_post` and the job is armed on the request it
-   carries (B4a; before that fix such a Work never submitted, live on TEST 12-04 and in demoE's
-   probe P3). Grant `respond` too where the run should also say things in the thread.
-2. **Each step judged as the run's own shell command.** `jobs/judged.rs` spells each step's argv
-   (with the job's `env` as `NAME=value` assignments before it) as one command and reads it with
-   the run's own permission reader (`permissions::judge_shell`: the same classifier and verdict a
-   live permission request gets), under the consent the record holds for the submitting run now,
-   inside the job's workspace (`${CARGO_TARGET_DIR}`, `${MENTIS_JOB_CACHE}`,
-   `${MENTIS_JOB_WORKSPACE}` are the job's slot, so inside). Because the server can't see the
-   node's filesystem, a step is also held to its job's places: a word naming a place by itself
-   (absolute, `~`, a drive, a `$`/`%` variable, a `..` climb) is outside, and so is any `env`
-   entry other than a few output, locale and test-harness settings (`QUIET_ENV`: `CI`,
-   `RUST_BACKTRACE`, `RUST_LOG`, `CARGO_TERM_COLOR`, `PYTHONUNBUFFERED`, ...): `env` may not do
-   what argv may not. Then:
-   - every step allowed (e.g. an inside build/test under task consent): queued as below;
-   - never-wait consent and a step not allowed: refused, nothing armed or asked;
-   - otherwise **the owner is asked once for the job** (one Needs You permission question naming
-     every asked step, opened in the same transaction as the job; offers "Allow once" / "Deny").
-     The answer says `held_for_owner`. The scheduler holds the job (never placed) and waits on the
-     writer's commits, not by polling, at most an hour: allowed → queued; denied, lapsed or
-     unanswered → reported `failed` ("not run") and the request resumes. A stop of the request
-     retires the question and reports the job `unknown`; a server restart lapses the question
-     (as every permission question) and reports the job `unknown`.
+Mentis does not read or judge a job's steps (execution simplification, 2026-12-10;
+`docs/execution.md`): a job the grant admits and whose shape is valid (below) is queued. The
+shape checks stay: each step's `cwd` is relative to the job's workspace (no `..`, no absolute
+path), `env` holds at most 50 plain variables, and placement is the node's own (a node runs only
+what it places itself).
 
 The carrier checks of `arm_detached` apply as well: only the current carrier of the request its
 run carries, from its own post in that request's thread, on a request still open. The job runs on
@@ -256,9 +240,7 @@ submit_job {what: "MARS local CI <commit>", workspace: {repo: "mars", commit: "<
   records: [".local-ci/ci-record.jsonl"], wall_clock_s: 5400, cpus: 6}
 ```
 
-Both steps are judged inside the job's workspace (a local `git` write and a build/test script), so
-under task consent the job runs without asking; under ask consent (a run whose owner set no mode) the owner is asked once for the job. The judge's checkout is per job (its id), in the
-slot's cache folder, which the disk floor removes only while the slot is idle.
+The judge's checkout is per job (its id), in the slot's cache folder, which the disk floor removes only while the slot is idle.
 
 (`python` is a bare interpreter name the node finds on its own PATH -- `python`, `python3`,
 `python3.12`, `py`, with or without `.exe` -- or `py -3.12` as two arguments on Windows; never a path,
@@ -277,7 +259,8 @@ It also requires the pinned-judge form word for word (rev2 r33b F1: `local_ci.py
 abbreviations such as `--rec` or `--allow-d`, and a `--python`): the two steps above and nothing else,
 the second exactly `<python> <judge>/ci/local_ci.py run --tree . --work ${MENTIS_JOB_CACHE}/local-ci
 --target-dir ${CARGO_TARGET_DIR} --records <record path>` with `<python>` as above, both steps in the
-checkout (`cwd` `.`), the job's `env` only the quiet settings `jobs/judged.rs` lets through unasked,
+checkout (`cwd` `.`), the job's `env` only the quiet output, locale and test-harness settings (`QUIET_ENV` in
+`ci_from_job.py`),
 and the candidate commit -- which must be in the local clone -- tracking no file at the record path
 (a committed file there survives `git clean -fdx` and `.gitignore`). It reads the script at `<J>` from a local clone
 (`--judge-repo mars=<dir>` or `acceptance.ci.repos[].judge_repo`): its SHA-256 must be the record's
@@ -300,7 +283,3 @@ SHA-256, judge commit, accepted head); an operation already imported is skipped.
   owner, reads them there. Only small text records come back whole.
 - A hand-started CLI session is not offered `submit_job` (it is not resumed by a report); a
   dispatched Builder or Reviewer run is, when the owner's authority on its Work names `submit_job`.
-- A step is judged on the server, which can't see the node's filesystem: links inside the node's
-  checkout are not followed by the judgement (the reader's realpath sees no such files), and a
-  program a step runs from the checkout (a script, a test) does what its code says, exactly as the
-  same command in the run's own shell would.
