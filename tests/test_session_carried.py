@@ -409,6 +409,18 @@ def test_another_session_s_request_is_not_carried_by_an_unrelated_session(world)
     assert again["participant"] != claude["participant"]
     status, said = again_op("respond", under=theirs, text="Still on it.")
     assert status == 200, said
+    # It records an outcome on it, but the claim stays the recorder's.
+    status, said = again_op("record_outcome", expectation=theirs, result="partial",
+                            outcome="Half of it.", op_key="k-lineage-outcome")
+    assert status == 200, said
+    assert said.get("claim_why_not"), said
+    # An unrelated session records none: it may say what it found instead.
+    status, said = codex_op("record_outcome", expectation=theirs, result="done",
+                            outcome="x", op_key="k-unrelated-outcome")
+    assert status == 403, said
+    status, said = codex_op("contribute", kind="observation", text="Found this about it.",
+                            regarding=[theirs], op_key="k-unrelated-note")
+    assert status == 200, said
     # Claude's own session does, of course.
     status, said = claude_op("respond", under=theirs, text="Halfway.")
     assert status == 200, said

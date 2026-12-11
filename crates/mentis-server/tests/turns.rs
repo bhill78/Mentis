@@ -1014,7 +1014,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&widened, op, json!({"set": s("cutover")}));
 
     // `record_outcome` by a hand-started session: its claim reconciled met where nothing holds it,
-    // remaining work under a trunk still open, no claim for a session that neither recorded nor
+    // remaining work under a trunk still open, refused for a session that neither recorded nor
     // carries the work, what the learning hook rules out; refused in Python's words.
     let op = "record_outcome";
     let other = json!({"participant": ids["other_session"], "instance": "S-77777777-gggg",
@@ -2321,7 +2321,20 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     }
     assert!(outcomes.iter().any(|p| p["body"]["fulfilled_by"].is_string()), "one recorded met");
     assert!(outcomes.iter().any(|p| p["body"]["reconciled"]["already"] == json!(true)));
-    assert!(outcomes.iter().any(|p| p["body"].get("claim_why_not").is_some()), "one not claimed");
+    // ANOTHER SESSION'S REQUEST (release review A-2): a session that neither recorded nor carries
+    // it records no outcome on it (o5, o6); a not-claimed outcome is the same agent's earlier
+    // identity's (tests/test_session_carried.py).
+    for key in ["o5", "o6"] {
+        let (said, _) = python_says
+            .iter()
+            .zip(&steps)
+            .find(|(_, s)| s["op"] == "record_outcome" && s["args"]["op_key"] == key)
+            .expect(key);
+        assert_eq!(said["status"], 403, "{key}: {said}");
+        let why = said["body"]["error"].as_str().unwrap_or_default().to_owned()
+            + said["body"]["refusal"]["why"].as_str().unwrap_or_default();
+        assert!(why.contains("is not a request a hand-started session recorded"), "{key}: {said}");
+    }
     assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
     // `request_input`: a wait already held answered again, and a set opened for a block.
     assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");

@@ -7605,9 +7605,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         if _taken_up_by(cv, expectation, actor) or owner_granted:
             detail = {**detail, "manual_session": True}
             exp = {**exp, "actor": actor}
-        # ANY HAND-STARTED SESSION MAY CLOSE IT, not only the one that opened
-        # it: work recorded today is finished tomorrow by another session or
-        # another runtime, and that continuation is the point of recording it.
+        # THE SAME AGENT CLOSES IT (release review A-2, 2026-12-11): the
+        # session that recorded it, a later identity of the same agent
+        # (`_session_side`), or one that took it up or was granted it. Another
+        # session hands it on through the owner's grant or `delegate`, and says
+        # what it found with `contribute` or a post -- never by closing it.
         # Who closed it is the act's own `execution` and `runtime`.
         if (not exp or exp.get("act") != "expectation-recorded"
                 or not detail.get("manual_session")
@@ -7741,8 +7743,9 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     "claim": claim_act, "reconciled": reconciled,
                     **({} if may_claim else {"claim_why_not": (
                         "a claim is made only by the session participant that "
-                        "recorded this request or took it up; another session "
-                        "may take_up(expectation) and then claim")}),
+                        "recorded this request, took it up or was granted it; "
+                        "an earlier identity of the same agent records the "
+                        "outcome without claiming it")}),
                     "remaining": kept, "reconsideration": reconsidered,
                     "note": "record findings and lessons with record_material, "
                             "using this outcome Turn as basis"

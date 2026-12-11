@@ -56,7 +56,8 @@ const MARK: &str = "learning_evaluation";
 const NOTE: &str =
     "record findings and lessons with record_material, using this outcome Turn as basis";
 const CLAIM_WHY_NOT: &str = "a claim is made only by the session participant that recorded this \
-     request or took it up; another session may take_up(expectation) and then claim";
+     request, took it up or was granted it; an earlier identity of the same agent records the \
+     outcome without claiming it";
 
 // -- the statements ------------------------------------------------------------------------------
 
