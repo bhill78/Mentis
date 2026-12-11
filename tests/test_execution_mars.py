@@ -336,13 +336,3 @@ def test_tooling_is_told_after_the_session_opens(mars_execution, tmp_path):
     assert got.text.startswith("hello") and got.text.endswith("TOOLING-BLOCK")
     assert got.tooling == {"backend": "mentis-test", "reported_by_mars": seen[0] is not None}
     assert len(seen) == 1
-
-
-def test_a_permission_request_carries_only_verified_shell_facts(mars_execution, tmp_path):
-    """Before any shell command ran in the session, its declared cwd; the
-    shell only when MARS declared it for the session."""
-    asked: list[dict] = []
-    mars_execution.perform(_spec(tmp_path, "p-facts", "permission"),
-                           on_permission=lambda r: asked.append(r) or ...)
-    assert asked[-1]["shell_cwd"] == str(tmp_path.resolve())
-    assert asked[-1]["shell"] is None

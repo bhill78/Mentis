@@ -3122,7 +3122,7 @@ class Surface:
         # THE STEP THE REQUEST WAS HANDED FOR, as its dispatched run is
         # composed with it (delivery correction C5): `brief` for a request is
         # a COMPOSITION PREVIEW -- what composition gives its run now, never
-        # the payload a run was sent (consent, lease and tooling notes are
+        # the payload a run was sent (execution, lease and tooling notes are
         # added after composition, at the start).
         activity = (self.cv.activity_named(str(expectation).strip())
                     if expectation else None)
@@ -3638,7 +3638,7 @@ TOOLS = [
             "request (`expectation`) it is a COMPOSITION PREVIEW of that "
             "request's run: the step it was handed for and \"# The work above "
             "yours\" as composition gives them now -- not the payload a run "
-            "was sent, which also carries consent, lease and tooling notes "
+            "was sent, which also carries execution, lease and tooling notes "
             "added when it starts."
         ),
         "inputSchema": {
@@ -3971,7 +3971,7 @@ def _pending_form_of_run(cv, parent, execution) -> dict | None:
     except Exception:                                    # noqa: BLE001
         return None
     for a in reversed(asked):
-        # A RUN'S PERMISSION QUESTION (`mentis/web/permissions.py`) is never
+        # A RUN'S PERMISSION QUESTION (historical, before 2026-12-10) is never
         # the form its own decisions are added to: those the work waits on.
         if a.get("turn") or (a.get("detail") or {}).get("permission"):
             continue
@@ -4653,10 +4653,7 @@ ACT_TOOLS = [
             "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
             "where it may run and what it needs; it waits for room on a busy node and is never "
             "refused for being busy. Offered only where the owner's authority on the Work names "
-            "submit_job. Each step (with env) is judged as your own shell command would be, "
-            "inside the job's workspace: a step your consent would ask about goes to the owner "
-            "once for the job, and the job runs only if allowed; env other than output and "
-            "locale settings, and words naming places outside the workspace, are asked about."),
+            "submit_job."),
         "inputSchema": {"type": "object", "properties": {
             "what": {"type": "string"},
             "arming_post": {"type": "string"},
@@ -4766,8 +4763,8 @@ ACT_TOOLS = [
             "coordinate it now, from a run holding organising authority "
             "(coordinate); while nobody coordinates it, its carrier holding "
             "coordinate may take it up. The owner may record a transfer at "
-            "any time. Say why in `because`. It grants nothing: authority, "
-            "consent and Task Gravity stay as they were. work_overview shows "
+            "any time. Say why in `because`. It grants nothing: authority "
+            "and Task Gravity stay as they were. work_overview shows "
             "each Work's coordinator."
         ),
         "inputSchema": {
@@ -4894,7 +4891,7 @@ ACT_TOOLS = [
             "next run of the request is given the new Workflow; the old one "
             "and this change stay in the record. It changes the Workflow "
             "only: it grants nothing and authorises no further work, so the "
-            "request's authority, consent and Task Gravity stay as they "
+            "request's authority and Task Gravity stay as they "
             "were. A dispatched run may use it only on the request it carries "
             "and only with organising authority (coordinate). The evidence "
             "must include something learned since the request was asked, not "
@@ -5194,7 +5191,7 @@ ACT_TOOLS = [
                                          "The work above yours\", beside the "
                                          "owner's request in full. These "
                                          "only narrow; they grant nothing "
-                                         "-- no operation, consent, reach or "
+                                         "-- no operation, reach or "
                                          "execution mode"},
                 "under": {"type": "string",
                            "description": "for a hand-started session, the "
@@ -7334,7 +7331,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
 
         WHAT IT CHANGES: the `governed` the request resolves through, by one
         more assignment act naming no carrier (`workflow_change.record`). It
-        writes no grant, consent, Task Gravity or reach, so nothing new is
+        writes no grant, Task Gravity or reach, so nothing new is
         authorised by it."""
         from mentis.conversation import workflow_change as wc
         target = str(args.get("expectation") or "").strip() or parent

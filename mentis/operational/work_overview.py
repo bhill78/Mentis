@@ -926,8 +926,8 @@ def project(ctx, act, *, viewer, runtime, full=False, _depth=0) -> dict:
 
     # -- group: most urgent wins --------------------------------------------
     if owed_ids or state["value"] == "consent-stopped":
-        # STOPPED FOR A CONSENT CHANGE AND NOT RESTARTED: the owner's to
-        # continue (`web.compiled_runs`), by the ordinary continue path.
+        # STOPPED FOR A CONSENT CHANGE (by a release before 2026-12-10) AND
+        # NOT RESTARTED: the owner's to continue, by the ordinary continue path.
         group = "needs_you"
     elif met:
         group = "completed"

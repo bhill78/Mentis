@@ -22,7 +22,7 @@ import pytest
 from mentis.core import runtime_contract as RC
 from mentis.execution import mode as M
 from tests.conformance_runtime.profiles import PROFILES
-from tests.conformance_runtime.rig import Rig, protocol_consent
+from tests.conformance_runtime.rig import Rig
 from tests.conformance_runtime.scenarios import PASSED, delegation
 
 
@@ -30,8 +30,7 @@ from tests.conformance_runtime.scenarios import PASSED, delegation
 
 @pytest.mark.parametrize("runtime", ["claude", "local", "kimi-k3"])
 def test_a_delegation_to_a_host_only_runtime_runs_and_records_host_execution(tmp_path, runtime):
-    rig = Rig(runtime, root=tmp_path, profile=PROFILES[runtime],
-              consent=protocol_consent(runtime))
+    rig = Rig(runtime, root=tmp_path, profile=PROFILES[runtime])
     try:
         modes = PROFILES[runtime]["backend"]["contract"]["execution_modes"]
         assert modes["default"] == M.UNRESTRICTED_HOST

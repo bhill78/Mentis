@@ -1,6 +1,5 @@
-"""A pre-turn runtime's refused command (Antigravity under consent without
-test/build/run): never mistaken for completed work, and recoverable without
-widening consent.
+"""A pre-turn runtime's refused command (Antigravity): never mistaken for
+completed work.
 
 MARS (r2-agy) writes agy an explicit `deny: ["command(*)"]` when nothing allows a
 command: the refusal comes back to the model as a failed tool call and the turn
@@ -16,8 +15,9 @@ These pin, on every path:
   * a run that ended on a refusal is never recorded met: no reply, no claim from
     it, and a claim made earlier in it stays pending with the refusal named;
   * a turn that went on past a refusal keeps its work and claim, but a claim
-    of met waits for an independent review pass (then met, the refusal noted);
-  * consent is never widened for it (nothing is allowed that was not).
+    of met waits for an independent review pass (then met, the refusal noted).
+
+(Run consent, which once decided what agy was refused, was retired on 2026-12-10.)
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ from mentis.execution.mars import MarsExecution
 from mentis.operational import completion as C
 from tests._loop import a_conversation, say, world  # noqa: F401
 from tests.test_completion_reconcile import _claim, _met, _work
-from tests.test_run_consent import ws  # noqa: F401
 
 DIR = {"action": "command", "display_name": "run_command", "command": "dir",
        "message": "permission check failed for command \"dir\": Permission denied "
@@ -196,19 +195,3 @@ def test_refused_in_reads_only_what_was_recorded(denied, words):
     end = {"detail": {"runtime_evidence": {"denied": denied}}}
     assert C.refused_in(end) == words
     assert C.refused_in(None) == [] and C.refused_in({"detail": {}}) == []
-
-
-# -- consent is never widened -------------------------------------------------------
-
-
-def test_nothing_is_allowed_ahead_for_narrow_consent(world, ws):
-    """The recovery comes from MARS's deny rule, which refuses exactly what was
-    refused before: Mentis still allows nothing ahead for read/edit/git."""
-    from mentis.operational import consent as K
-    from mentis.web.permissions import runtime_options
-    from tests.test_run_consent import _contract_of, _policy_world
-    narrower = K.consent_value({"mode": "task", "workspaces": [ws["repo"]],
-                                "categories": ["read", "edit", "git"]})
-    _, _, _, run, _ = _policy_world(world, ws, narrower)
-    assert runtime_options(world["cv"], run, ws["repo"], "antigravity",
-                           _contract_of("antigravity")) == {}

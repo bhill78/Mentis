@@ -11,14 +11,14 @@ back. This module decides, from the record alone, whether a run may ask:
     model, whose previous run of that expectation ended with a result and a
     token;
   * and only while nothing the session was told has changed: the governing
-    material (the binding's fingerprint), the Workflow (its change line), the
-    run's authority and its consent. Any difference at all -- narrowed,
-    revoked or widened -- starts a fresh session, which is told everything.
+    material (the binding's fingerprint), the Workflow (its change line) and
+    the run's authority. Any difference at all -- narrowed, revoked or
+    widened -- starts a fresh session, which is told everything.
 
 It also writes the CONTINUATION PROMPT a resumed session is sent: a resume
 notice, what is new (the resume text: follow-ups, children's results,
-answered decisions), and always the current authority, consent and the
-closing block. The full composition is built anyway, and sent whenever MARS
+answered decisions), and always the current authority, the run's situation
+and the closing block. The full composition is built anyway, and sent whenever MARS
 does not say it resumed.
 
 Nothing here permits anything, and nothing is kept outside the record.
@@ -39,38 +39,6 @@ def signature(value) -> str:
     """A short, stable tag of a JSON-shaped value."""
     raw = json.dumps(value, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
-
-def consent_signature(c: dict | None) -> str:
-    """What of a run's consent a session was told, as a tag: its mode,
-    workspaces, routine categories, the tools the owner allowed and whether
-    research is authorised. Not who granted it or when."""
-    c = c or {}
-    return signature({
-        "mode": c.get("mode"),
-        "workspaces": sorted(c.get("workspaces") or ()),
-        "categories": sorted(c.get("categories") or ()),
-        "tools": sorted(c.get("tools") or ()),
-        "research": bool((c.get("research") or {}).get("authorized")),
-    })
-
-
-def consent_before_start(cv, expectation, workspace) -> dict:
-    """The consent a run of `expectation` in `workspace` starts with, read
-    before its start is recorded: what `consent.of_run` gives a new run (its
-    request's consent, the run's workspace where that counts, and no tools
-    allowed for it yet), so the continuity decision can be recorded on the
-    start itself."""
-    from mentis.operational import consent as _consent
-    if not expectation:
-        return {}
-    got = _consent.of_request(cv, expectation)
-    ws = list(got["workspaces"])
-    if workspace and (got["granted_at"] == expectation or got["source"] == "none"
-                      or any(_consent.inside(workspace, w) for w in ws)):
-        if workspace not in ws:
-            ws.insert(0, workspace)
-    return {**got, "workspaces": ws, "tools": []}
 
 
 def start_note(resume, why, resumed_from) -> str | None:
@@ -97,19 +65,17 @@ def _path(p) -> str | None:
     return os.path.normcase(os.path.normpath(os.path.abspath(str(p))))
 
 
-def basis(*, participant, backend, model, context, authority, consent,
+def basis(*, participant, backend, model, context, authority,
           workflow_line, workspace=None, managed_context=None) -> dict:
     """What a session was opened under, recorded beside its token so a later
-    run can tell whether it is still the same: who, where (its workspace and
-    the additional directories its consent gives MARS), on what, and under
-    which governance, Workflow, authority and consent."""
+    run can tell whether it is still the same: who, where (its workspace), on
+    what, and under which governance, Workflow and authority. (A basis recorded
+    before 2026-12-10 also holds `directories` and `consent`; neither is
+    compared any more.)"""
     return {"participant": participant, "backend": backend,
             "model": model or None, "context": context or None,
             "workspace": _path(workspace),
-            "directories": sorted({_path(w) for w in
-                                   (consent or {}).get("workspaces") or () if w}),
             "authority": authority_signature(authority),
-            "consent": consent_signature(consent),
             "workflow": signature(workflow_line or ""),
             **({"managed_context": managed_context} if managed_context else {})}
 
@@ -174,12 +140,10 @@ def decide(cv, *, expectation, participant, resumed_from, now: dict,
                        ("backend", "a different runtime"),
                        ("model", "a different model"),
                        ("workspace", "a different workspace"),
-                       ("directories", "different additional directories"),
                        ("context", "the governing material changed"),
                        ("managed_context", "the managed request context changed"),
                        ("workflow", "the Workflow changed"),
-                       ("authority", "what the work may do changed"),
-                       ("consent", "the run consent changed")):
+                       ("authority", "what the work may do changed")):
         if held.get(key) != now.get(key):
             return None, f"fresh session: {words}"
     return {"token": held["token"]}, "same work, participant, runtime and terms"
@@ -367,7 +331,7 @@ def fit_prompt(prompt: str, window, model: str | None, turn: str | None,
 
 
 def continuation_prompt(*, task: str, authority: dict | None,
-                        governance: str, consent_text: str,
+                        governance: str, situation_text: str,
                         closing: str, split: str,
                         pointer: str | None = None,
                         where: str | None = None) -> str:
@@ -377,16 +341,16 @@ def continuation_prompt(*, task: str, authority: dict | None,
     (delivery correction R1): what this run may do (`authority_section`, with
     `where` it runs), then `governance` -- the governing material composed now,
     exactly as the full payload carries it, its step and a changed Workflow's
-    line included -- under `governs_now`'s heading. `consent_text` is
+    line included -- under `governs_now`'s heading. `situation_text` is
     everything about the run's situation the full payload tells it apart from
     the governance: the work above its own, referenced objects and posts,
     offered artifacts, the unconfirmed capability note, follow-up permission,
-    consent and research, leases, an owed render check -- each current, since
+    what Mentis does not approve, leases, an owed render check -- each current, since
     any of them may have changed."""
     parts = [RESUME_NOTICE + ("\n\n" + pointer if pointer else ""), task,
              authority_section(authority, where), governs_now(governance)]
-    if consent_text.strip():
-        parts.append(consent_text.strip())
+    if situation_text.strip():
+        parts.append(situation_text.strip())
     parts.append(closing)
     return split.join(parts)
 

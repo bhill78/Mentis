@@ -9,8 +9,7 @@ one ordinary evaluation request and records a key for each signal's stable
 evidence identity in the same transaction. Unchanged evidence is not asked
 again; new evidence on the same request is eligible.
 
-At most one evaluation opens per ending, never on another evaluation or a
-restarted run. Related request traversal is limited to TREE_DEPTH/TREE_NODES;
+At most one evaluation opens per ending, never on another evaluation. Related request traversal is limited to TREE_DEPTH/TREE_NODES;
 displayed prior material to PRIOR_OUTCOMES. These bound returned context, not
 every underlying database read. Nothing polls, retries or starts an agent here.
 The caller hands the committed evaluation to the existing dispatch seam.
@@ -1287,27 +1286,12 @@ def consider(cv, expectation, *, trigger, execution=None) -> dict:
 
 # -- the two chokepoints -------------------------------------------------------
 
-def after_run(st, expectation, *, execution=None, restarted=False,
-              start=None) -> dict:
+def after_run(st, expectation, *, execution=None, start=None) -> dict:
     """A dispatched run has ended (`web.dispatch`'s `finally`). Hook A.
 
-    A RESTARTED RUN IS PASSED OVER, DELIBERATELY. `restart_if_asked` restarts a
-    run whose compiled permission rules went stale, and this file's own
-    chokepoint sits beside the comment that says why: "Its work has NOT ended
-    -- restarted or held -- so nothing waiting on it resumes". That is the
-    owner's "interrupted or cancelled" lifecycle case, and it is a PAUSE. The
-    record at a pause is half of the work: a signal read there could be one
-    the continuation resolves, and the key would then be spent -- the real
-    ending would find it already evaluated and say nothing. So the evaluation
-    waits for the ending that is one, which is the continuation's.
-
-    A run with no `expectation` is passed over too: there is no request whose
+    A run with no `expectation` is passed over: there is no request whose
     objective, authorization or history could be read.
     """
-    if restarted:
-        return {"considered": False, "request": expectation,
-                "why": "the run was restarted or held, so its work has not "
-                       "ended; the evaluation waits for an ending"}
     got = consider(st.cv, expectation, trigger="run-ended", execution=execution)
     if start is None:
         from mentis.web.dispatch import dispatch_soon

@@ -2,7 +2,7 @@
 
 `effective` joins what MARS reports for the session (`_meta["mars/tooling"]`)
 with what Mentis itself declares for the run -- its working directory, the
-MCP servers it was given, the owner's run consent -- into one record of the
+MCP servers it was given, its Execution Mode -- into one record of the
 run's tooling. Every fact says how it is known: DECLARED (provided by the
 runtime or backend, or by what MARS or Mentis itself controls), OBSERVED (for
 one tool call), or NOT REPORTED. Nothing is filled from the operating system
@@ -13,10 +13,10 @@ Discipline it was given applies here -- each tool the Discipline names, as it
 can (or cannot) be reached in THIS run, in this shell's syntax. The
 Discipline's own text is delivered unchanged elsewhere; this only places it.
 
-FOUR THINGS KEPT APART. A Discipline says what is useful; runtime capability
-and tool availability say what this run can reach; only the owner's run
-consent and the run's grant say what it may do. Nothing here permits anything,
-and the block says so.
+THINGS KEPT APART. A Discipline says what is useful; runtime capability and
+tool availability say what this run can reach; the run's grant says what it
+may do in Mentis, and its runtime's own sandbox and settings govern its native
+tools. Nothing here permits anything, and the block says so.
 """
 
 from __future__ import annotations
@@ -53,12 +53,10 @@ NO_DESKTOP_WINDOWS = (
     "to watch it.")
 
 
-#: The capability contract's `permission_enforcement.kind`s of a runtime confined by its own
-#: sandbox that runs every command inside it without asking (codex): escalations go to its
-#: own reviewer first (`sandbox+runtime-reviewer`, codex-acp `agent` mode) or to Mentis
-#: (`sandbox+client`, the `workspace-write` mode MARS runs a consented codex session in).
+#: The capability contract's `permission_enforcement.kind` of a runtime confined by its own
+#: sandbox that runs every command inside it without asking, its escalations decided by its
+#: own reviewer (codex).
 SANDBOX_REVIEWER = "sandbox+runtime-reviewer"
-SANDBOX_CLIENT = "sandbox+client"
 
 
 def _not_reported(why: str) -> dict:
@@ -67,16 +65,14 @@ def _not_reported(why: str) -> dict:
 
 def effective(meta: dict | None, *, backend: str, workspace: str,
               mcp_servers=(), requested_model: str | None = None,
-              consent: dict | None = None, enforcement: str | None = None,
-              escalations_to: str | None = None, secrets_refused: int = 0,
+              enforcement: str | None = None, secrets_refused: int = 0,
               execution_mode: dict | None = None,
               secrets_refused_all: bool = True) -> dict:
     """The run's tooling: MARS's report for the session, and Mentis's own.
 
     `meta` is `_meta["mars/tooling"]`, or None from a MARS that does not
     report it -- then every fact MARS would have given is not reported, with
-    that as the reason. `consent` is the run's consent as
-    `operational.consent.of_run` reads it (the owner's authorization)."""
+    that as the reason."""
     m = meta if isinstance(meta, dict) else {}
     why = ("this MARS does not report its tooling" if not m
            else "MARS did not report it")
@@ -121,19 +117,12 @@ def effective(meta: dict | None, *, backend: str, workspace: str,
         "sandbox": (m.get("sandbox") if isinstance(m.get("sandbox"), dict)
                     else _not_reported(why)),
         "limitations": [x for x in (m.get("limitations") or ()) if isinstance(x, str)],
-        # THE OWNER'S AUTHORIZATION, and nothing else, says what may be done.
-        "consent": ({k: consent.get(k) for k in ("mode", "label", "workspaces", "categories")}
-                    if consent else {"mode": "ask"}),
         "reported_by_mars": bool(m),
-        # HOW THE RUNTIME'S CONSENT IS ENFORCED, as its capability contract
-        # declares it (`permission_enforcement.kind`): a `pre-turn` runtime is
-        # told up front what it may not try (N1).
+        # HOW THE RUNTIME HANDLES ITS OWN PERMISSIONS, as its capability contract
+        # declares it (`permission_enforcement.kind`).
         "permission_enforcement": enforcement,
-        # WHO DECIDES A REQUEST TO LEAVE THE SANDBOX: "client" when Mentis asked MARS to
-        # route it to Mentis (`permissions.reviews_escalations`), else the runtime's own.
-        "escalations_to": escalations_to,
         # HOW MANY SECRET FILES BY NAME the runtime was told to refuse by exact path
-        # (`permissions.secret_read_deny`, agy), 0 when none.
+        # (`session_config.secret_read_deny`, agy), 0 when none.
         "secrets_refused": secrets_refused,
         # THE EXECUTION MODE the run's start recorded (`execution.mode`), and whether MARS
         # reported applying it (`sandbox.execution_mode.name`).
@@ -320,63 +309,27 @@ def render(eff: dict, disciplines=()) -> str:
         # Windows only: elsewhere a background process has no console window to open, and
         # these commands do not exist.
         lines.append(NO_DESKTOP_WINDOWS)
-    if eff.get("backend") == "claude" and (eff.get("consent") or {}).get("mode") != "all":
-        # THE AUTHORIZED PATH TO A SECRET CLAUDE REFUSES ITSELF (review M1).
-        from mentis.permission_rules import secret_read_path
-        lines.append("- Secret files: " + secret_read_path())
-    if eff.get("permission_enforcement") == "pre-turn" and not host:
-        # A PRE-TURN RUNTIME CANNOT ASK: what the consent does not allow is
-        # refused before it runs; MARS turns the refusal into a failed tool call the
-        # turn continues from (agy deny rule, round 2 X), so the agent can recover.
-        from mentis.web.permissions import pre_turn_shell
-        if pre_turn_shell(eff.get("consent")):
-            lines.append("- Shell commands: allowed in this run by the owner's consent, "
-                         "decided before you started (your runtime cannot ask mid-run).")
-        else:
-            lines.append("- Shell commands: NOT permitted in this run. The owner's consent "
-                         "does not include test, build or run, and your runtime cannot ask "
-                         "for permission mid-run: a shell command you attempt is refused, "
-                         "and the refusal comes back to you as a failed tool call. Carry on "
-                         "with your own file read and list tools and the Mentis tools, and "
-                         "say plainly in your outcome what you could not do.")
+    if eff.get("backend") == "claude":
+        # WHAT CLAUDE'S OWN FILE TOOLS REFUSE (`session_config.claude_rules`).
+        from mentis.execution.session_config import SECRET_READ_PATH
+        lines.append("- Secret files: " + SECRET_READ_PATH)
+    kind = eff.get("permission_enforcement")
+    if kind == "pre-turn" and not host:
+        lines.append("- Shell commands: allowed inside your sandbox.")
     if eff.get("secrets_refused"):
         lines.append(f"- Secret files: {eff['secrets_refused']} file(s) in your workspaces named "
                      "as secrets (.env, .env.<env>, SSH private keys, credentials, "
                      "credentials.json, auth.json), found when this run started, are refused "
-                     "to your file tools and to commands in your sandbox by their exact path, by "
-                     "the owner's consent; the refusal comes back to you as a failed tool call. "
+                     "to your file tools and to commands in your sandbox by their exact path; "
+                     "the refusal comes back to you as a failed tool call. "
                      + ("" if eff.get("secrets_refused_all", True) else
                         "Not every such file could be listed, and a file created later is not "
                         "among them: ")
                      + "Do not read files named as secrets in any other way.")
-    consent = eff.get("consent") or {}
-    kind = eff.get("permission_enforcement")
-    if kind == SANDBOX_REVIEWER and eff.get("escalations_to") == "client":
-        kind = SANDBOX_CLIENT
-    if kind in (SANDBOX_REVIEWER, SANDBOX_CLIENT) and consent.get("mode") in ("task", "deny") \
-            and not host:
-        # A SANDBOXED RUNTIME THAT NEVER ASKS ABOUT ITS COMMANDS (codex): the
-        # owner's categories reach it only as words. Measured (round 2 D): a run
-        # under consent without test/build/run ran tests, a build and an
-        # install, and its own reviewer approved a command outside the sandbox.
-        from mentis.operations import DEFAULT_CATEGORIES
-        cats = list(consent.get("categories") or ())
-        missing = [c for c in DEFAULT_CATEGORIES if c not in cats]
-        lines.append("- Consent is yours to keep: your runtime runs commands inside its "
-                     "sandbox without asking Mentis, so nothing stops an operation the "
-                     "owner's consent leaves out. It includes " + (", ".join(cats) or "nothing")
-                     + (f"; it does NOT include {', '.join(missing)}: do not do those, and "
-                        "report them as not permitted by the owner's consent" if missing else "")
-                     + (". Approval to leave the sandbox is decided by your runtime's own "
-                        "reviewer, not by the owner: ask for it only for operations the consent "
-                        "includes." if kind == SANDBOX_REVIEWER else
-                        ". When your sandbox blocks an operation the consent includes (for "
-                        "example a commit: your sandbox keeps the Git directory read-only), "
-                        "request to run it outside the sandbox with your runtime's own "
-                        "escalated-permissions request (no Mentis tool is needed); that request "
-                        "is asked of Mentis, which decides it by the owner's consent: allowed at "
-                        "once when the consent includes it, otherwise refused or asked of the "
-                        "owner."))
+    if kind == SANDBOX_REVIEWER and not host:
+        lines.append("- Sandbox: your runtime runs inside its workspace-write sandbox; escalations "
+                     "to leave the sandbox are decided by your runtime's own reviewer, not by "
+                     "Mentis.")
     for lim in eff.get("limitations") or ():
         lines.append(f"- Limitation: {lim}")
     for d in disciplines:
@@ -388,25 +341,17 @@ def render(eff: dict, disciplines=()) -> str:
     return "\n".join(lines)
 
 
-def _enforcement_kind(contract):
-    from mentis.web.permissions import enforcement_kind
-    return enforcement_kind(contract)
-
-
 def for_run(cv, run: str, instance, delivered=(), mcp_servers=(), contract=None):
     """The `RunSpec.tooling` function for one run, or None.
 
-    It reads, once, what this run was given that the tooling block places:
-    the owner's consent for it (`operational.consent.of_run`) and the
-    Disciplines it was delivered (by source id, from its grant). Called by
-    MARS execution with the session's `mars/tooling`, it returns the text and
-    the effective tooling."""
+    It reads, once, what this run was given that the tooling block places: its
+    Execution Mode, the secret files its runtime refuses by exact path
+    (`session_config.runtime_options`) and the Disciplines it was delivered (by
+    source id, from its grant). Called by MARS execution with the session's
+    `mars/tooling`, it returns the text and the effective tooling."""
     from mentis.conversation import DISCIPLINE
-    from mentis.operational import consent as _consent
-    try:
-        given = _consent.of_run(cv, run, workspace=instance.workspace)
-    except Exception:                                    # noqa: BLE001
-        given = None
+    from mentis.execution import mode as _mode
+    from mentis.execution import session_config as _session
     disciplines = []
     ids = [i for i in dict.fromkeys(delivered or ()) if isinstance(i, str)]
     for e in (cv._c.read(ids) if ids else ()):
@@ -415,28 +360,22 @@ def for_run(cv, run: str, instance, delivered=(), mcp_servers=(), contract=None)
             disciplines.append({"id": e["id"], "name": body.get("name"),
                                 "tools": body.get("tools") or []})
     disciplines.sort(key=lambda d: d["id"])
-
-    from mentis.web.permissions import reviews_escalations, secret_read_deny
-    from mentis.execution import mode as _mode
     try:
         chosen = _mode.of_run(cv, run)
     except Exception:                                    # noqa: BLE001
         chosen = None
-    host = (chosen or {}).get("requested") == _mode.UNRESTRICTED_HOST
-    escalations_to = "client" if given and not host and reviews_escalations(contract, given) else None
-    refused, refused_all = 0, True
-    if secret_read_deny(contract) and given and given.get("mode") != "all" and not host:
-        from mentis.permission_rules import exact_secret_deny
-        paths, refused_all = exact_secret_deny([instance.workspace, *(given.get("workspaces") or ())])
-        refused = len(paths)
+    try:
+        _opts, refused, refused_all = _session.runtime_options(cv, run, instance.workspace,
+                                                              contract)
+    except Exception:                                    # noqa: BLE001
+        refused, refused_all = 0, True
 
     def tooling(meta):
         eff = effective(meta, backend=instance.runtime, workspace=instance.workspace or ".",
                         mcp_servers=mcp_servers, requested_model=instance.requested_model,
-                        consent=given if given and given.get("source") != "none" else None,
-                        enforcement=_enforcement_kind(contract),
-                        escalations_to=escalations_to, secrets_refused=refused,
-                        execution_mode=chosen, secrets_refused_all=refused_all)
+                        enforcement=_session.enforcement_kind(contract),
+                        secrets_refused=refused, execution_mode=chosen,
+                        secrets_refused_all=refused_all)
         eff["disciplines"] = [d["id"] for d in disciplines]
         return render(eff, disciplines), eff
     return tooling

@@ -631,8 +631,7 @@ def _started_act(cv, participant, conversation, turn, instance, selection,
         caused_by=expectation,
         because=because or "this work was dispatched here",
         detail={"instance": instance.instance_id,
-                # WHERE IT WORKS, which run consent counts as approved for
-                # the request the owner gave it on (`operational.consent`).
+                # WHERE IT WORKS: the directory the run starts in.
                 **({"workspace": instance.workspace}
                    if getattr(instance, "workspace", None) else {}),
                 # THE EXECUTION NODE IT RUNS ON, when not the server's own MARS
@@ -2181,30 +2180,16 @@ def _dispatch_to_its_end(st, draining, *, resume_start, **kw) -> dict:
             # Never raises; an end hook that failed still ends them by reading.
             from mentis.operational import leases as _leases
             _leases.end_run(getattr(st, "cv", None), began)
-        # A RUN STOPPED BECAUSE ITS COMPILED PERMISSION RULES WENT STALE (the
-        # owner narrowed its consent) continues in a fresh session, with the
-        # context it was dispatched with (`compiled_runs`, WS-A). Its work has
-        # not ended -- restarted or held -- so nothing waiting on it resumes,
-        # and no claim it was holding is reconciled over it.
-        restarted = None
-        if began:
-            try:
-                from mentis.web import compiled_runs
-                restarted = compiled_runs.restart_if_asked(
-                    st, began, dispatched=kw, start=resume_start)
-            except Exception:                             # noqa: BLE001
-                traceback.print_exc()
         # A CLAIM OF MET THIS RUN'S ENDING WAS HOLDING (`completion`, rule
         # 3): the work it was delegated under, or that awaits it, claimed
         # met and was waiting only for this to end. Reconciled BEFORE
         # resumption is asked, so work recorded met now is not run again
         # (`claim_resumption` passes over met work); work still held is
         # resumed exactly as before.
-        if not restarted:
-            if kw.get("expectation"):
-                from mentis.operational import completion as _completion
-                _completion.reconcile_held_by_quietly(st.cv, kw["expectation"])
-            resume_if_ready(st, kw.get("expectation"), start=resume_start)
+        if kw.get("expectation"):
+            from mentis.operational import completion as _completion
+            _completion.reconcile_held_by_quietly(st.cv, kw["expectation"])
+        resume_if_ready(st, kw.get("expectation"), start=resume_start)
         # DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`operational.learning`)?
         # One read of the record, asked here because this is where a run's end
         # is already processed, and asked HOWEVER it ended -- a result, a
@@ -2212,15 +2197,10 @@ def _dispatch_to_its_end(st, draining, *, resume_start, **kw) -> dict:
         # `resume_if_ready`: that answers whether waiting work may continue,
         # which is a different question about a different request, and it
         # returns early on several endings this one still wants to look at.
-        #
-        # A RESTARTED RUN HAS ITS OWN BRANCH AND IS PASSED OVER, for the reason
-        # the comment above gives: its work has not ended, so the evaluation
-        # waits for the ending that is one (`learning.after_run`). Nothing it
-        # does can keep this `finally` from finishing.
+        # Nothing it does can keep this `finally` from finishing.
         try:
             from mentis.operational import learning as _learning
-            _learning.after_run(st, kw.get("expectation"),
-                                restarted=bool(restarted), execution=began,
+            _learning.after_run(st, kw.get("expectation"), execution=began,
                                 # `dispatch` is retained only as the Python
                                 # parity oracle.  Evaluations it opens belong
                                 # to that same oracle graph, never to the
@@ -3575,8 +3555,8 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         # the start says truthfully whether this run asks MARS to continue
         # an earlier runtime session; the end act says whether it did. A
         # continuation of the same work, by the same participant on the same
-        # runtime and model, under unchanged governance, Workflow, authority
-        # and consent, asks for the session its previous run left.
+        # runtime and model, under unchanged governance, Workflow and
+        # authority, asks for the session its previous run left.
         from mentis.web import continuity as _continuity
         from mentis.conversation.workflow_change import authority_line
         try:
@@ -3585,8 +3565,6 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                 participant=participant, backend=instance.runtime,
                 model=instance.requested_model,
                 context=getattr(address, "context", None), authority=authority,
-                consent=_continuity.consent_before_start(
-                    cv, expectation, instance.workspace),
                 workflow_line=wf_line, workspace=instance.workspace)
             if managed:
                 session_basis["managed_context"] = {
@@ -3887,19 +3865,10 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                     "asking; findings not picked up are put to the owner when "
                     "the trunk they were found under is finished. Delegating "
                     "work this trunk needs does not count against it.")
-        # THE OWNER'S RUN CONSENT, as a fact the run is told, so it knows
-        # which of its operations proceed and that the rest are asked or
-        # refused (docs/run-consent.md). Separate from the follow-up
-        # permission above: one is about pursuing side work, this is about
-        # which operations need a question.
+        # WHAT MENTIS DOES NOT DO, as one plain fact (execution simplification,
+        # 2026-12-10; the same words as the native `prompt::consent_notes`).
         consent_said = ""
-        c = None
         if expectation:
-            from mentis.operational import consent as _consent
-            c = _consent.of_run(cv, started, workspace=instance.workspace)
-            # EXECUTION SIMPLIFICATION (2026-12-10): one plain fact, the same words as the native
-            # `prompt::consent_notes`. Mentis no longer approves a runtime's individual commands,
-            # so no Permission Mode or web-research consent is described to the run.
             consent_said = ("\n\n---\nMentis does not approve your individual commands and sets no "
                             "directory boundary: the directory you start in is where you begin, not "
                             "a limit. What you can reach is governed by your runtime's own sandbox "
@@ -3986,7 +3955,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
 
         # THE CONTINUATION (WS-P), for a run that asks to continue its earlier
         # runtime session (decided above): if MARS resumes it, the run is sent
-        # this -- what is new, and always the current authority, consent and
+        # this -- what is new, and always the current authority, situation and
         # closing block; otherwise the full payload above, as before.
         # Follow-ups reach it exactly as they always have: in the resume
         # text, and through `follow_ups_unseen` at its next delegation or claim.
@@ -4002,7 +3971,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             continuation = _continuity.continuation_prompt(
                 task=_task_block(work, done_when, replying),
                 authority=authority, governance=governed_now, where=where,
-                consent_text=told_now,
+                situation_text=told_now,
                 closing=_closing_block(work, done_when), split=SPLIT,
                 pointer=_continuity.request_pointer(
                     asked_turn, request_words(cv, expectation) if asked_turn else ""))
@@ -4415,10 +4384,6 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                               # a failure can be reconstructed later instead
                               # of re-guessed. Omitted when the runtime gave
                               # nothing, rather than filled in.
-                              # WHAT COMPILED PERMISSION RULES LET IT DO
-                              # (`web.permissions.audit_of`).
-                              **({"audit": outcome.evidence["audit"]}
-                                 if "audit" in (outcome.evidence or {}) else {}),
                               **({"runtime_evidence": _evidence_kept(outcome.evidence)}
                                  if outcome.evidence else {}),
                               # WHAT IT HAD CALLED WHEN IT FAILED OR WAS
@@ -4627,10 +4592,6 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                           # HOW MARS SAID THE TURN ENDED: stop reason, its
                           # session, when it ran. An observation, never a
                           # verdict on whether the work is done.
-                          # WHAT COMPILED PERMISSION RULES LET IT DO
-                          # (`web.permissions.audit_of`).
-                          **({"audit": outcome.evidence["audit"]}
-                             if "audit" in (outcome.evidence or {}) else {}),
                           **({"runtime_evidence": _evidence_kept(outcome.evidence)}
                              if outcome.evidence else {}),
                           # WHERE THE TIME WENT, THE RUNTIME SESSION A LATER
@@ -5150,20 +5111,12 @@ def recover_delegations(st, *, start=None, now: float | None = None,
 def _terminated_by(cv, instance, outcome) -> dict | None:
     """The recorded command that terminated this run's runtime by name, or None
     (`execution.interference`). Only for a runtime whose process exited
-    (`backend_exited`); every observed call buffered so far is written first, so
-    a killer's command seen a moment ago is in the record when it is read."""
+    (`backend_exited`)."""
     evidence = outcome.evidence or {}
     if evidence.get("error_kind") != "backend_exited":
         return None
     try:
         from mentis.execution import interference
-        from mentis.web import permissions as _perm
-        audit = _perm._audit_for(cv)
-        with audit._cond:
-            runs = list(getattr(audit, "_observed", {}) or {})
-        for run in runs:
-            audit.observed_flush(run)
-        audit.flush(timeout=5.0)
         return interference.find(
             cv._c, execution=instance.instance_id, runtime=instance.runtime,
             ended_at=evidence.get("finished_at") or time.time(),

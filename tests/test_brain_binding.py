@@ -166,8 +166,7 @@ def test_every_write_route_is_guarded_not_only_answers(world, kinds):
            "parts": [{"type": "text", "text": "look at the overnight run"}],
            "action": "ask-mentis", "addressed_to": [], "topics": [],
            "from": {"workspace": "wsp-00112233aabbccdd"},
-           "ask_mentis": {"consent": {"mode": "all", "workspaces": []},
-                          "coordinate": True, "follow_up": {"depth": 1}},
+           "ask_mentis": {"coordinate": True, "follow_up": {"depth": 1}},
            "op": "workspace:ask:stale"}
     said = {k: v for k, v in ask.items() if k != "from"}
     ordinary = {**said, "conversation": kinds["cid"], "op": "post:stale"}

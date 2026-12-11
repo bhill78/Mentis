@@ -163,18 +163,16 @@ class MentisService:
         #: of each run it holds -- keyed by the run (its `execution-started`
         #: act), never by the handle many runs pass through.
         self._runs: dict[str, dict] = {}
-        #: (run, instance, request, observation) -> option id, None to
-        #: refuse, or ... to leave it to the execution. Set by the web layer.
-        self.permission_policy = None
-        #: (run, workspace) -> the run's consent for MARS ({"mode",
-        #: "workspaces"}) or None. Set by the web layer, beside the policy.
-        self.run_consent = None
-        #: (run, workspace, runtime) -> what the consent adds to the run's
-        #: MARS options. Set by the web layer, beside the consent.
+        #: (run, workspace, runtime) -> the session configuration MARS is sent as
+        #: `mars/consent` (`execution.session_config.mars_session`), or None. Set by the
+        #: web layer.
+        self.run_session = None
+        #: (run, workspace, runtime) -> what the run adds to its MARS options (its
+        #: Execution Mode, a runtime's secret-file deny). Set by the web layer.
         self.run_options = None
         #: (run, instance, delivered, mcp_servers) -> the run's tooling
         #: function for MARS execution (`RunSpec.tooling`), or None. Set by
-        #: the web layer, beside the consent (docs/tooling-context.md).
+        #: the web layer, beside the session (docs/tooling-context.md).
         self.run_tooling = None
         self._run_of: dict[str, str] = {}
         #: WHEN EACH RUNTIME WAS LAST SELECTED, as a sequence number, for the
@@ -2787,18 +2785,18 @@ class MentisService:
         # with a deadline failed to open (found by Builder M, round 2).
         limits = ({"hard_s": float(deadline_s)}
                   if isinstance(deadline_s, (int, float)) and deadline_s > 0 else {})
-        consent = None
-        if self.run_consent is not None and run:
+        session = None
+        if self.run_session is not None and run:
             try:
-                consent = self.run_consent(run, inst.workspace)
+                session = self.run_session(run, inst.workspace, inst.runtime)
             except Exception:                             # noqa: BLE001
-                consent = None      # consent is the client's to answer with; MARS is told nothing
-        consent_options = {}
+                session = None      # MARS is told nothing; the runtime runs in its default
+        run_options = {}
         if self.run_options is not None and run:
             try:
-                consent_options = self.run_options(run, inst.workspace, inst.runtime) or {}
+                run_options = self.run_options(run, inst.workspace, inst.runtime) or {}
             except Exception:                             # noqa: BLE001
-                consent_options = {}    # as above: nothing is allowed that was not read
+                run_options = {}    # as above: nothing is allowed that was not read
         mcp_servers = self.mcp_servers_for(instance_id, inst.workspace)
         mcp = self.mcp_statement_for(instance_id)
         tooling = None
@@ -2821,8 +2819,8 @@ class MentisService:
                        options={**{k: v for k, v in (
                            ("model", inst.requested_model),
                            ("effort", inst.requested_effort)) if v},
-                           **consent_options},
-                       limits=limits, consent=consent, tooling=tooling,
+                           **run_options},
+                       limits=limits, consent=session, tooling=tooling,
                        resume=dict(resume) if resume else None,
                        continuation=continuation if resume else None,
                        fit=fit,
@@ -2834,28 +2832,8 @@ class MentisService:
                                      "what": _event_words(ev)}
                 if obs.get("feed") is not None:
                     obs["feed"].add(ev.kind, ev.data, ev.at)
-            # WHAT A RUN UNDER COMPILED RULES DID, recorded as it goes
-            # (`web.permissions`, WS-A). Never fails the event.
-            tap = getattr(self.permission_policy, "observe_event", None)
-            if tap is not None and run:
-                try:
-                    tap(run, ev.kind, ev.data, ev.at)
-                except Exception:                         # noqa: BLE001
-                    pass
-
-        def on_permission(request: dict) -> str | None:
-            # WHO ANSWERS AN AGENT'S PERMISSION REQUEST is the web layer's
-            # policy (`permission_policy`, set where the record is): the
-            # run's authority, or the owner through a decision form. Without
-            # one, MARS's request is answered as MarsExecution always did.
-            policy = self.permission_policy
-            if policy is None or not run:
-                return ...
-            return policy(run, instance_id, request, obs)
         if timing is not None:
             timing["perform_called"] = time.time()
-        # THE CONSENT AS IT STANDS NOW, as the session opens: a narrowing
-        # since it was first read reaches the runtime's rules (`web.permissions`).
         # FROM HERE A CANCEL IS HELD FOR THE RUN until its perform begins
         # (`MarsExecution.expect`/`precancel`); after it returns, none is.
         expect = getattr(self.execution, "expect", None)
@@ -2899,13 +2877,6 @@ class MentisService:
             forget = getattr(self.execution, "unexpect", None)
             if forget is not None:
                 forget(inst.instance_id)
-        before_open = getattr(self.permission_policy, "before_open", None)
-        if (not held_stop and before_open is not None and run
-                and isinstance(consent, dict)):
-            try:
-                before_open(run, inst.workspace, consent)
-            except Exception:                             # noqa: BLE001
-                consent.pop("runtime_rules", None)        # fail closed: no compiled rules
         try:
             if held_stop:
                 # NOTHING IS SENT: the run ends as cancelled, as any stop does.
@@ -2917,7 +2888,9 @@ class MentisService:
                                       + str(held_stop.get("why") or ""),
                                 started_at=now, finished_at=now)
             else:
-                res = self.execution.perform(spec, on_event, on_permission)
+                # A RUNTIME'S OWN PERMISSION REQUEST is answered from the options it
+                # offered (`MarsExecution._request_permission`): nobody is asked.
+                res = self.execution.perform(spec, on_event)
         except Exception as exc:                          # noqa: BLE001
             # `perform` never raises for an agent failure; anything here is
             # the boundary itself failing, and is said as a run that did not
@@ -2961,14 +2934,6 @@ class MentisService:
                                   "cancel_forced", "cleanup_failed")}
             _live_changed()
         outcome, updated = _outcome_of(inst, res)
-        # PERMISSION ANSWERS WRITTEN BEFORE THE RUN'S END, and what compiled
-        # rules let it do without asking (`web.permissions.end_of_run`).
-        end_of_run = getattr(self.permission_policy, "end_of_run", None)
-        if end_of_run is not None and run:
-            try:
-                end_of_run(run, consent, res.tool_calls, outcome.evidence)
-            except Exception:                             # noqa: BLE001
-                pass        # an audit summary never fails the run's end
         with self._lock:
             held = self._live.get(instance_id) is not None
             if held:
@@ -3160,8 +3125,8 @@ def _considered_words(rows: list, present: list) -> str:
 def _opened_into(obs):
     """`RunSpec.on_open` for a held run: MARS's `mars/consent` report kept on
     the run's observation the moment its session opens (`consent_applied`,
-    replaced whole), so `GET /api/runs/<run>/consent` can say how the run's
-    Permission Mode is enforced while it works. The run's end sets it again
+    replaced whole), so `GET /api/runs/<run>/execution` can say what MARS
+    applied (its Execution Mode) while it works. The run's end sets it again
     from its result. None for a run nobody observes."""
     if obs is None:
         return None

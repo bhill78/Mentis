@@ -1,12 +1,12 @@
 """Execution Mode (owner decision 2026-11-11), replacing the interim execution policy.
 
 `mentis.execution.mode`: the owner selects `sandboxed` / `unrestricted-host` / `container` on a
-dispatch, independent of run consent (Permission Mode). It is recorded on the request it
+dispatch. It is recorded on the request it
 creates, kept by the owner's continuations of it, never inherited by a request an agent
 records (which may state only `sandboxed`); unrestricted host execution carries the owner's
 acknowledgement of the current notice; a mode the runtime's contract does not support is
 refused, never substituted. A run's start act records what it executes in; MARS is sent
-`execution_mode` (and, under unrestricted-host, none of the consent options); the run is told
+`execution_mode` (and, under unrestricted-host, none of the other session options); the run is told
 the truth about it.
 """
 
@@ -20,12 +20,50 @@ import pytest
 
 from mentis.execution import mode as M
 from mentis.execution.tooling import effective, render
-from mentis.operational import consent as C
-from mentis.web.permissions import enforcement, runtime_options
+from mentis.execution.session_config import runtime_options as _runtime_options
 
 from tests._loop import _coordinator, a_conversation, say, world  # noqa: F401
-from tests.test_run_consent import (_call, _carried_with_a_result, _contract_of, _request,
-                                    ws)  # noqa: F401
+
+
+def runtime_options(cv, run, workspace, runtime, contract):
+    return _runtime_options(cv, run, workspace, contract)[0]
+
+
+def _contract_of(runtime):
+    """The capability contract MARS declares for this runtime (offline profiles)."""
+    from mentis.core import runtime_contract as RC
+    from tests.conformance_runtime.profiles import PROFILES
+    return RC.of_backend(PROFILES[runtime]["backend"])
+
+
+def _call(world, path):
+    req = urllib.request.Request(world["base"] + path, headers={"X-Mentis-Client": "1"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+@pytest.fixture()
+def ws(tmp_path):
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    return {"repo": str(root), "tmp": str(tmp_path)}
+
+
+def _request(world, cid, *, by=None, caused_by=None):
+    cv = world["cv"]
+    turn = say(world, cid, "work on the repository")["turn"]
+    return turn, cv.expect(turn, of=world["steward"], kind="result",
+                           by=by or world["who"]["@brian"], caused_by=caused_by)
+
+
+def _carried_with_a_result(world, cid, **spec):
+    """Owner-asked work whose carrier has answered, ready to be continued by a reply."""
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, "@Ada carry this", action="ask-participant",
+                dispatch=[{"participant": ada, "work": "carry this", "coordinate": True, **spec}])
+    answered = world["cv"].say(cid, ada, [{"type": "text", "text": "done"}],
+                               replies_to=asked["turn"])
+    return ada, asked["expectations"][0], answered
 
 HOST = {"execution_mode": "unrestricted-host", "execution_mode_ack": M.NOTICE_ID}
 
@@ -72,8 +110,7 @@ def test_the_owners_selection_is_recorded_on_the_request(contracts, ws):
                                    "selected_by": _owner(world)}
     got = M.of_request(world["cv"], exp)
     assert got["mode"] == "unrestricted-host" and got["request"] == exp
-    # independent of consent: none was given, and none was made
-    assert C.of_request(world["cv"], exp)["source"] == "none"
+    assert "consent" not in (world["cv"]._act(exp).get("detail") or {})
     # sandboxed needs no acknowledgement
     code, out = _post(world, cid, {"participant": world["steward"], "runtime": "antigravity",
                                    "execution_mode": "sandboxed"})
@@ -182,13 +219,12 @@ def test_a_delegation_may_state_only_sandboxed(contracts, ws):
 
 # -- what the run is given ---------------------------------------------------------------
 
-def _started(world, ws, runtime, *, selected=None, consent=None):
+def _started(world, ws, runtime, *, selected=None):
     cv = world["cv"]
     cid = a_conversation(world, "Run")
     turn = say(world, cid, "work")["turn"]
     exp = cv.expect(turn, of=world["steward"], kind="result", by=_owner(world),
-                    detail={**({"execution_mode": selected} if selected else {}),
-                            **({"consent": consent} if consent else {})} or None)
+                    detail={"execution_mode": selected} if selected else None)
     decided = M.resolve(cv, exp, runtime=runtime, contract=_contract_of(runtime))
     run = cv.record_act(actor=world["steward"], act="execution-started", conversation=cid,
                         turn=turn, execution="inst-m", runtime=runtime, caused_by=exp,
@@ -214,32 +250,31 @@ def test_resolve_records_what_the_run_executes_in(contracts, ws):
 
 
 @pytest.mark.parametrize("runtime", ["codex", "antigravity"])
-def test_unrestricted_host_sends_the_mode_and_no_consent_options(contracts, ws, runtime):
+def test_unrestricted_host_sends_the_mode_and_no_other_options(contracts, ws, runtime):
     world = contracts
-    task = C.consent_value({"mode": "task", "workspaces": [ws["repo"]]})
     sel = {"mode": "unrestricted-host", "ack": M.NOTICE_ID, "selected_by": _owner(world)}
-    run, _ = _started(world, ws, runtime, selected=sel, consent=task)
+    run, _ = _started(world, ws, runtime, selected=sel)
     assert runtime_options(world["cv"], run, ws["repo"], runtime,
                            _contract_of(runtime)) == {"execution_mode": "unrestricted-host"}
 
 
-def test_sandboxed_and_default_keep_the_consent_options_exactly(contracts, ws):
+def test_sandboxed_and_default_send_the_mode_and_the_runtimes_own_options(contracts, ws):
+    """No consent options: codex is sent only its mode; a pre-turn runtime (antigravity) its
+    command allowance, so it never stops on a question nobody answers."""
     world = contracts
-    task = C.consent_value({"mode": "task", "workspaces": [ws["repo"]]})
-    run, _ = _started(world, ws, "codex", consent=task)
-    assert runtime_options(world["cv"], run, ws["repo"], "codex",
-                           _contract_of("codex")) == {"escalations": "client"}
-    run, _ = _started(world, ws, "antigravity", consent=task)
+    pre = {"allow": ["command(*)"], "allow_given_mcp": True}
+    run, _ = _started(world, ws, "codex")
+    assert runtime_options(world["cv"], run, ws["repo"], "codex", _contract_of("codex")) == {}
+    run, _ = _started(world, ws, "antigravity")
     assert runtime_options(world["cv"], run, ws["repo"], "antigravity",
-                           _contract_of("antigravity")) == {"allow": ["command(*)"]}
+                           _contract_of("antigravity")) == pre
     sb = {"mode": "sandboxed", "ack": None, "selected_by": _owner(world)}
-    run, _ = _started(world, ws, "codex", selected=sb, consent=task)
+    run, _ = _started(world, ws, "codex", selected=sb)
     assert runtime_options(world["cv"], run, ws["repo"], "codex", _contract_of("codex")) == {
-        "execution_mode": "sandboxed", "escalations": "client"}
-    run, _ = _started(world, ws, "antigravity", selected=sb, consent=task)
+        "execution_mode": "sandboxed"}
+    run, _ = _started(world, ws, "antigravity", selected=sb)
     assert runtime_options(world["cv"], run, ws["repo"], "antigravity",
-                           _contract_of("antigravity")) == {"execution_mode": "sandboxed",
-                                                            "allow": ["command(*)"]}
+                           _contract_of("antigravity")) == {"execution_mode": "sandboxed", **pre}
 
 
 def test_the_run_is_told_host_execution_and_its_boundary_never_a_sandbox(ws):
@@ -248,7 +283,6 @@ def test_the_run_is_told_host_execution_and_its_boundary_never_a_sandbox(ws):
     meta = {"sandbox": {"permissions": "backend-mode", "enforced_by": "none", "isolation": "host",
                         "execution_mode": {"name": "unrestricted-host", "isolation": "host"}}}
     eff = effective(meta, backend="codex", workspace=ws["repo"],
-                    consent={"mode": "task", "categories": list(C.DEFAULT_CATEGORIES)},
                     enforcement="sandbox+runtime-reviewer", execution_mode=decided)
     text = render(eff)
     assert eff["execution_mode"]["applied"] is True and eff["execution_mode"]["container"] is False
@@ -262,27 +296,6 @@ def test_the_run_is_told_host_execution_and_its_boundary_never_a_sandbox(ws):
                      backend="antigravity", workspace=ws["repo"], execution_mode=decided)
     assert eff2["execution_mode"]["applied"] is False
     assert "did not report applying it" in render(eff2)
-
-
-def test_enforcement_reports_host_execution_not_isolation():
-    got = enforcement({"mode": "task", "enforced_by": "none",
-                       "execution_mode": {"name": "unrestricted-host", "isolation": "host",
-                                          "container": False, "sandbox": "off",
-                                          "mechanism": "codex-acp session mode agent-full-access"}})
-    assert got["enforced"] is False and got["isolation"] == "host"
-    assert got["execution_mode"] == "unrestricted-host"
-    assert "not container isolation" in got["words"] and "does not enforce" in got["words"]
-    # claude under host execution still forwards: the ordinary client words
-    claude = enforcement({"mode": "task", "enforced_by": "client",
-                          "execution_mode": {"name": "unrestricted-host", "isolation": "host"}})
-    assert claude["enforced"] is True and "reaches Mentis" in claude["words"]
-
-
-def test_asks_follows_the_contract_not_the_name():
-    assert M.asks(_contract_of("claude"), "unrestricted-host") is True
-    assert M.asks(_contract_of("codex"), "unrestricted-host") is False
-    assert M.asks(_contract_of("antigravity"), "unrestricted-host") is False
-    assert M.asks(_contract_of("codex"), "sandboxed") is True
 
 
 # -- the HTTP surface ----------------------------------------------------------------------
@@ -302,11 +315,11 @@ def test_the_catalogue_says_each_runtimes_modes_and_the_notice(contracts):
             assert set(m) >= {"state", "mechanism", "permission_enforcement", "why"}
 
 
-def test_a_runs_consent_answer_says_its_execution(contracts, ws):
+def test_a_runs_execution_read_says_its_execution(contracts, ws):
     world = contracts
     sel = {"mode": "unrestricted-host", "ack": M.NOTICE_ID, "selected_by": _owner(world)}
     run, _ = _started(world, ws, "codex", selected=sel)
-    got = _call(world, f"/api/runs/{run}/consent")["execution"]
+    got = _call(world, f"/api/runs/{run}/execution")["execution"]
     exp = world["cv"]._act(run)["caused_by"]
     assert got["mode"] == "unrestricted-host" and got["source"] == "selected"
     assert got["isolation"] == "host" and "agent-full-access" in got["mechanism"]
@@ -314,7 +327,7 @@ def test_a_runs_consent_answer_says_its_execution(contracts, ws):
     assert got["applied_by_mars"] is False                     # no MARS report yet
     assert "not enforced" in got["permission_enforcement"]
     run2, _ = _started(world, ws, "antigravity")
-    plain = _call(world, f"/api/runs/{run2}/consent")["execution"]
+    plain = _call(world, f"/api/runs/{run2}/execution")["execution"]
     assert (plain["mode"], plain["source"], plain["acknowledged"]) == ("sandboxed", "runtime-default",
                                                                       None)
 

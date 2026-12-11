@@ -771,7 +771,8 @@ def _rules(cv, expectation, claim_act) -> tuple[list[str], list[str]]:
             if child not in declared:
                 running.append(child)
         elif s["state"] == "interrupted":
-            # HALTED FOR A CONSENT CHANGE AND NOT RESTARTED: its work did
+            # HALTED (e.g. for a consent change, before 2026-12-10) AND NOT
+            # RESTARTED: its work did
             # not end, so it holds the claim as unfinished work does
             halted_children.append(child)
         elif not s["claimed_met_by"]:

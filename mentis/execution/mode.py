@@ -1,12 +1,11 @@
 """Execution Mode: the technical environment a dispatched run executes in.
 
 OWNER DECISION, 2026-11-11 (superseding the interim `host-development-unrestricted`
-policy, its standing owner act and its selection from consent categories). Exactly two
-user-facing execution controls, independent of each other:
+policy). Since execution simplification (2026-12-10) it is the one user-facing execution
+control: run consent (the former Permission Mode) is retired, and Mentis does not approve a
+runtime's individual operations.
 
-- PERMISSION MODE is Mentis's existing run consent (`mentis.operational.consent`: ask,
-  routine work, never wait, Approve All). Nothing here reads or changes it.
-- EXECUTION MODE is this: `sandboxed`, `unrestricted-host`, `container`. MARS translates it
+- EXECUTION MODE is `sandboxed`, `unrestricted-host`, `container`. MARS translates it
   into each runtime's own mechanism and declares, per runtime, which modes it supports
   (`contract.execution_modes`, MARS `consent::execution_modes`). Mentis passes that
   through and decides nothing from a runtime's name. `container` is never available now.
@@ -249,19 +248,8 @@ def options(cv, run) -> dict:
     return {"execution_mode": got["requested"]} if got.get("requested") in MODES else {}
 
 
-def asks(contract: dict | None, mode: str | None) -> bool:
-    """Whether the runtime still asks the client before operations in this mode, from its
-    contract (`permission_enforcement.kind`), never its name: under unrestricted host
-    execution only a runtime that forwards its requests does."""
-    if mode != UNRESTRICTED_HOST:
-        return True
-    c = ((contract or {}).get("capabilities") or {}).get("permission_enforcement")
-    kind = c.get("kind") if isinstance(c, dict) else None
-    return isinstance(kind, str) and kind.startswith("forwarded")
-
-
 def report(cv, run, applied: dict | None) -> dict:
-    """`GET /api/runs/<run>/consent`'s `execution`: what was decided and what MARS applied."""
+    """`GET /api/runs/<run>/execution`'s `execution`: what was decided and what MARS applied."""
     got = of_run(cv, run) or {}
     mars = (applied or {}).get("execution_mode") if isinstance(applied, dict) else None
     mars = mars if isinstance(mars, dict) else {}

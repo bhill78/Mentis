@@ -4639,8 +4639,9 @@ class Conversations:
                 "asked_by": act["actor"], "execution": act.get("execution"),
                 "request": act.get("caused_by"), "at": act["at"],
                 "because": act.get("because"),
-                # AN AGENT'S PERMISSION QUESTION, said as what it would do
-                # (`mentis.operations`), with the exact command beside it.
+                # AN AGENT'S PERMISSION QUESTION, said as what it would do,
+                # with the exact command beside it (historical: written by the
+                # run-consent pipeline retired on 2026-12-10).
                 **({"operation": (act.get("detail") or {})["operation"],
                     "run": (act.get("detail") or {}).get("run")}
                    if (act.get("detail") or {}).get("operation") else {}),
@@ -4700,6 +4701,7 @@ class Conversations:
                             "run waits for it any more",
         "wait-failed": "the wait for its answer failed, and its run was "
                        "refused",
+        # Historical: written by releases before 2026-12-10, still displayed.
         "consent-changed": "the owner changed the run's Permission Mode while "
                            "it waited, and its request was answered under "
                            "the mode now in force",
@@ -4710,7 +4712,8 @@ class Conversations:
         """Close a run's permission question nothing can consume any more.
 
         WHO MAY. Only for a question of a PERMISSION form
-        (`mentis/web/permissions.py`), and the act is Mentis's -- the wait
+        (historical: asked by the run-consent pipeline retired on
+        2026-12-10), and the act is Mentis's -- the wait
         that asked was Mentis's, on the asking run's execution -- never the
         owner's and never the agent's: it is not an answer and not a
         withdrawal by the person it was asked of. It allows nothing and
@@ -5294,7 +5297,8 @@ class Conversations:
                      or ("failed-before-start"
                          if last["detail"].get("before_execution_started")
                          else "failed"))
-        # HALTED FOR A CONSENT CHANGE (`web.compiled_runs`), however the halt
+        # HALTED FOR A CONSENT CHANGE by an earlier release (historical: since
+        # 2026-12-10 nothing halts a run for this), however the halt
         # ended it -- a halted run ends `cancelled` (`delivery-failed`): its
         # work did not end. Restarted, it is running again; not restarted, it
         # is held as an interrupted run is, so what waits on it keeps waiting
@@ -5347,7 +5351,7 @@ class Conversations:
                                "ready_at": given[0]["at"] if given else None})
             elif a["detail"].get("expects") == "decision":
                 # A RUN'S PERMISSION QUESTION IS THE RUN'S, NOT THE WORK'S
-                # (`mentis/web/permissions.py`): the run that asked it waited
+                # (historical, before 2026-12-10): the run that asked it waited
                 # for the answer and took it. The work never waits on it, so
                 # answering it -- or it standing open after the run ended --
                 # neither holds the work nor resumes it.
@@ -5711,12 +5715,6 @@ class Conversations:
                         "result_kind": "follow-up"})
             out = {"attached": attached, "met": met, "work": work,
                    "carrier": carrier}
-        # THE OWNER'S PERMISSION MODE ON THE FOLLOW-UP NOW GOVERNS THE WORK
-        # (`consent._with_handed`): a live run of it is rechecked against it,
-        # exactly as when the owner changes consent on the work itself.
-        if (req.get("detail") or {}).get("consent") is not None:
-            from mentis.operational import consent as _consent
-            _consent._after_set(self, None, self._act(attached))
         return out
 
     def follow_ups_unseen(self, parent, execution) -> list[str]:

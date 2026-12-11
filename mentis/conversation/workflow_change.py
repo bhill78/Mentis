@@ -211,7 +211,7 @@ def record(cv, change, *, by, execution=None, runtime=None) -> str:
                          "role": change["role"],
                          # SAID ON THE ACT, so nobody reading it later takes a
                          # Workflow change for a widening of authority.
-                         "grants": "nothing: authority, consent, Task Gravity "
+                         "grants": "nothing: authority, Task Gravity "
                                    "and reach are unchanged",
                          # AND HELD TO IT: what the work could do when its
                          # Workflow changed. Dispatch refuses a later run whose

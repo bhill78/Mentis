@@ -1141,7 +1141,7 @@ def changes(corpus, cv, since) -> dict:
     returned = set()
     from mentis.web.moved import RUN_ONLY_ACTS
     for act, conversation, execution, turn in acts:
-        # A RUN'S PERMISSION ANSWERS AND CONSENT CHANGES name the run only
+        # A RUN'S PERMISSION ANSWERS AND CONSENT CHANGES (historical) name the run only
         # (`mentis.web.moved.RUN_ONLY_ACTS`): nothing a post, a Conversation,
         # its objects, Topics or the list shows reads them, and naming those
         # made every open view reread them on each answered operation.

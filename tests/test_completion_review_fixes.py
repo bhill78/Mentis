@@ -417,18 +417,19 @@ def test_a_respond_claim_then_a_raising_perform_is_pending_as_failed(
 
 
 def test_a_child_halted_for_consent_and_not_restarted_holds_the_parent(world):
-    """The production-shaped halted end: `execution-restart-asked` on the
-    child's run (`compiled_runs._record_asked`), then its end `cancelled`,
-    and no restart. Its work did not end, so the parent's met claim holds,
-    whatever else -- a sibling ending -- asks again."""
-    from mentis.web import compiled_runs
+    """The halted end an earlier release recorded (historical, before
+    2026-12-10): `execution-restart-asked` on the child's run, then its end
+    `cancelled`, and no restart. Its work did not end, so the parent's met
+    claim holds, whatever else -- a sibling ending -- asks again."""
     cv, who = world["cv"], world["steward"]
     ada = cv.create_participant("@Ada", about="an agent")
     cid, parent = _work(world)
     halted = _delegate(cv, parent, cid, who, ada, waits=False)
     sibling = _delegate(cv, parent, cid, who, ada, waits=True)
     start = _run(cv, halted, cid, ada, execution="inst-h", end=None)
-    compiled_runs._record_asked(cv, start, "the run consent narrowed")
+    cv.record_act(actor="mentis", act="execution-restart-asked", conversation=cid,
+                  execution="inst-h", caused_by=start, because="the run consent narrowed",
+                  detail={"reason": "consent-narrowed"})
     cv.record_act(actor=ada, act="delivery-failed", conversation=cid,
                   execution="inst-h", caused_by=start,
                   because="terminal 'cancelled', exit None",

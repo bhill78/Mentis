@@ -485,28 +485,11 @@ def test_an_older_mars_gets_the_full_prompt_and_nothing_is_asked(world, team):
     assert end["detail"]["continuity"]["decided"] == "the earlier run left no runtime session"
 
 
-def test_narrowed_consent_forces_a_fresh_session(world, team):
-    from mentis.operational import consent as _consent
-
-    def narrow(cv, work):
-        start = [a for a in cv.history(caused_by=work) if a["act"] == D.STARTED][-1]
-        _consent.set_task(cv, start["id"], owner=world["who"]["@brian"],
-                          consent={"mode": "deny"}, because="tighter now")
-    got = _resumed_with_a_follow_up(world, team, resumes=True, between=narrow)
-    spec, end = got["spec"], got["end"]
-    assert spec.resume is None
-    assert _sent_for(world, spec) == spec.prompt
-    assert end["detail"]["continuity"]["decided"] == "fresh session: the run consent changed"
-    assert ("a fresh runtime session: the run consent changed"
-            in world["cv"]._act(end["caused_by"])["detail"]["continuity"])
-
-
 # -- the decision, term by term ----------------------------------------------------------------
 
 BASIS = dict(participant="ent-p", backend="claude", model="opus", context="c#abc",
              workspace="C:/x",
              authority={"scope": "worker", "organising": [], "permitted": ["respond"]},
-             consent={"mode": "task", "workspaces": ["C:/x"], "categories": ["read"]},
              workflow_line=None)
 
 
@@ -515,14 +498,10 @@ BASIS = dict(participant="ent-p", backend="claude", model="opus", context="c#abc
     ({"backend": "codex"}, "a different runtime"),
     ({"model": "sonnet"}, "a different model"),
     ({"workspace": "C:/y"}, "a different workspace"),
-    ({"consent": {"mode": "task", "workspaces": ["C:/x", "C:/y"], "categories": ["read"]}},
-     "different additional directories"),
     ({"context": "c#def"}, "the governing material changed"),
     ({"workflow_line": "This request's Workflow was changed"}, "the Workflow changed"),
     ({"authority": {"scope": "worker", "organising": [], "permitted": []}},
      "what the work may do changed"),
-    ({"consent": {"mode": "deny", "workspaces": ["C:/x"], "categories": ["read"]}},
-     "the run consent changed"),
 ])
 def test_any_change_of_terms_forces_a_fresh_session(monkeypatch, change, words):
     held = {"token": "t", **C.basis(**BASIS)}
@@ -534,6 +513,19 @@ def test_any_change_of_terms_forces_a_fresh_session(monkeypatch, change, words):
     got, why = C.decide(None, expectation="e", participant="ent-p", resumed_from="r",
                         now=C.basis(**{**BASIS, **change}))
     assert got is None and why == f"fresh session: {words}"
+
+
+def test_a_basis_held_before_consent_was_retired_still_resumes(monkeypatch):
+    """A session recorded before 2026-12-10 holds `directories` and `consent`; they are not
+    terms any more, so they never force a fresh session."""
+    held = {"token": "t", **C.basis(**BASIS), "directories": ["C:/x"],
+            "consent": {"mode": "task", "workspaces": ["C:/x"]}}
+    monkeypatch.setattr(C, "previous_session", lambda *a, **k: (held, None))
+    monkeypatch.setattr(D, "withdrawal_of", lambda cv, e: None)
+    assert "consent" not in C.basis(**BASIS) and "directories" not in C.basis(**BASIS)
+    got, _ = C.decide(None, expectation="e", participant="ent-p", resumed_from="r",
+                      now=C.basis(**BASIS))
+    assert got == {"token": "t"}
 
 
 def test_only_a_continuation_asks_and_never_a_withdrawn_request(monkeypatch):

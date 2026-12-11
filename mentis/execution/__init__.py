@@ -40,9 +40,9 @@ class RunSpec:
     mcp_servers: tuple[dict[str, Any], ...] = ()
     options: dict[str, Any] = field(default_factory=dict)  # MARS _meta["mars/options"]
     limits: dict[str, float] = field(default_factory=dict)  # MARS _meta["mars/limits"]
-    #: the owner's run consent, MARS _meta["mars/consent"]: {"mode", "workspaces"}.
-    #: MARS adds the workspaces to the session's additional directories, so each
-    #: runtime's own confinement covers them; it grants nothing and answers nothing.
+    #: the session configuration, MARS _meta["mars/consent"] (the protocol's name):
+    #: {"mode": "task", "workspaces": [], "runtime_rules"?} from
+    #: `execution.session_config.mars_session`. It grants nothing and answers nothing.
     consent: dict[str, Any] | None = None
     #: THE RUN'S TOOLING, told once the session is open (docs/tooling-context.md):
     #: called with session/new _meta["mars/tooling"] (None when MARS reports
@@ -259,7 +259,7 @@ class FakeExecution:
             {"id": b, "kind": "acp", "installed": True, "available": True, "reason": None,
              "version": "test", "models": [], "efforts": [],
              "supports": {"cancel": "cooperative", "permissions": "forwarded", "mcp": ["stdio"]},
-             # As MARS declares it: agy is told its consent before the turn.
+             # As MARS declares it: agy cannot ask mid-run.
              **({"contract": {"version": 1, "capabilities": {"permission_enforcement": {
                  "state": "supported", "kind": "pre-turn"}}}} if b == "antigravity" else {})}
             for b in ("claude", "codex", "antigravity", "local")]
