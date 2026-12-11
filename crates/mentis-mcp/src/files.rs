@@ -80,12 +80,16 @@ pub fn text_of(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// `_read_for_return(args, workroot, also)`: the request `return_artifact` sends instead of `args`.
+/// `_read_for_return(args, workroot, also, bounded=...)`: the request `return_artifact` sends
+/// instead of `args`. A hand-started session's (`bounded` false) is resolved against the directory
+/// it started in and must still be one regular file within the cap, but is not held inside that
+/// directory: a starting directory is context, not a limit (`docs/execution.md`).
 pub fn read_for_return(
     args: &V,
     workroot: &Path,
     also: Option<&Path>,
     max_bytes: u64,
+    bounded: bool,
 ) -> Result<V, Failure> {
     let asked = match args.get("path") {
         Some(v) if v.truthy() => pyjson::py_str(v),
@@ -95,7 +99,7 @@ pub fn read_for_return(
         return Err(refused("return_artifact needs the path of a file".into()));
     }
     let real = realpath(&workroot.join(&asked));
-    let inside = under(&real, workroot) || also.is_some_and(|p| under(&real, p));
+    let inside = !bounded || under(&real, workroot) || also.is_some_and(|p| under(&real, p));
     let quoted = pyjson::repr(&asked);
     if !inside {
         let project = also.map_or(String::new(), |p| {
@@ -293,12 +297,34 @@ mod tests {
             (u("media_type"), pyjson::s("image/svg+xml")),
             (u("op_key"), pyjson::s("k-1")),
         ]);
-        let sent = read_for_return(&args, &work, None, 1 << 20).unwrap();
+        let sent = read_for_return(&args, &work, None, 1 << 20, true).unwrap();
         assert_eq!(sent.get("op_key").and_then(V::as_text).as_deref(), Some("k-1"));
         assert!(sent.get("path").is_none(), "the path is not sent as a path to follow");
         let unkeyed = V::Dict(vec![(u("path"), pyjson::s("drawing.svg"))]);
-        let sent = read_for_return(&unkeyed, &work, None, 1 << 20).unwrap();
+        let sent = read_for_return(&unkeyed, &work, None, 1 << 20, true).unwrap();
         assert!(sent.get("op_key").is_none());
         let _ = fs::remove_dir_all(&work);
+    }
+
+    /// Agent accessibility D3b: a run is held to its directory; a hand-started session's path is
+    /// resolved against where it started and read wherever it is, a regular file within the cap.
+    #[test]
+    fn a_session_returns_a_file_outside_where_it_started() {
+        let base = std::env::temp_dir().join(format!("mentis-mcp-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (work, elsewhere) = (base.join("started-here"), base.join("elsewhere"));
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("a.txt"), b"outside").unwrap();
+        let work = realpath(&work);
+        let args = V::Dict(vec![(u("path"), pyjson::s("../elsewhere/a.txt"))]);
+        assert!(read_for_return(&args, &work, None, 1 << 20, true).is_err());
+        let sent = read_for_return(&args, &work, None, 1 << 20, false).unwrap();
+        let b64 = sent.get("bytes_b64").and_then(V::as_text).unwrap();
+        assert_eq!(b64decode(&b64).unwrap(), b"outside");
+        let dir = V::Dict(vec![(u("path"), pyjson::s("../elsewhere"))]);
+        assert!(read_for_return(&dir, &work, None, 1 << 20, false).is_err());
+        assert!(read_for_return(&args, &work, None, 3, false).is_err(), "the cap holds");
+        let _ = fs::remove_dir_all(&base);
     }
 }

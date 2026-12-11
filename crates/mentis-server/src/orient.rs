@@ -23,8 +23,8 @@ use crate::worker_reads::Read;
 pub const MOVED: [&str; 1] = ["orient"];
 
 /// `worker.SESSION_NEEDS_UNDER`: what a hand-started session may call only under a request it
-/// recorded.
-const SESSION_NEEDS_UNDER: [&str; 8] = [
+/// carries.
+const SESSION_NEEDS_UNDER: [&str; 14] = [
     "delegate",
     "summon_participant",
     "attach_follow_up",
@@ -33,7 +33,21 @@ const SESSION_NEEDS_UNDER: [&str; 8] = [
     "write_source",
     "record_discovered_work",
     "take_up",
+    "request_decision",
+    "request_input",
+    "answer",
+    "await_work",
+    "record_verdict",
+    "workspace_objects",
 ];
+
+/// `worker.SESSION_ONLY_UNDER_WHY`.
+const SESSION_ONLY_UNDER_WHY: &str = "a hand-started session coordinates, finds work, asks the \
+     owner, waits, answers a form, records a verdict and reads a workspace only under a request it \
+     carries (one it recorded with record_request, took up, or was granted): pass its expectation \
+     as `under`. Without it these are refused. contribute needs no request; respond, \
+     return_artifact, read_artifact, propose_revision and timer reads work without one, and act \
+     on that request when `under` names it.";
 
 /// Who is asking for the whole-Brain orientation, as the door admitted them.
 pub struct Caller {
@@ -229,14 +243,7 @@ fn whole(record: &dyn RecordReader, caller: &Caller, at: f64) -> Result<Py, OpEr
     ]);
     if caller.session && told {
         out.set("you_may_only_under_a_request", words(later));
-        out.set(
-            "you_may_only_under_why",
-            Py::str(
-                "a hand-started session coordinates, and finds work, only under a request it \
-                 recorded: record_request first, then pass its expectation as `under`. Without \
-                 it these are refused. contribute needs no request.",
-            ),
-        );
+        out.set("you_may_only_under_why", Py::str(SESSION_ONLY_UNDER_WHY));
     }
     Ok(out)
 }
