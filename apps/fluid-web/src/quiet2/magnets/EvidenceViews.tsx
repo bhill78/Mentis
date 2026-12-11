@@ -36,6 +36,7 @@ import CollectionConfiguration from './CollectionConfiguration'
 import { SearchToolbar } from './SearchView'
 import { magnetName } from './configuration'
 import { placeUpDown } from '../../pop'
+import { allParticipants } from '../participantPages'
 import './design.css'
 import './summary.css'
 import './perspectives.css'
@@ -128,10 +129,9 @@ function groupedItems(items: RouteResult[]): DayGroup[] {
    known leaves the row saying what the item is, never the id. */
 let people: Promise<Map<string, string>> | null = null
 function readPeople(): Promise<Map<string, string>> {
-  people ??= fetch('/fluid/api/participants?limit=500', { headers: CLIENT_HEADERS })
-    .then((r) => (r.ok ? r.json() : { participants: [] }))
-    .then((j: { participants?: { id: string; alias: string }[] }) =>
-      new Map((j.participants ?? []).map((p) => [p.id, String(p.alias ?? '').replace(/^@/, '')])))
+  // Every page of them (`next_offset`), not only the first 500.
+  people ??= allParticipants(fetch, CLIENT_HEADERS)
+    .then((rows) => new Map(rows.map((p) => [p.id, String(p.alias ?? '').replace(/^@/, '')])))
     .catch(() => { people = null; return new Map<string, string>() })
   return people
 }
