@@ -1230,22 +1230,41 @@ def _held_by_its_returner(made: dict) -> bool:
             and not made.get("caused_by"))
 
 
+def _returner_posts(corpus, cv, ref, made, conversation=None):
+    """The live Turns WHOEVER RETURNED `ref` wrote that carry it, as
+    `(conversation, turn)` in record order -- read off that Participant's own
+    acts, each naming the Turn it wrote and where -- in `conversation` only
+    when one is named. Rust: `artifacts::returner_posts`."""
+    out, seen = [], set()
+    actor = made.get("actor")
+    for a in cv.history(actor=actor) if actor else ():
+        here, turn = a.get("conversation"), a.get("turn")
+        if not here or not turn or turn in seen \
+                or (conversation is not None and here != conversation):
+            continue
+        seen.add(turn)
+        got = corpus.read([turn])
+        if not got or got[0].get("attributed_to") != actor \
+                or not _live(corpus, turn):
+            continue
+        if ref in held_refs(corpus, _parts_of(corpus, turn)):
+            out.append((here, turn))
+    return out
+
+
 def _posted_by_returner(corpus, cv, conversation, ref, made):
     """`in_conversation` for a file held by its returner and no work: held in
     `conversation` while a live Turn there BY WHOEVER RETURNED IT carries it --
     the rule a person's attachment reused without re-upload follows. Somebody
     else quoting the ref does not place it (the laundering `in_conversation`
     refuses), and it goes when every such Turn is deleted."""
-    for row in cv.turns(conversation):
-        if row["entry"].get("attributed_to") != made.get("actor"):
-            continue
-        if ref in held_refs(corpus, _parts_of(corpus, row["turn"])):
-            return {"ref": ref, "because": "posted-in-conversation",
-                    "conversation": conversation, "turn": row["turn"],
-                    "producer": {"act": made["id"], "kind": made["act"],
-                                 "actor": made.get("actor"),
-                                 "execution": made.get("execution"),
-                                 "expectation": None}}, ""
+    for _, turn in _returner_posts(corpus, cv, ref, made, conversation):
+        return {"ref": ref, "because": "posted-in-conversation",
+                "conversation": conversation, "turn": turn,
+                "producer": {"act": made["id"], "kind": made["act"],
+                             "actor": made.get("actor"),
+                             "execution": made.get("execution"),
+                             "expectation": None}}, ""
     return None, ("no live Turn in this Conversation by whoever returned it "
                   "carries it")
 
@@ -1263,14 +1282,15 @@ def participation(cv, participant, conversation) -> str | None:
     and nothing else: `joined` -- a `participates-in` link to it, which opening
     it, being summoned into it or being added writes; `posted` -- the author
     of a Turn in it; `addressed` -- named in a Turn's `addressed_to` there.
-    Deleted Turns count for nothing (`cv.turns` lists the live ones).
-    Rust: `artifacts::participation`."""
+    A deleted Turn counts for nothing. Rust: `artifacts::participation`."""
     if not participant or not conversation:
         return None
     if conversation in cv.conversations_of(participant):
         return "joined"
     for row in cv.turns(conversation):
         entry = row["entry"]
+        if entry.get("deleted"):
+            continue
         if entry.get("attributed_to") == participant:
             return "posted"
         if participant in ((entry.get("body") or {}).get("addressed_to") or ()):
@@ -1322,8 +1342,9 @@ def session_reach(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
         return None, (f"{why_not}; it is held in no Conversation, and this "
                       f"session's Participant did not return it")
     # Held by somebody else and no work: wherever its returner posted it.
-    for here in ([conversation] if conversation else
-                 _posted_in(corpus, cv, ref, made)):
+    places = [conversation] if conversation else list(dict.fromkeys(
+        here for here, _ in _returner_posts(corpus, cv, ref, made)))
+    for here in places:
         how = participation(cv, me, here)
         if how is None:
             continue
@@ -1336,20 +1357,6 @@ def session_reach(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
                   + (f"{conversation}, " if conversation else "no ")
                   + "Conversation this session's Participant takes part in "
                     "(has posted in, opened, been addressed or summoned in)")
-
-
-def _posted_in(corpus, cv, ref, made) -> list[str]:
-    """The Conversations a file held by its returner was posted in, by that
-    returner: where `_posted_by_returner` can place it."""
-    out, seen = [], set()
-    for a in cv.history(actor=made.get("actor")):
-        here, turn = a.get("conversation"), a.get("turn")
-        if not here or not turn or here in out or turn in seen:
-            continue
-        seen.add(turn)
-        if ref in held_refs(corpus, _parts_of(corpus, turn)):
-            out.append(here)
-    return out
 
 
 #: A Magnet-confined run's own held material (`magnet_own_reach`).
