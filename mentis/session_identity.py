@@ -113,8 +113,9 @@ def own_runtime(cv, pid: str | None) -> str | None:
     if not pid:
         return None
     from mentis.worker import SESSION_PARTICIPANT
-    if cv.alias(pid) == SESSION_PARTICIPANT:
-        return None
+    got = cv.corpus.read([pid])
+    if got and (got[0].get("body") or {}).get("alias") == SESSION_PARTICIPANT:
+        return None                     # as stored, as `is_cli_participant` reads it
     runtimes = {a.get("runtime") for a in cv.corpus.operational(
         actor=pid, act="manual-session-started")}
     if len(runtimes) != 1:
@@ -154,6 +155,10 @@ def dispatch_refusal(cv, pid: str, runtime: str | None = None):
     if not is_cli_participant(cv, pid):
         return None, None
     own = own_runtime(cv, pid)
+    if not runtime:
+        # A DEFAULT THE OWNER DECLARED FOR IT is the runtime it would run on.
+        declared = cv.runtime_default_of(pid)
+        runtime = (declared or {}).get("runtime") or None
     if own is None or (runtime and runtime != own):
         return own, not_dispatchable(cv, pid, runtime=runtime, own=own)
     return own, None

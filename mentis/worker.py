@@ -2594,11 +2594,6 @@ class Surface:
                 "about": a.get("about"),
                 "detail": a.get("detail"),
             })
-            # HOW FAR ITS RUNTIME AND HOST ARE TO BE TRUSTED (D2): said for an
-            # act of a known execution, from that execution's kind.
-            kind = launched.get(a.get("execution"))
-            if kind:
-                rows[-1]["provenance"] = dict(PROVENANCE[kind])
             # AN ACT ABOUT AN ARTIFACT A DELETED TURN CARRIED shows its name
             # and digest in `detail`, so the row is marked as the artifact's
             # own `resolve` is. Turn text is never in an act.
@@ -2609,6 +2604,11 @@ class Surface:
                     if gone[r]:
                         rows[-1].update(gone[r], deleted_material=r)
                         break
+            # HOW FAR ITS RUNTIME AND HOST ARE TO BE TRUSTED (D2): said for an
+            # act of a known execution, from that execution's kind.
+            kind = launched.get(a.get("execution"))
+            if kind:
+                rows[-1]["provenance"] = dict(PROVENANCE[kind])
         out = {"acts": rows, "matched": matched,
                "not_returned": max(0, len(acts) - len(rows))}
         if out["not_returned"] and rows:

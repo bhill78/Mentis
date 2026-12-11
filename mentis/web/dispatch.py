@@ -3297,7 +3297,8 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
         routed = routing_now(cv, expectation, persona=persona,
                              difficulty=difficulty)
         tier = (routed or {}).get("required_tier")
-        binding = resolve_runtime(cv, participant=participant,
+        binding = resolve_runtime(cv, participant=(None if cli_runtime
+                                               else participant),
                                   expectation=expectation, named=runtime,
                                   # A CLI PARTICIPANT'S RUNTIME IS WHO IT IS,
                                   # not a preference capacity may move.

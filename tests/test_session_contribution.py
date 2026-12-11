@@ -797,3 +797,20 @@ def test_history_says_how_far_an_acts_provenance_goes(world):
     status, got = op("history", participant=world["owner"])
     assert all("provenance" not in r for r in got["acts"]
                if not r.get("execution"))
+
+
+def test_a_cli_participants_declared_default_is_judged_as_its_runtime(world):
+    """D2 b/c: a default naming its own runtime runs it there; a default
+    naming another is another runtime, refused like one named."""
+    from mentis.session_identity import dispatch_refusal
+    cv = world["st"].cv
+    grant, _ = _start(world, "claude", host="ALPHA")
+    cli = grant["participant"]
+    cv.declare_runtime_default(cli, "claude", by=world["owner"])
+    assert dispatch_refusal(cv, cli) == ("claude", None)
+    cv.declare_runtime_default(cli, "codex", by=world["owner"])
+    own, refused = dispatch_refusal(cv, cli)
+    assert own == "claude" and refused is not None
+    assert "codex" in refused.as_dict()["why"]
+    # Not a CLI Participant: nothing here applies.
+    assert dispatch_refusal(cv, world["owner"]) == (None, None)
