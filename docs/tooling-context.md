@@ -1,8 +1,8 @@
 # The effective tooling context of a run
 
-What one execution can actually do, said once and used twice: delivered to the
-agent with its Discipline guidance, and used by run consent
-(`docs/run-consent.md`) to read what its operations do.
+What one execution can actually do, said once: delivered to the agent with its
+Discipline guidance. Mentis does not use it to judge the run's operations (it
+approves none of them; `docs/execution.md`).
 
 ## Four things kept apart
 
@@ -11,7 +11,7 @@ agent with its Discipline guidance, and used by run consent
 | **Discipline** | useful tools, methods, practice | standing governance (`kind: discipline`, its `tools` and `tool_use`) | no — naming a tool grants nothing |
 | **Runtime capability** | what the selected runtime can do (edit natively, run a shell, call MCP) | MARS's backend catalogue | no |
 | **Tool availability** | what is reachable for THIS execution: the shell it runs, the tools it reports, its cwd and directories | MARS `session/new` → `_meta["mars/tooling"]`, and per call `_meta["mars/tool"]` | no |
-| **Owner authorization** | which operations this run may perform | the run's grant and run consent | yes — only this |
+| **Mentis authorization** | which Mentis operations this run may perform | the run's grant, checked at `/api/worker` | yes, for Mentis operations only; native execution is the runtime's and its Execution Mode's |
 
 Nothing is invented. Every fact says how it is known:
 
@@ -26,7 +26,7 @@ Nothing is invented. Every fact says how it is known:
 
 ## MARS: `session/new` response `_meta["mars/tooling"]`
 
-Always present (not only with consent):
+Always present:
 
 ```json
 {
@@ -54,7 +54,8 @@ Always present (not only with consent):
 - `native_edit`: `{value, how}`; `value` null when not reported.
 - `command_cwd`: `"per-call"` when the runtime sends each command's cwd
   (Codex), else `"not-reported"`. MARS never reports where a shell has moved to.
-- `sandbox.enforced_by` as `mars.consent.enforced_by`.
+- `sandbox.enforced_by` as `mars/consent.enforced_by` (MARS's report of where the
+  runtime's own requests go: `client`, `sandbox`, `none`, ...).
 
 ## MARS: per tool call `_meta["mars/tool"]`
 
@@ -73,47 +74,27 @@ call MARS saw no name for gets no `mars/tool`: it is not reported. `shell` is
 set only when the name says it (`PowerShell` → `powershell`, `Bash` → `bash`;
 the local backend's `terminal` → its worker's declared shell).
 
-## Mentis: reading an operation (run consent)
-
-The shell is, in order: the call's observed `mars/tool.shell`; the session's
-declared `shell.name`; otherwise NOT REPORTED. A command whose shell is not
-reported is read both ways; only when both readings agree is it classified,
-otherwise it is a command Mentis cannot read safely (`other`, asked or
-refused as before). The cmdlet-name guess is gone.
-
-The working directory of a command is, in order: the call's own `cwd`
-(observed, Codex); a directory the command itself sets before acting
-(`Set-Location C:
-epo; ...`, observed in the command); the session's
-declared `cwd` while no shell command has yet run in the session; otherwise
-NOT REPORTED. Nothing is carried over from a previous command. A part of a
-command whose effect depends on a working directory that is not reported
-(relative paths, tests, builds, Git, programs run there) is not within the
-task: it keeps the ask/refuse behaviour. The agent is told so, and how to make
-its commands readable (start them by setting an absolute directory).
-
 ## Mentis: what the agent is told
 
 Appended to the run's prompt with the other per-run facts (follow-up
-permission, run consent), never in the shared Conversation foundation, so
+permission, Execution Mode), never in the shared Conversation foundation, so
 shared blocks stay byte-identical across runtimes and grants:
 
 ```
 ---
-Your tooling for this run (as MARS reports it; it permits nothing):
+Your tooling for this run, as MARS and Mentis report it. What you may do in Mentis is your grant; your runtime's own sandbox and settings govern its native tools.
 - Runtime: claude 0.97.0, model sonnet (requested).
 - Shell: PowerShell — ...
 - Working directory: ...; also reachable: ...
 - File editing: your own edit tool.
 - Mentis tools: mentis (MCP) ...
-- Sandbox: ...
+- Execution: ... (unrestricted host), or Sandbox: ... (sandboxed)
 - Processes: other agents run on this machine as the same user. Stop only the
   processes you started, by their pid ... Never stop processes by name ...
 - Windows on the desktop: the owner is working on this desktop while you run.
   Open no window on it ... start what must outlive the run hidden ...
-What you may do is your run consent and grant, above; a tool named here or in
-a Discipline is not permission.
-How "CLI and MARS development" applies here:
+- Secret files: ... (which secret files the runtime refuses, where it does)
+How the Discipline "CLI and MARS development" applies here (its tools, as this run can reach them):
 - tests: <command in this shell's syntax, for this workspace>
 ```
 

@@ -1,3 +1,7 @@
+> **Historical.** Retired on 2026-12-10 (execution simplification) and removed from the code on
+> 2026-12-11. This describes a mechanism Mentis no longer has; it is not current architecture or
+> implementation guidance. Current: [docs/execution.md](../execution.md).
+
 # Permission-policy equivalence replay (experiment E3, WS-A)
 
 Tool: `tools/permission_replay.py`. Brain: `C:\Work\Mentis-brains\pre-eff-cbfabaa-20261108\corpus.db`,
