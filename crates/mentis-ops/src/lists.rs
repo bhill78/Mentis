@@ -123,6 +123,9 @@ pub struct ParticipantsArgs {
     pub q: Option<String>,
     pub runtimes: bool,
     pub api: bool,
+    /// Where the page starts, in the order the names were written. Past this page, the answer
+    /// says `next_offset`.
+    pub offset: usize,
 }
 
 /// The durable participant palette shared by both participant routes. `window` is what says whether
@@ -270,8 +273,12 @@ impl ReadOp for Participants<'_> {
         }
         let matched = rows.len();
         let limit = request.limit.unwrap_or(u32::MAX) as usize;
+        let offset = args.offset;
+        rows.drain(..offset.min(rows.len()));
         rows.truncate(limit);
-        let answer = if args.api {
+        // PAGED, NEVER SILENTLY CUT: where a page left names out, where the next one starts.
+        let next = (offset + rows.len() < matched).then_some(offset + rows.len());
+        let mut answer = if args.api {
             api_participants(scope, self.window, rows, matched)?
         } else {
             let declared = if args.runtimes && !rows.is_empty() {
@@ -299,6 +306,12 @@ impl ReadOp for Participants<'_> {
                 ("me", owner.map_or(Py::None, Py::Str)),
             ])
         };
+        if offset > 0 {
+            answer.set("offset", Py::int(offset));
+        }
+        if let Some(next) = next {
+            answer.set("next_offset", Py::int(next));
+        }
         Ok(ReadAnswer {
             rows: vec![PyRow(answer)],
             as_of,
@@ -491,6 +504,186 @@ pub(crate) fn api_participants(
         ("participants", Py::List(shown)),
         ("matched", Py::int(matched)),
     ]))
+}
+
+// -- the agent's participant directory ------------------------------------------------------------
+
+/// `session_identity.ABOUT`, `WRITTEN_BY` and `worker.SESSION_PARTICIPANT`: what makes a Participant
+/// one that names independently launched CLI sessions (`is_cli_participant`).
+const CLI_ABOUT: &str = "an independently launched CLI agent";
+const CLI_WRITTEN_BY: &str = "mentis/manual-session";
+const SESSION_PARTICIPANT: &str = "@ManualSession";
+/// `worker.PAGE` and `worker.PARTICIPANTS_MOST`.
+pub const DIRECTORY_PAGE: u32 = 40;
+pub const DIRECTORY_MOST: u32 = 200;
+const DIRECTORY_IS_CONVERSATION: &str = "SELECT family, def_name FROM entry WHERE id = ?1";
+const DIRECTORY_MEMBERS: &str =
+    "SELECT link_from FROM entry WHERE link_relation='participates-in' AND link_to=?1";
+/// Each one's entry as stored, for `is_cli_participant`, which reads it so.
+const DIRECTORY_STORED: &str = "SELECT id, written_by, body FROM entry \
+ WHERE id IN (SELECT value FROM json_each(?1))";
+
+#[derive(Clone, Debug, Default)]
+pub struct DirectoryArgs {
+    /// Only this Conversation's participants, stripped.
+    pub conversation: Option<String>,
+    pub q: Option<String>,
+    pub offset: usize,
+}
+
+/// `Surface.participants`: the agent-facing directory over the same Participant list the composer
+/// reads, each with its kind and declared runtime, paged by `offset`. `limit` is
+/// [`ReadRequest::limit`]. A Conversation that isn't one is `NotFound`; its words are the door's.
+pub struct ParticipantDirectory;
+
+impl ReadOp for ParticipantDirectory {
+    type Args = DirectoryArgs;
+    type Row = PyRow;
+    const NAME: &'static str = "participants-directory";
+    const BUDGET: Budget = Budget {
+        statements: 10 + mentis_rules::STATEMENTS * 4,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let as_of = scope.position();
+        let args = &request.args;
+        let members = match &args.conversation {
+            None => None,
+            Some(cid) => {
+                let mut is = false;
+                scope.query(DIRECTORY_IS_CONVERSATION, &[Param::Text(cid)], &mut |r| {
+                    is = reads::text(r, 0)?.as_deref() == Some("entry")
+                        && reads::text(r, 1)?.as_deref() == Some("conversation");
+                    Ok(Flow::Stop)
+                })?;
+                if !is {
+                    return Err(OpError::NotFound { what: cid.clone() });
+                }
+                let mut held = HashSet::new();
+                scope.query(DIRECTORY_MEMBERS, &[Param::Text(cid)], &mut |r| {
+                    held.insert(reads::text(r, 0)?.unwrap_or_default());
+                    Ok(Flow::Continue)
+                })?;
+                Some(held)
+            }
+        };
+        let want = python::lower(python::strip(args.q.as_deref().unwrap_or("")))
+            .ok_or_else(|| not_owned("a search whose case Python has to fold"))?;
+        let want = want.trim_start_matches('@');
+        let mut rows = Vec::new();
+        for (id, body) in participants_now(scope)? {
+            if members.as_ref().is_some_and(|m| !m.contains(&id)) {
+                continue;
+            }
+            let alias = body.get("alias").cloned().unwrap_or(Py::None);
+            if !want.is_empty() {
+                let words = if alias.truthy() {
+                    alias
+                        .as_str()
+                        .ok_or_else(|| not_owned("an alias that isn't text"))?
+                } else {
+                    ""
+                };
+                let folded =
+                    python::lower(words).ok_or_else(|| not_owned("an alias Python folds"))?;
+                if !folded.trim_start_matches('@').contains(want) {
+                    continue;
+                }
+            }
+            let about = body.get("about").cloned().unwrap_or(Py::None);
+            rows.push((id, alias, about));
+        }
+        let matched = rows.len();
+        let cap = request.limit.unwrap_or(DIRECTORY_PAGE).min(DIRECTORY_MOST) as usize;
+        let skip = args.offset;
+        rows.drain(..skip.min(matched));
+        rows.truncate(cap);
+        let owner = crate::window::classify::owner_of(scope)?;
+        let declared = if rows.is_empty() {
+            HashMap::new()
+        } else {
+            runtime_defaults(scope)?
+        };
+        let mut cli = HashSet::new();
+        if !rows.is_empty() {
+            let list = mentis_rules::id_list(rows.iter().map(|r| r.0.as_str()));
+            let mut odd = false;
+            scope.query(DIRECTORY_STORED, &[Param::Text(&list)], &mut |r| {
+                let id = reads::text(r, 0)?.unwrap_or_default();
+                let by = reads::text(r, 1)?;
+                let Some(body) = reads::text(r, 2)?.and_then(|b| crate::pyjson::loads(&b)) else {
+                    odd = true;
+                    return Ok(Flow::Stop);
+                };
+                let about = match body.get("about") {
+                    None | Some(Py::None) => "",
+                    Some(Py::Str(text)) => text.as_str(),
+                    Some(other) if !other.truthy() => "",
+                    Some(_) => {
+                        odd = true;
+                        return Ok(Flow::Stop);
+                    }
+                };
+                let session = (about.starts_with(CLI_ABOUT) && by.as_deref() == Some(CLI_WRITTEN_BY))
+                    || body.get("alias").and_then(Py::as_str) == Some(SESSION_PARTICIPANT);
+                if session {
+                    cli.insert(id);
+                }
+                Ok(Flow::Continue)
+            })?;
+            if odd {
+                return Err(not_owned("a Participant entry Python has to read"));
+            }
+        }
+        let shown_n = rows.len();
+        let shown = rows
+            .into_iter()
+            .map(|(id, alias, about)| {
+                let kind = if owner.as_deref().is_some_and(|o| !o.is_empty() && o == id) {
+                    "owner"
+                } else if cli.contains(&id) {
+                    "cli_session"
+                } else {
+                    "agent"
+                };
+                let d = declared.get(&id);
+                dict([
+                    ("participant", Py::str(&id)),
+                    ("alias", alias),
+                    ("about", about),
+                    ("kind", Py::str(kind)),
+                    ("default_runtime", d.map_or(Py::None, |d| d.runtime.clone())),
+                    ("runtime_mode", Py::str(runtime_mode(d))),
+                ])
+            })
+            .collect();
+        let more = skip + shown_n < matched;
+        let answer = dict([
+            ("conversation", Py::opt_str(args.conversation.as_deref())),
+            ("participants", Py::List(shown)),
+            ("matched", Py::int(matched)),
+            ("offset", Py::int(skip)),
+            ("limit", Py::int(cap)),
+            (
+                "omitted",
+                Py::int(if more { matched - skip - shown_n } else { 0 }),
+            ),
+            (
+                "next_offset",
+                if more { Py::int(skip + shown_n) } else { Py::None },
+            ),
+        ]);
+        Ok(ReadAnswer {
+            rows: vec![PyRow(answer)],
+            as_of,
+            more: None,
+            not_searched: vec![],
+        })
+    }
 }
 
 // -- the stream and a selection -------------------------------------------------------------------

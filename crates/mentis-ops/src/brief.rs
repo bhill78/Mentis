@@ -173,6 +173,7 @@ fn decisions(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, O
     let request = ReadRequest {
         args: OwnerDecisionsArgs {
             conversation: conversation.to_owned(),
+            offset: 0,
         },
         cursor: None,
         limit: Some(5),

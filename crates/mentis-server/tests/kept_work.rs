@@ -172,12 +172,17 @@ fn op_is_pythons(
         replied |= python.as_str().unwrap().contains("\"owner_replied\"");
         coordinated |= python.as_str().unwrap().contains("\"coordinator\"");
         let (cid, limit) = key.split_once('|').unwrap();
+        // `cid|limit|offset` is a later page of a walk by `next_offset`.
+        let (limit, offset) = limit.split_once('|').unwrap_or((limit, ""));
         let mut args = serde_json::Map::new();
         if !cid.is_empty() {
             args.insert("conversation".into(), Json::from(cid));
         }
         if !limit.is_empty() {
             args.insert("limit".into(), Json::from(limit.parse::<i64>().unwrap()));
+        }
+        if !offset.is_empty() {
+            args.insert("offset".into(), Json::from(offset.parse::<i64>().unwrap()));
         }
         match mentis_server::work_overview_op::read(&args, &brain, kept, dir) {
             Read::Body(body) => assert_eq!(

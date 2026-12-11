@@ -45,6 +45,7 @@ def change(brain):
     _response_sets(corpus, cv, owner)
     _held_files(brain, corpus, cv, owner)
     _work_lines(corpus, cv, owner)
+    _listings(corpus, cv, owner, known)
     corpus.close()
     db = sqlite3.connect(f"{brain}/corpus.db")
     with db:
@@ -219,6 +220,27 @@ def _work_lines(corpus, cv, owner):
     versions.delete(cv, answered, by=builder, because="withdrawn")
 
 
+def _listings(corpus, cv, owner, known):
+    """More than a page of each paged listing: Participants past `participants`' default page, one
+    of them a CLI-session Participant and some in the known Conversation, and decision questions
+    past `owner_decisions`' default, answered and open."""
+    from mentis.session_identity import WRITTEN_BY, describe
+    cli = cv.resolve_participant("@Claude-CLI-r1host", about=describe("claude", "r1host"),
+                                 written_by=WRITTEN_BY)
+    cv.join(cli, known)
+    for n in range(45):
+        who = cv.resolve_participant(f"@r1-listed-{n:02d}", about=f"listed participant {n}")
+        if n % 3 == 0:
+            cv.join(who, known)
+    for n in range(13):
+        said = cv.say(known, owner, _text(f"decide {n}?"))
+        asked = cv.record_act(actor=owner, act="expectation-recorded", conversation=known,
+                              turn=said, detail={"expects": "decision", "question": f"decide {n}?"})
+        if n % 2 == 0:
+            cv.record_act(actor=owner, act="decision-answered", conversation=known,
+                          turn=said, caused_by=asked, detail={"label": f"yes {n}"})
+
+
 def posts_id(brain):
     corpus, cv = python_side._open(brain)
     print(next(c["id"] for c in cv.all_conversations() if c["body"]["name"] == "R1 posts"))
@@ -246,7 +268,7 @@ def _sort_of(op, args, value):
         return "set changes: refused" if "refused" in value else "set changes"
     if op == "history" and value.get("view") == "posts":
         return "posts"
-    if op in ("history", "owner_decisions", "governed"):
+    if op in ("history", "owner_decisions", "governed", "participants"):
         return "refused" if "refused" in value or "error" in value else "page"
     return "answer"
 
@@ -398,6 +420,46 @@ def wire(brain):
     forwarded("governed", *[{"limit": n} for n in (0, -1, 1001, 1.5, "3", "", True, [], {})],
               {"kind": 5}, {"q": 5}, {"state": 5}, {"kind": 0}, {"q": []}, {"state": False})
 
+    # -- the paged listings (D5): every page, walked to its end -----------------------------------
+    for one in [{}, {"conversation": known}, {"q": "listed"}, {"q": "r1-listed-1"},
+                {"conversation": known, "q": "cli"}, {"q": "ZZZZ"}]:
+        for limit in (None, 1, 7, 40, 200, 500):
+            given = dict(one) if limit is None else {**one, "limit": limit}
+            answerable("participants", given)
+            page = surface.participants(given.get("conversation"), given.get("q"),
+                                        given.get("limit"))
+            while page.get("next_offset") is not None and limit in (7, 40):
+                given = {**given, "offset": page["next_offset"]}
+                answerable("participants", given)
+                page = surface.participants(given.get("conversation"), given.get("q"),
+                                            given.get("limit"), given.get("offset"))
+    answerable("participants", {"offset": 0}, {"offset": 10_000}, {"offset": -1},
+               {"limit": 0}, {"limit": -3}, {"conversation": ""}, {"conversation": "  "},
+               {"conversation": "ent-nothing"}, {"conversation": "it's"},
+               {"conversation": " " + known + " "}, {"conversation": None})
+    forwarded("participants", {"limit": "3"}, {"limit": 1.5}, {"offset": "2"}, {"offset": 1.5},
+              {"offset": True}, {"conversation": 5}, {"q": 5})
+    for most in (None, 1, 2, 5):
+        given = {"conversation": known} if most is None else {"conversation": known, "most": most}
+        page = surface.owner_decisions(known, most)
+        while page.get("next_offset") is not None:
+            given = {**given, "offset": page["next_offset"]}
+            answerable("owner_decisions", given)
+            page = surface.owner_decisions(known, most, page["next_offset"])
+    answerable("owner_decisions", {"conversation": known, "offset": 0},
+               {"conversation": known, "offset": 500}, {"conversation": known, "offset": -2})
+    forwarded("owner_decisions", {"conversation": known, "offset": "1"},
+              {"conversation": known, "offset": 1.5})
+    for one in ({}, {"kind": "rule"}, {"state": "standing"}):
+        page = surface.governed(**one, limit=2, cursor="start")
+        answerable("governed", {**one, "limit": 2, "cursor": "start"},
+                   {**one, "limit": 2, "cursor": ""})
+        while page.get("next_cursor"):
+            answerable("governed", {**one, "limit": 2, "cursor": page["next_cursor"]})
+            page = surface.governed(**one, limit=2, cursor=page["next_cursor"])
+    answerable("governed", {"cursor": "g1.x"}, {"cursor": "nonsense"}, {"cursor": "g1.-1"},
+               {"limit": 1}, {"limit": 1, "kind": "rule"})
+
     out = []
     for op, args, forward in cases:
         case = {"op": op, "args": args, "forward": forward}
@@ -410,8 +472,20 @@ def wire(brain):
             case["raises"] = type(failure).__name__
             case["sort"] = "Python raised"
         out.append(case)
+    # `/fluid/api/participants`' pages (`fluid.read.participants`), walked by `next_offset`.
+    from mentis.fluid import read as fluid_read
+    fluid_pages = []
+    for limit, runtimes, q in ((7, False, None), (10, True, None), (3, True, "listed-1"),
+                               (100, False, None)):
+        at = 0
+        while at is not None:
+            got = fluid_read.participants(cv, q=q, limit=limit, runtimes=runtimes, offset=at)
+            fluid_pages.append({"limit": limit, "runtimes": runtimes, "q": q, "offset": at,
+                                "answer": got})
+            at = got.get("next_offset")
     # Python's side of the renderer alone, on the raw text.
-    print(json.dumps({"at": AT, "cases": out, "odd_body": ODD_BODY,
+    print(json.dumps({"at": AT, "cases": out, "fluid_participants": fluid_pages,
+                      "odd_body": ODD_BODY,
                       "odd_body_dumped": json.dumps(json.loads(ODD_BODY), default=str)}))
     corpus.close()
 

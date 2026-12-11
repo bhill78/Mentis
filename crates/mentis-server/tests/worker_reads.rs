@@ -210,6 +210,16 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         "\"n\": -0.0",
         "123456789012345678901234567890",
         "words\\nand \\\"quotes\\\" \\\\ too",
+        // The paged listings (D5): a directory's kinds and its next page, the decisions' and the
+        // register's.
+        "\"kind\": \"cli_session\"",
+        "\"kind\": \"owner\"",
+        "\"kind\": \"agent\"",
+        "\"omitted\": 0, \"next_offset\": null}",
+        "\"next_offset\": 40}",
+        "\"offset\": 2, \"next_offset\": 4}",
+        "\"next_cursor\": \"g1.2\"",
+        "\"next\": \"each group is cut at `limit`",
     ] {
         assert!(
             compared.iter().any(|body| body.contains(needle)),
@@ -260,6 +270,8 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         ("owner_decisions", "refused"),
         ("governed", "page"),
         ("governed", "refused"),
+        ("participants", "page"),
+        ("participants", "refused"),
     ] {
         assert!(answered(op, sort) > 0, "no {op} {sort} answered");
     }
@@ -305,6 +317,72 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
             compared.iter().any(|answer| answer.contains(needle)),
             "no held artifact answered with {needle}"
         );
+    }
+}
+
+/// `/fluid/api/participants` pages as `fluid.read.participants` does, every page to the end, and
+/// a walk by `next_offset` reaches every Participant once, in both lists' order (D5).
+#[test]
+fn the_participant_lists_page_to_every_participant_as_python_s() {
+    use mentis_ops::lists::{Participants, ParticipantsArgs};
+    let (brain, world) = world();
+    let reader = Brain::open(brain).unwrap();
+    let window = Window::new(brain, &dist());
+    let ask = |api: bool, runtimes: bool, q: Option<&str>, limit: u32, offset: usize| {
+        let request = ReadRequest {
+            args: ParticipantsArgs {
+                q: q.map(str::to_owned),
+                runtimes,
+                api,
+                offset,
+            },
+            cursor: None,
+            limit: Some(limit),
+            deadline: Instant::now() + Duration::from_secs(20),
+        };
+        let op = Participants {
+            window: Some(&window),
+        };
+        let row = mentis_ops::run(&op, &reader, ReadClass::Foreground, &request)
+            .unwrap()
+            .rows
+            .pop()
+            .unwrap();
+        serde_json::from_str::<Value>(&row.0.dumps()).unwrap()
+    };
+    let pages = world["fluid_participants"].as_array().unwrap();
+    assert!(pages.len() > 10, "{}", pages.len());
+    for page in pages {
+        let got = ask(
+            false,
+            page["runtimes"].as_bool().unwrap(),
+            page["q"].as_str(),
+            page["limit"].as_u64().unwrap() as u32,
+            page["offset"].as_u64().unwrap() as usize,
+        );
+        assert_eq!(got, page["answer"], "{page}");
+    }
+    // Both lists, walked by `next_offset`, are their whole list once.
+    for (api, key) in [(false, "id"), (true, "participant")] {
+        let whole = ask(api, true, None, 100_000, 0);
+        assert!(whole.get("next_offset").is_none(), "{whole}");
+        let every: Vec<Value> = whole["participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p[key].clone())
+            .collect();
+        assert!(every.len() > 40, "{}", every.len());
+        let (mut seen, mut at) = (Vec::new(), Some(0usize));
+        while let Some(offset) = at {
+            let page = ask(api, true, None, 6, offset);
+            seen.extend(page["participants"].as_array().unwrap().iter().map(|p| p[key].clone()));
+            at = page.get("next_offset").and_then(Value::as_u64).map(|n| n as usize);
+            if offset > 0 {
+                assert_eq!(page["offset"], offset, "{page}");
+            }
+        }
+        assert_eq!(seen, every, "api={api}");
     }
 }
 

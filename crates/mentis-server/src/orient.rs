@@ -40,12 +40,13 @@ const SESSION_NEEDS_UNDER: [&str; 8] = [
 const ORIENT_PAGE: i64 = 20;
 
 /// `worker.ORIENT_USES`: what the Brain offers, in a few words. A pointer, not the toolbox.
-const ORIENT_USES: [&str; 6] = [
+const ORIENT_USES: [&str; 7] = [
     "recall(work=<the task in plain words>): the governance that applies and what is known, each \
      with its source",
     "brief / history (conversation): a Conversation's posts, results and what is owed",
     "find / resolve: a name to a reference; any reference opened",
     "work_overview: outstanding Work",
+    "participants: who else is here, in one Conversation or the whole Brain",
     "record_request / record_outcome: Work made durable, coordinated or resumable",
     "claim_resource / resources: leases on worktrees, ports and services others may also use",
 ];

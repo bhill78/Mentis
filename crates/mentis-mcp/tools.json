@@ -19,7 +19,8 @@
   "capabilities",
   "brief",
   "recall",
-  "work_overview"
+  "work_overview",
+  "participants"
  ],
  "not_writes": [
   "brief",
@@ -31,6 +32,7 @@
   "kinds",
   "orient",
   "owner_decisions",
+  "participants",
   "read_artifact",
   "read_source",
   "recall",
@@ -80,6 +82,7 @@
   "brief",
   "recall",
   "work_overview",
+  "participants",
   "sources",
   "source_history",
   "source_links",
@@ -188,6 +191,10 @@
      },
      "limit": {
       "type": "integer"
+     },
+     "offset": {
+      "type": "integer",
+      "description": "where a page starts; an answer that left items out gives `next_offset`"
      },
      "work": {
       "type": "string"
@@ -321,6 +328,10 @@
      },
      "limit": {
       "type": "integer"
+     },
+     "cursor": {
+      "type": "string",
+      "description": "\"start\", then each answer's `next_cursor`: every matched row, newest first, `limit` at a time"
      }
     }
    }
@@ -338,11 +349,38 @@
      "most": {
       "type": "integer",
       "description": "how many of each to list (default 5)"
+     },
+     "offset": {
+      "type": "integer",
+      "description": "how many of each to skip; an answer with more gives `next_offset`"
      }
     },
     "required": [
      "conversation"
     ]
+   }
+  },
+  {
+   "name": "participants",
+   "description": "Who can be addressed here: every Participant, in the order they were recorded, with alias, about, kind (owner, cli_session or agent) and the runtime declared for its work, if any. Name `conversation` for only that Conversation's participants; `q` matches within aliases. Paged: `omitted` and `next_offset` say what lies past this page.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "conversation": {
+      "type": "string",
+      "description": "a Conversation id (ent-...)"
+     },
+     "q": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "default 40, at most 200"
+     },
+     "offset": {
+      "type": "integer"
+     }
+    }
    }
   },
   {

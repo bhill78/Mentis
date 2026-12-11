@@ -7,7 +7,7 @@
 //! grant is being asked about.
 
 /// `worker.READS`.
-const READS: [&str; 12] = [
+const READS: [&str; 13] = [
     "orient",
     "find",
     "resolve",
@@ -20,6 +20,7 @@ const READS: [&str; 12] = [
     "brief",
     "recall",
     "work_overview",
+    "participants",
 ];
 
 /// `worker.SOURCE_READS`.

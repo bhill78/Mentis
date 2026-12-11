@@ -852,6 +852,35 @@ def _batch_asked(one, units, st=None):
     return {"lo": max(0, hi - n), "hi": hi, "mode": "around", "size": n}, None
 
 
+#: How the whole read of a Conversation says what `turns` leaves out.
+WHOLE_OMITTED_WORDS = (
+    "`turns` holds this batch's units only: each thread's first post (or, "
+    "with a Topic, its posts). Replies, results included, are nested: each "
+    "unit's `thread_replies` counts them, GET /api/conversations/<id>/thread/"
+    "<root> reads them, and a result is also named under the asking post's "
+    "`expectations[].answered_by`. Older units are read with "
+    "?batch=<n>&before=<before>, newer with ?batch=<n>&after=<after>, every "
+    "unit with ?batch=all.")
+
+
+def _whole_omitted(chosen, under, *, older, newer, size):
+    """`omitted` of the whole read: the Turns under the batch's units that are
+    not units themselves, and the units outside the batch, each with the
+    query that reads it."""
+    shown = {r["turn"] for r in chosen}
+    nested = {k["turn"] for r in chosen for k in under.get(r["turn"], ())
+              if k["turn"] not in shown}
+    return {
+        "nested_replies": len(nested),
+        "older_units": older,
+        "newer_units": newer,
+        "before": chosen[0]["number"] if chosen and older else None,
+        "after": chosen[-1]["number"] if chosen and newer else None,
+        "batch": size,
+        "how": WHOLE_OMITTED_WORDS,
+    }
+
+
 def _placed(view, tid, *, root_of, chain, under, in_scope, numbers):
     """The read-relative facts a bounded reader needs, stated rather than
     inferred.
@@ -2877,15 +2906,24 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
             rows = [r for r in rows if q in r["alias"].lower().lstrip("@")]
         n = len(rows)
         limit = one("limit")
+        # PAGED, NEVER SILENTLY CUT: `offset` starts a page in the order the
+        # names were written, and `next_offset` says where the next one
+        # starts whenever a `limit` left names out.
+        offset = max(0, int(one("offset") or 0))
+        if offset:
+            rows = rows[offset:]
         if limit:
             rows = rows[:int(limit)]
+        more = offset + len(rows) < n
         # AFTER the limit, so a composer search pays for 24 pictures, not all.
         # Declared runtimes are read ONCE for the whole list, not per name.
         defaults = cv.runtime_defaults_now()
         intake = cv.intake_carrier()
         for r in rows:
             r.update(_avatar(corpus, cv, r["participant"], defaults, intake))
-        return {"participants": rows, "matched": n}
+        return {"participants": rows, "matched": n,
+                **({"offset": offset} if offset else {}),
+                **({"next_offset": offset + len(rows)} if more else {})}
 
     if (path.startswith("/api/participants/")
             and path.endswith("/rename") and method == "POST"):
@@ -4719,6 +4757,16 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                     "size": asked["size"],
                     "mode": asked["mode"],
                 },
+                # WHAT `turns` DOES NOT HOLD, SAID RATHER THAN LEFT TO
+                # `turns_total`. `turns` is the batch's units -- each thread's
+                # first post, or a Topic's posts -- so a reply, a result
+                # included, is nested under its unit (`thread_replies`; a
+                # result also under the asking post's
+                # `expectations[].answered_by`), and units outside the batch
+                # are older or newer. Each says how it is read.
+                "omitted": _whole_omitted(
+                    chosen, under, older=asked["lo"],
+                    newer=len(units) - asked["hi"], size=asked["size"]),
             }
 
     # ---- anchored interaction ---------------------------------------------

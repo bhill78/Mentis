@@ -581,6 +581,12 @@ def op(brain, runtime=None):
         for limit in (None, 2):
             got = surface.work_overview(cid, limit)
             out[f"{cid or ''}|{limit or ''}"] = json.dumps(got, default=str)
+        # Every page of one, walked by `next_offset` to the end (D5).
+        got = surface.work_overview(cid, 1)
+        while got.get("next_offset") is not None:
+            at = got["next_offset"]
+            got = surface.work_overview(cid, 1, offset=at)
+            out[f"{cid or ''}|1|{at}"] = json.dumps(got, default=str)
     print(json.dumps(out))
 
 

@@ -186,7 +186,8 @@ def route(st, path: str, query: dict) -> dict:
         return _read.participants(cv, q=one("q"),
                                   limit=_read._limit(one("limit"), _read.LIST,
                                                      _read.LIST_MAX),
-                                  runtimes=one("runtimes") == "1")
+                                  runtimes=one("runtimes") == "1",
+                                  offset=_read._offset(one("offset")))
     # STAGE 1c, ADDITIVE: what a notification says of somewhere else -- a
     # Conversation's current name, a Topic's, a Participant's alias -- by id,
     # in one bounded read, rather than the whole Conversation for its name.

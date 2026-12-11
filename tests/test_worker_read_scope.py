@@ -78,7 +78,8 @@ def _calls(owner):
             ("owner_decisions", {"conversation": owner["world"]["design"]}),
             ("brief", {"conversation": owner["world"]["design"]}),
             ("recall", {"work": "design a durable record"}),
-            ("work_overview", {"conversation": owner["world"]["design"]})]
+            ("work_overview", {"conversation": owner["world"]["design"]}),
+            ("participants", {"conversation": owner["world"]["design"]})]
 
 
 @pytest.fixture()

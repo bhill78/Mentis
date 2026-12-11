@@ -33,6 +33,13 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 const DEFAULT_BATCH: usize = 20;
 /// `BATCH_FOLD_SCAN`: how far a batch may reach past what folds.
 const FOLD_SCAN: usize = 400;
+/// `WHOLE_OMITTED_WORDS`: how the whole read says what `turns` leaves out.
+const WHOLE_OMITTED_WORDS: &str = "`turns` holds this batch's units only: each thread's first \
+     post (or, with a Topic, its posts). Replies, results included, are nested: each unit's \
+     `thread_replies` counts them, GET /api/conversations/<id>/thread/<root> reads them, and a \
+     result is also named under the asking post's `expectations[].answered_by`. Older units are \
+     read with ?batch=<n>&before=<before>, newer with ?batch=<n>&after=<after>, every unit with \
+     ?batch=all.";
 /// The Turns a batch's statement budget is sized for (a test bound, never a limit at run time).
 const MOST_SHOWN: usize = 512;
 
@@ -491,6 +498,31 @@ impl ReadOp for ConversationWhole<'_> {
         )?;
 
         let shown = delivered.len();
+        // WHAT `turns` DOES NOT HOLD (`_whole_omitted`): Turns under the batch's units that are not
+        // units of it, and the units on either side, each with the query that reads it.
+        let nested = {
+            let listed: HashSet<&str> = chosen.iter().copied().collect();
+            let mut under_shown: HashSet<&str> = HashSet::new();
+            for tid in chosen {
+                for kid in under.get(tid).map_or(&[][..], Vec::as_slice) {
+                    if !listed.contains(kid) {
+                        under_shown.insert(kid);
+                    }
+                }
+            }
+            under_shown.len()
+        };
+        let older = asked.lo;
+        let newer = units.len() as i64 - asked.hi as i64;
+        let omitted = dict([
+            ("nested_replies", Py::int(nested)),
+            ("older_units", Py::int(older)),
+            ("newer_units", Py::int(newer)),
+            ("before", if older > 0 { first.clone() } else { Py::None }),
+            ("after", if newer > 0 { last.clone() } else { Py::None }),
+            ("batch", asked.size.map_or(Py::None, Py::int)),
+            ("how", Py::str(WHOLE_OMITTED_WORDS)),
+        ]);
         let out = dict([
             ("id", Py::str(conversation)),
             ("name", taken(&fields, "name")?),
@@ -521,6 +553,7 @@ impl ReadOp for ConversationWhole<'_> {
                     ("mode", Py::str(asked.mode)),
                 ]),
             ),
+            ("omitted", omitted),
         ]);
         Ok(ReadAnswer {
             rows: vec![ViewRow(out)],

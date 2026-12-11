@@ -149,7 +149,9 @@ def test_the_boundary_exposes_exactly_the_reads(owner):
                                           # (agent access through the bridge)
                                           "governed", "owner_decisions",
                                           "capabilities", "brief", "recall",
-                                          "work_overview"}
+                                          "work_overview",
+                                          # the Participant directory (D5)
+                                          "participants"}
     for denied in ("say", "post", "write", "record_turn", "reply", ""):
         with pytest.raises(urllib.error.HTTPError):
             over(owner, denied)
@@ -659,6 +661,7 @@ def test_the_bridge_offers_exactly_the_read_only_tools():
                                                 "find", "governed", "history",
                                                 "kinds", "orient",
                                                 "owner_decisions",
+                                                "participants",
                                                 "read_source",
                                                 "recall",
                                                 "resolve", "search_sources",

@@ -950,6 +950,7 @@ fn decided(r: &mut Reader<'_>, conversation: &str) -> Result<DecisionsPage, OpEr
     let request = ReadRequest {
         args: OwnerDecisionsArgs {
             conversation: conversation.to_owned(),
+            offset: 0,
         },
         cursor: None,
         limit: Some(5),

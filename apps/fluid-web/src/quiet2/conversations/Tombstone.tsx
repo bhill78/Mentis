@@ -16,14 +16,15 @@ import { useEffect, useState } from 'react'
 import { CLIENT_HEADERS } from '../../api'
 import { store, type Id, type SurvivingRecord, type Tombstone } from '../../fluid/store'
 import { READ_ONLY } from '../live'
+import { allParticipants } from '../participantPages'
 import { cleanupMeaning, cleanupOf, cleanupOffered, cleanupWords, dayWord, recordWords, relationWords, tombstoneLabel, type Cleanup } from './manage'
 
 /* -- who: participants' names, read once ------------------------------------ */
 let people: Promise<Map<Id, string>> | null = null
 function readPeople(): Promise<Map<Id, string>> {
-  people ??= fetch('/fluid/api/participants?limit=500', { headers: CLIENT_HEADERS })
-    .then((r) => (r.ok ? r.json() : { participants: [] }))
-    .then((j: { participants?: { id: Id; alias: string }[] }) => new Map((j.participants ?? []).map((p) => [p.id, p.alias])))
+  // Every page of them (`next_offset`), not only the first 500.
+  people ??= allParticipants(fetch, CLIENT_HEADERS)
+    .then((rows) => new Map(rows.map((p) => [p.id as Id, p.alias])))
     .catch(() => { people = null; return new Map<Id, string>() })
   return people
 }
