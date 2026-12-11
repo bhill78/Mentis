@@ -6,7 +6,7 @@ and side-by-side run cards. No MARS or live Brain is used.
 Round 4 (track A) removed the composer's "Ask someone to work…" <select> --
 addressing is `@` now -- so the one step that used it addresses through the
 palette instead. Everything this case asserts about the shared settings panel,
-the cascade, the consent choices and the dispatch they produce is unchanged.
+the cascade and the dispatch they produce is unchanged (run consent was retired on 2026-12-10).
 """
 from __future__ import annotations
 
@@ -56,8 +56,6 @@ def test_track3_composer_and_shared_settings_fit_and_preserve_the_dispatch(world
              {"id": "sonnet", "name": "Sonnet with a longer display name"},
          ], "efforts": ["high", "low"], "supports": {"mcp": ["stdio"]}},
     ])
-    task_workspace = Path(world["root"]).parent / "workspace"
-    task_workspace.mkdir()
     conversation = _conversation(world)
     with playwright.sync_playwright() as p:
         browser = getattr(p, engine).launch()
@@ -80,8 +78,8 @@ def test_track3_composer_and_shared_settings_fit_and_preserve_the_dispatch(world
             assert page.get_by_label("Posting action").get_attribute("title")
             # Round 4: addressing is `@`, through the Mentis composer's own
             # palette; the native "Ask someone to work…" select is gone. What
-            # this case is about -- the shared cascade, the consent choices and
-            # the dispatch they produce -- is unchanged.
+            # this case is about -- the shared cascade and the dispatch it
+            # produces -- is unchanged.
             field.fill("@Ver")
             row = page.locator(".fc-prow").filter(has_text="@Vera").locator(".fc-pmain").first
             row.wait_for()
@@ -100,8 +98,6 @@ def test_track3_composer_and_shared_settings_fit_and_preserve_the_dispatch(world
             _shot(page, f"track3-models-{engine}-{width}.png")
             assert settings.get_by_role("button", name="May coordinate this work", exact=True).count() == 0
             settings.get_by_role("button", name="Does this work only", exact=True).click()
-            settings.get_by_role("button", name="Routine work", exact=False).click()
-            settings.get_by_label("the task's workspaces, absolute directories").fill(str(task_workspace))
             # Changing settings never posts the message, even with a draft.
             # `@Vera` stays in the words: an addressee deleted from the
             # sentence is no longer addressed by it (Fluid's own rule).
@@ -136,8 +132,8 @@ def test_track3_composer_and_shared_settings_fit_and_preserve_the_dispatch(world
             assert dispatch["model"] == "sonnet"
             assert dispatch["effort"] == "low"
             assert dispatch["coordinate"] is True
-            assert dispatch["consent"]["mode"] == "task"
-            assert dispatch["consent"]["workspaces"] == [str(task_workspace)]
+            # Run consent was retired on 2026-12-10: the composer sends none.
+            assert "consent" not in dispatch
             page.wait_for_function("document.querySelector('#qc-compose')?.value === ''")
             assert not errors
         finally:

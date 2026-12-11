@@ -666,7 +666,7 @@ fn record_change(
         ),
         (
             "grants",
-            Py::str("nothing: authority, consent, Task Gravity and reach are unchanged"),
+            Py::str("nothing: authority, Task Gravity and reach are unchanged"),
         ),
         ("role", Py::str(change.role.as_str())),
         ("to", Py::List(vec![Py::str(&change.to)])),

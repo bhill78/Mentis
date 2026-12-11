@@ -54,7 +54,7 @@
       ],
       "when_applicable": [
         "outcome_unclaimed", "exit_outcome_unapplied", "process_stopped", "incomplete", "returned_incomplete",
-        "final_text", "final_text_why", "rendering", "audit", "runtime_evidence",
+        "final_text", "final_text_why", "rendering", "runtime_evidence",
         "runtime_session", "continuity", "cost", "tokens", "tokens_cover",
         "tokens_by_model", "context_used", "context_size", "native_workers"
       ]
@@ -69,7 +69,7 @@
       "when_applicable": [
         "stage", "before_execution_started", "requested", "withdrawal", "traceback",
         "outcome_unclaimed", "exit_outcome_unapplied", "routing", "failure_classification",
-        "terminated_by", "audit", "runtime_evidence", "runtime_session", "continuity",
+        "terminated_by", "runtime_evidence", "runtime_session", "continuity",
         "tokens", "tokens_cover", "tokens_by_model", "cost", "context_used",
         "context_size", "tool_calls", "native_workers"
       ]

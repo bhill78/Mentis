@@ -259,9 +259,6 @@ impl EndIdentity {
         detail.set("tool_calls", Py::List(measured.tool_calls.clone()));
         detail.set("tool_calls_observable", Py::Bool(started));
         observed_facts(&self.instance, outcome, &mut detail);
-        if let Some(audit) = audit_facts(outcome) {
-            detail.set("audit", audit);
-        }
         if !matches!(&ev, Py::Dict(fields) if fields.is_empty()) {
             detail.set("runtime_evidence", ev);
         }
@@ -494,9 +491,6 @@ impl EndIdentity {
         if let Some(classified) = classified {
             detail.set("failure_classification", Py::str(classified));
         }
-        if let Some(audit) = audit_facts(outcome) {
-            detail.set("audit", audit);
-        }
         if !matches!(&ev, Py::Dict(fields) if fields.is_empty()) {
             detail.set("runtime_evidence", ev);
         }
@@ -653,9 +647,6 @@ impl EndIdentity {
         }
         if let Some(conflict) = mcp_conflict(outcome) {
             evidence.push(("mcp_conflict".into(), conflict));
-        }
-        if let Some(audit) = audit_facts(outcome) {
-            evidence.push(("audit".into(), audit));
         }
         Py::Dict(evidence)
     }
@@ -1515,15 +1506,6 @@ fn runtime_session_facts(outcome: &NativeOutcome, runtime: &str) -> Option<Py> {
         ("backend", Py::str(runtime)),
         ("supported", Py::Bool(supported)),
     ]))
-}
-
-fn audit_facts(outcome: &NativeOutcome) -> Option<Py> {
-    let audit = get_meta(&outcome.answer)
-        .and_then(|m| m.get("mars/audit").or_else(|| m.get("audit")))
-        .or_else(|| {
-            get_meta(&outcome.opened).and_then(|m| m.get("mars/audit").or_else(|| m.get("audit")))
-        })?;
-    Some(json_to_py(audit))
 }
 
 fn timing_facts(

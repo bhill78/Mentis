@@ -66,18 +66,6 @@ ACCEPTED = {
     "start.detail.delivery_plan": "native delivery plan (observability, no prompt change)",
     "end.detail.sent_digest": "native digest of the prompt handed to MARS (observability)",
     "end.detail.retrieval": "native worker-door retrieval aggregate (observability)",
-    # EXECUTION SIMPLIFICATION (2026-12-10): Mentis no longer routes a runtime's escalations to
-    # itself (Codex's own reviewer decides them) and the continuity basis no longer includes the
-    # run's consent. The retired Python dispatcher still records both.
-    "end.detail.runtime_evidence.tooling.escalations_to": "no escalations are routed to Mentis",
-    "read.recorded_end.runtime_evidence.tooling.escalations_to": "no escalations are routed to Mentis",
-    "end.detail.runtime_session.consent": "consent is not part of the native continuity basis",
-    # RUN CONSENT RETIRED (2026-12-10, finished 2026-12-11): a run's tooling record no longer
-    # presents a consent, and its continuity basis names no additional directories (a run's reach
-    # is its working directory and Execution Mode). The retired Python dispatcher records both.
-    "end.detail.runtime_evidence.tooling.consent": "run consent is retired: not presented",
-    "read.recorded_end.runtime_evidence.tooling.consent": "run consent is retired: not presented",
-    "end.detail.runtime_session.directories": "no additional directories: not in the native basis",
 }
 
 #: The native run's sent receipt: one per prompt handed to MARS, which the Python dispatcher never

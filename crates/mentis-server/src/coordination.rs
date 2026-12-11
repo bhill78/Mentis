@@ -15,7 +15,7 @@
 //! carries, and on the Work it names, as that Work's authority is in force. `coordinate` held on one
 //! request reaches no other.
 //!
-//! The act grants nothing: authority, consent, Task Gravity and reach stay as the record says. It
+//! The act grants nothing: authority, Task Gravity and reach stay as the record says. It
 //! is shown on the Work in `work_overview` (`coordinator`).
 
 use mentis_record::pyjson::{self, Py};
@@ -292,7 +292,7 @@ pub(crate) fn record(
         ("role", Py::str(checked.role)),
         (
             "grants",
-            Py::str("nothing: authority, consent, Task Gravity and reach are unchanged"),
+            Py::str("nothing: authority, Task Gravity and reach are unchanged"),
         ),
     ]);
     act_at(
