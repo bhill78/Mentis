@@ -74,7 +74,7 @@ stops it: it must show as running, and Stop must end it. Pulling the network or 
 during such a run must record it interrupted, not finished.
 
 **Where work goes without a node named.** A run is placed only on a node that holds the
-directories it names: its `repository` <!-- D2: coordinator fills (additional directories, if kept) -->
+directory it names: its `repository`
 (a path inside a workspace the node declared with `--workspace`). A request that names neither a node nor a repository and
 continues earlier work (a reply to the Work's carrier, a request `caused_by` another) is placed
 where that Work is: the nearest request it continues that declared a repository gives it that

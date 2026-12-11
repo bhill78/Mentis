@@ -17,7 +17,9 @@ history in [`docs/history/`](history/).
   the agent's commands, file edits or tool calls, and it asks the owner nothing about them.
 - **A starting directory is context, not a limit.** A run starts in its workspace (the request's
   repository or the run's own directory) and may reach what its runtime and Execution Mode allow.
-  <!-- D2: coordinator fills -->
+  Mentis sends no additional workspaces. Before 2026-12-11 extra directories could be named only
+  through the retired run-consent forms, so they were removed with them: placement, continuity and
+  the secret-file rules read only the run's own working directory.
 
 ## What Mentis still decides
 
