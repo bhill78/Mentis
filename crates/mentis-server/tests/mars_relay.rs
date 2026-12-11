@@ -419,7 +419,7 @@ async fn python_through_the_relay_answers_as_python_running_mars_itself_did() {
     assert_eq!(relayed, direct);
     assert_eq!(direct["run"]["text"], "hello from fake");
     assert_eq!(direct["cancelled"]["stop_reason"], "cancelled");
-    assert_eq!(direct["refused"]["text"], "permission:selected:no");
+    assert_eq!(direct["permission"]["text"], "permission:selected:once");
     assert_eq!(front.mars().starts(), 1);
     // Python closed its connection: nothing of it is held, and no session stays open.
     eventually("Python's going is heard", || {

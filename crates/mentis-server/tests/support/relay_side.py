@@ -32,7 +32,7 @@ def shown(result, events) -> dict:
     }
 
 
-def perform(execution, workspace, run_id, prompt, *, on_permission=None, then=None):
+def perform(execution, workspace, run_id, prompt, *, then=None):
     events = []
 
     def on_event(event):
@@ -41,7 +41,7 @@ def perform(execution, workspace, run_id, prompt, *, on_permission=None, then=No
             then(event)
 
     spec = RunSpec(run_id=run_id, backend="mentis-test", workspace=workspace, prompt=prompt)
-    result = execution.perform(spec, on_event, on_permission)
+    result = execution.perform(spec, on_event)
     return shown(result, events)
 
 
@@ -57,8 +57,6 @@ def main() -> int:
     try:
         out["run"] = perform(execution, workspace, "inst-run", "run")
         out["permission"] = perform(execution, workspace, "inst-permission", "permission")
-        out["refused"] = perform(execution, workspace, "inst-refused", "permission",
-                                 on_permission=lambda request: "no")
 
         def cancel_on_first(event):
             threading.Thread(target=execution.cancel, args=("inst-slow",)).start()

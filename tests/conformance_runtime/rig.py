@@ -230,7 +230,7 @@ class ScriptedExecution:
     def close(self) -> None:
         pass
 
-    def perform(self, spec, on_event=None, on_permission=None) -> RunResult:
+    def perform(self, spec, on_event=None) -> RunResult:
         prof = self.profile
         now = time.time()
         with self._lock:

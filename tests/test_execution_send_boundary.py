@@ -290,7 +290,7 @@ def test_an_execution_that_honours_no_gate_is_never_reported_supplied(world,
     inst = _instance(world)
 
     class DeafExecution:
-        def perform(self, spec, on_event=None, on_permission=None):
+        def perform(self, spec, on_event=None):
             return RunResult(run_id=spec.run_id, backend=spec.backend,
                              started=True, stop_reason="end_turn", text="done")
 
@@ -322,7 +322,7 @@ def test_a_send_whose_account_is_lost_is_unconfirmed_not_supplied(world,
     inst = _instance(world)
 
     class SilentExecution(FakeExecution):
-        def perform(self, spec, on_event=None, on_permission=None):
+        def perform(self, spec, on_event=None):
             res = RunResult(run_id=spec.run_id, backend=spec.backend, started=True)
             res.timing["prompt_sent"] = 1.0
             return res

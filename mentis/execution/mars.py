@@ -53,7 +53,6 @@ class _RunState:
     spec: RunSpec
     result: RunResult
     on_event: Callable[[RunEvent], None] | None
-    on_permission: Callable[[dict[str, Any]], Any] | None = None
     tools: dict[str, dict[str, Any]] = field(default_factory=dict)
     tool_order: list[str] = field(default_factory=list)
     event_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -191,7 +190,7 @@ class _MarsClient:
             log.info("execution node %s linked again: recovery runs once",
                      params.get("node"))
             asyncio.get_running_loop().run_in_executor(
-                self.owner._permission_pool(), self.owner._relinked)
+                self.owner._blocking_pool(), self.owner._relinked)
 
 
 #: How long a cancel asked before a run's `perform` stays good.
@@ -272,7 +271,6 @@ class MarsExecution:
 
     def perform(
         self, spec: RunSpec, on_event: Callable[[RunEvent], None] | None = None,
-        on_permission: Callable[[dict[str, Any]], Any] | None = None,
     ) -> RunResult:
         started_at = time.time()
         with self._lock:
@@ -287,7 +285,7 @@ class MarsExecution:
 
         try:
             try:
-                return self._submit(self._perform(spec, on_event, started_at, on_permission))
+                return self._submit(self._perform(spec, on_event, started_at))
             except Exception as exc:
                 # Event-loop/process failures are observations too.  They must not tear
                 # through the coordination code as an exception from an agent run.
@@ -516,7 +514,7 @@ class MarsExecution:
                 again, self._linked_once = self._linked_once, True
                 if again and self.on_relinked is not None:
                     asyncio.get_running_loop().run_in_executor(
-                        self._permission_pool(), self._relinked)
+                        self._blocking_pool(), self._relinked)
             return conn
 
     def _relinked(self) -> None:
@@ -679,7 +677,6 @@ class MarsExecution:
         spec: RunSpec,
         on_event: Callable[[RunEvent], None] | None,
         started_at: float,
-        on_permission: Callable[[dict[str, Any]], Any] | None = None,
     ) -> RunResult:
         task = asyncio.current_task()
         assert task is not None
@@ -784,8 +781,7 @@ class MarsExecution:
                     log.warning("context fit failed for run %s; sent unmarked",
                                 spec.run_id, exc_info=True)
             result.started = True
-            state = _RunState(spec=spec, result=result, on_event=on_event,
-                              on_permission=on_permission)
+            state = _RunState(spec=spec, result=result, on_event=on_event)
             self._states[session_id] = state
             with self._lock:
                 self._sessions[spec.run_id] = session_id
@@ -806,7 +802,7 @@ class MarsExecution:
                 boundary = SendBoundary(spec)
                 state.boundary = boundary
                 loop = asyncio.get_running_loop()
-                refused = await loop.run_in_executor(self._permission_pool(),
+                refused = await loop.run_in_executor(self._blocking_pool(),
                                                      boundary.reserve)
                 if refused:
                     await self._tell(boundary, send.REFUSED, why=refused)
@@ -920,7 +916,7 @@ class MarsExecution:
                 boundary.say(what, why=why)
         loop = asyncio.get_running_loop()
         try:
-            await loop.run_in_executor(self._permission_pool(), report)
+            await loop.run_in_executor(self._blocking_pool(), report)
         except asyncio.CancelledError:
             report()
             raise
@@ -1033,50 +1029,10 @@ class MarsExecution:
             selected = next((option for option in options if option.kind.startswith("allow_")), None)
         answered_by = "default"
 
+        # A RUNTIME'S OWN PERMISSION REQUEST is answered from its own options, allow once
+        # (else its first allow option): Mentis does not read or judge the operation
+        # (docs/execution.md). The request and the answer are observed as a `permission` event.
         state = self._states.get(session_id)
-        # A CALLER MAY ANSWER ITSELF (`on_permission`); without one the
-        # request is answered from its own options, allow once. A caller's
-        # answer runs off the event loop, and nothing is held while it waits.
-        if state is not None and state.on_permission is not None:
-            request = {"tool_call": self._model_dict(tool_call),
-                       # A NATIVE WORKER ASKED (a Claude sub-agent): the same
-                       # run, the same authority; only said.
-                       **self._asked_by_worker(state, tool_call),
-                       "options": [self._model_dict(option) for option in options],
-                       "asked_at": time.time()}
-            loop = asyncio.get_running_loop()
-            try:
-                chosen = await loop.run_in_executor(self._permission_pool(),
-                                                    state.on_permission, request)
-            except Exception:
-                log.warning("permission policy failed for run %s; refused",
-                            state.spec.run_id, exc_info=True)
-                chosen = None
-            if chosen is not ...:
-                answered_by = "mentis"
-                selected = next((option for option in options
-                                 if chosen is not None and option.option_id == chosen), None)
-                if selected is None:
-                    # A STOPPED RUN'S REQUEST is answered as ACP answers a
-                    # cancelled turn's: `cancelled`.
-                    with self._lock:
-                        stopping = state.spec.run_id in self._cancel_requested
-                    if stopping:
-                        await self._permission_event(state, tool_call, options, None,
-                                                     answered_by)
-                        return RequestPermissionResponse(
-                            outcome=DeniedOutcome(outcome="cancelled"))
-                    # REFUSED, OR NOT ANSWERED: fail closed with the request's
-                    # own reject option, else as cancelled.
-                    reject = next((option for option in options
-                                   if option.kind == "reject_once"), None)
-                    if reject is not None:
-                        await self._permission_event(state, tool_call, options, reject,
-                                                     answered_by)
-                        return RequestPermissionResponse(
-                            outcome=AllowedOutcome(outcome="selected",
-                                                   option_id=reject.option_id))
-
         if state is not None:
             async with state.event_lock:
                 data = {
@@ -1095,25 +1051,15 @@ class MarsExecution:
             outcome=AllowedOutcome(outcome="selected", option_id=selected.option_id)
         )
 
-    def _permission_pool(self) -> concurrent.futures.ThreadPoolExecutor:
-        """Threads that wait for a permission answer: their own, so owners
-        being slow never queue a request behind the loop's default executor."""
+    def _blocking_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Threads for blocking work taken off the event loop (the send boundary's
+        record transactions, delivery reports, recovery after a relink): their own,
+        so none of it queues behind the loop's default executor."""
         with self._lock:
             if getattr(self, "_perm_pool", None) is None:
                 self._perm_pool = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=64, thread_name_prefix="mars-permission")
+                    max_workers=64, thread_name_prefix="mars-blocking")
             return self._perm_pool
-
-    async def _permission_event(self, state: _RunState, tool_call: Any, options: list[Any],
-                                selected: Any, answered_by: str) -> None:
-        async with state.event_lock:
-            await self._emit(state, RunEvent("permission", {
-                "tool_call": self._model_dict(tool_call),
-                **self._asked_by_worker(state, tool_call),
-                "options": [self._model_dict(option) for option in options],
-                "selected_option_id": getattr(selected, "option_id", None),
-                "outcome": "selected" if selected is not None else "cancelled",
-                "answered_by": answered_by}, time.time()))
 
     async def _emit(self, state: _RunState, event: RunEvent) -> None:
         if state.on_event is None:

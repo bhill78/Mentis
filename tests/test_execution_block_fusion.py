@@ -162,8 +162,7 @@ def test_events_still_carry_each_chunk_as_sent():
     state = _RunState(spec=_spec(),
                       result=RunResult(run_id="fusion", backend="claude", started=True),
                       on_event=lambda event: seen.append(event.data.get("text"))
-                      if event.kind == "agent_message_chunk" else None,
-                      on_permission=None)
+                      if event.kind == "agent_message_chunk" else None)
     mars._states["s"] = state
 
     async def drive() -> None:

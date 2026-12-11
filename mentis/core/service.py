@@ -3331,7 +3331,7 @@ class _Unavailable:
     def backends(self) -> list[dict]:
         return []
 
-    def perform(self, spec: RunSpec, on_event=None, on_permission=None) -> RunResult:
+    def perform(self, spec: RunSpec, on_event=None) -> RunResult:
         now = time.time()
         return RunResult(run_id=spec.run_id, backend=spec.backend,
                          started=False, error_kind="backend_unavailable",

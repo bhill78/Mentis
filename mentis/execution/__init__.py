@@ -190,14 +190,13 @@ class Execution(Protocol):
         ...
 
     def perform(self, spec: RunSpec,
-                on_event: Callable[[RunEvent], None] | None = None,
-                on_permission: Callable[[dict[str, Any]], Any] | None = None) -> RunResult:
+                on_event: Callable[[RunEvent], None] | None = None) -> RunResult:
         """Run the work to the end of one turn and return how it ended. Blocks; never
         raises for an agent failure (that is a RunResult with `error_kind`).
 
-        `on_permission({"tool_call", "options"})` answers an agent's permission
-        request: an option id to select, None to refuse, or `...` to leave it to the
-        execution's own default. It may block (it runs off the event loop).
+        A runtime's own permission request is answered by the execution from the
+        runtime's own options (allow once) and observed as a `permission` event; the
+        caller does not answer it (docs/execution.md).
 
         THE SEND BOUNDARY IS THE EXECUTION'S (`execution.send`): an
         implementation that sends a prompt enters `spec.send_gate` immediately
@@ -278,7 +277,7 @@ class FakeExecution:
     def capacity(self) -> dict[str, dict[str, Any]]:
         return dict(self._capacity)
 
-    def perform(self, spec: RunSpec, on_event=None, on_permission=None) -> RunResult:
+    def perform(self, spec: RunSpec, on_event=None) -> RunResult:
         with self._lock:
             self.performed.append(spec)
             self._running.add(spec.run_id)
