@@ -114,6 +114,32 @@ def test_side_work_permission_on_a_follow_up_handed_to_work_governs_that_work(wo
     assert cv._act(follow)["detail"]["follow_up"] == {"depth": 1}
 
 
+def test_a_later_handed_follow_up_narrows_again(world):
+    """Task Gravity carried by a later handed follow-up narrows the work again (review of the
+    retirement, 2026-12-11: restored without the retired run consent)."""
+    cv = world["cv"]
+    cid = a_conversation(world)
+    work = say(world, cid, "build the thing", action="ask-mentis",
+               ask_mentis={"follow_up": "unrestricted"})["expectation"]
+    assert follow_up_for(cv, work) == "unrestricted"
+    follow = say(world, cid, "stop: ask me first from now on", action="ask-mentis",
+                 ask_mentis={"follow_up": "ask"})["expectation"]
+    assert "error" not in cv.attach_follow_up(follow, work, by=world["steward"])
+    assert follow_up_for(cv, work) == ASK
+
+
+def test_a_handed_follow_up_with_no_permissions_changes_nothing(world):
+    """A handed follow-up that says nothing about side work leaves the work's Task Gravity as
+    it was (restored without the retired run consent)."""
+    cv = world["cv"]
+    cid = a_conversation(world)
+    work = say(world, cid, "build the thing", action="ask-mentis",
+               ask_mentis={"follow_up": {"depth": 2}})["expectation"]
+    follow = say(world, cid, "also mention the date", action="ask-mentis")["expectation"]
+    assert "error" not in cv.attach_follow_up(follow, work, by=world["steward"])
+    assert follow_up_for(cv, work) == {"depth": 2}
+
+
 def test_run_consent_on_a_continuation_is_refused_as_retired(world):
     """D4: a reply that continues work and still carries run consent is refused in the
     native words; nothing is written."""

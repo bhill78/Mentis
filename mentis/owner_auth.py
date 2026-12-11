@@ -503,8 +503,8 @@ class Credential:
         in this file. Exactly the value `trusted-local` counts; anything else (or no file) is
         not trusted. While it is set, every owner request the server admits (its Host check:
         this machine and the hosts MENTIS_ALLOWED_HOSTS names) is the owner's, with no
-        passphrase or login. It is an accepted same-user risk, not a sandbox: worker grants,
-        Permission Mode and Execution Mode are unchanged."""
+        passphrase or login. It is an accepted same-user risk, not a sandbox: worker grants
+        and Execution Mode are unchanged."""
         d = self.data()
         return bool(d) and d.get("mode") == TRUSTED_LOCAL and not isinstance(
             d.get("passphrase"), dict)

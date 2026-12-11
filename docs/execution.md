@@ -55,6 +55,10 @@ design principle and nothing should be built on them.
   (`mars/permissions.rs`, `runtime_answer`).
 - **Questions earlier releases left open.** At startup, permission questions an earlier release
   left open are closed as lapsed (`retire_unconsumable`). This is historical compatibility only.
+- **`MENTIS_PROTECTED_PATHS`.** No code reads it; it named the protected roots of the retired run
+  consent. It stays in the release tool's launch contract only because DAY-TO-DAY's current launch
+  carries it and launch parity compares it, and is to be dropped at the next DAY-TO-DAY promotion
+  (`tools/env/mentis_env.py`). It restricts nothing.
 
 The MARS session protocol still carries a consent object (mode `task` and the fixed Claude rule
 set); that is MARS's generic client protocol and the carrier of the rules above, not a Mentis

@@ -318,7 +318,8 @@ def test_protected_paths_may_list_several_paths_each_checked(tmp_path, monkeypat
 
 
 def test_protected_paths_are_restrictions_not_places_an_environment_holds(tmp_path, monkeypatch):
-    """Review CR5-2, the deliberate exception: a protected path is a place no consent reaches.
+    """Review CR5-2, the deliberate exception (MENTIS_PROTECTED_PATHS is inert since 2026-12-11 and
+    kept only for launch parity; it named places the retired run consent could not reach).
     Protecting DAY-TO-DAY's folders, another environment's Brain, or a path inside one does not
     make a test environment production and is not shared state -- single value or list. The
     places an environment DOES hold are still checked exactly as before."""

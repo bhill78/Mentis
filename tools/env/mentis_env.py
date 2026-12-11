@@ -81,7 +81,8 @@ ENVIRONMENT_LOCAL_PATH_SETTINGS = frozenset({
     # state, so its presence is compared and its value is not (distributed execution, 2026-12-06).
     "MENTIS_NODE_LISTEN",
 })
-# These isolation controls are meaningful by their presence as well as their local value. MARS
+# These settings are meaningful by their presence as well as their local value
+# (MENTIS_PROTECTED_PATHS is inert and kept only for launch parity: see PATH_LIST_SETTINGS). MARS
 # data paths are intentionally explicit in TEST and implicit in the desktop environment, so only
 # their literal values are local; requiring both environments to spell them would be false parity.
 ENVIRONMENT_LOCAL_PRESENCE_SETTINGS = frozenset({

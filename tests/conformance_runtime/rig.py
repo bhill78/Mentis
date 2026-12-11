@@ -14,8 +14,8 @@ TWO MODES, ONE SET OF BEHAVIOURAL TESTS (round 2, O9 / program §12; post-migrat
     the real MARS binary, and the agent is the real runtime through MARS + `mentis-mcp`.
 
 Everything else is real in both: the Rust HTTP server, owner auth, posting, native dispatch,
-selection, native grants, the Rust worker door, acts, completion reconciliation, leases,
-consent narrowing and continuity.
+selection, native grants, the Rust worker door, acts, completion reconciliation, leases
+and continuity.
 """
 
 from __future__ import annotations

@@ -52,10 +52,11 @@ ENDS = (RETURNED, FAILED, RECOVERED)
 
 
 def consent_stopped_run(cv, last_run, last_end) -> str | None:
-    """Why the work's last run is stopped for a consent change and not
-    restarted, or None: Mentis halted it (`execution-restart-asked`), the
-    owner did not stop it themselves, it has ended, and it is the latest
-    run. A restart held at the cap says so."""
+    """HISTORY READER (consent-narrowing restarts were retired on
+    2026-12-10; nothing writes their acts now): why the work's last run was
+    stopped for a consent change and not restarted, or None. Mentis halted
+    it (`execution-restart-asked`), the owner did not stop it themselves, it
+    has ended, and it is the latest run. A restart held at the cap says so."""
     if not last_run or not last_end or last_end.get("caused_by") != last_run["id"]:
         return None
     try:

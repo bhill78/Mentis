@@ -71,8 +71,10 @@ def test_a_discipline_cannot_manufacture_a_tool():
 
 def test_nothing_in_it_permits_anything():
     text = render(_eff(CLAUDE), [DISC])
-    assert text.startswith("Your tooling for this run") and "It permits nothing" in text
-    assert "a tool named here or in a Discipline is not permission" in text
+    # What it grants is nothing: Mentis operations are the run's grant, native tools the runtime's.
+    assert text.startswith("Your tooling for this run")
+    assert ("What you may do in Mentis is your grant; your runtime's own sandbox and settings "
+            "govern its native tools.") in text
 
 
 def test_codex_commands_carry_their_own_directory():

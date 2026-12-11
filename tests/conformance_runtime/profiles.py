@@ -150,20 +150,21 @@ EXECUTION_MODES = {
         ("Codex runs commands inside its sandbox without asking; a request to leave the "
          "sandbox goes to Codex's own reviewer, or to the client when escalations: client is "
          "set (sandbox+client).",
-         "Codex does not ask in this mode: Permission Mode is recorded but not enforced by the "
-         "runtime.")),
+         "Codex does not ask in this mode: no permission request reaches the client, and a "
+         "consent mode the client sent is reported but not enforced by the runtime.")),
     "antigravity": _modes("sandboxed", SUPPORTED, SUPPORTED, (
         "agy --sandbox --mode accept-edits; rules fixed before each turn",
         "agy --dangerously-skip-permissions without --sandbox, no command or read rules"),
-        ("agy cannot ask mid-run: Permission Mode is applied before each turn as agy's own "
-         "allow and deny rules (pre-turn), and what they do not allow is refused.",
-         "agy does not ask in this mode and refuses nothing: Permission Mode is recorded but "
-         "not enforced by the runtime.")),
+        ("agy cannot ask mid-run: the allow and deny rules the client sent are applied before "
+         "each turn as agy's own rules (pre-turn), and what they do not allow is refused.",
+         "agy does not ask in this mode and refuses nothing: no permission request reaches the "
+         "client, and a consent mode the client sent is reported but not enforced by the runtime.")),
     "claude": _modes("unrestricted-host", UNVERIFIED_MODE, SUPPORTED, (
         None, "claude-agent-acp runs Claude Code on the host as the user"),
         ("Every operation Claude Code would ask about is forwarded to the client (client).",
          "Every operation Claude Code would ask about is forwarded to the client (client), "
-         "which decides it by Permission Mode.")),
+         "which answers it; Claude Code allows some read-only commands, and what the client's "
+         "runtime_rules allow, without asking.")),
     "kimi-k3": _modes("unrestricted-host", UNSUPPORTED, UNVERIFIED_MODE,
                       (None, "kimi acp on the host as the user")),
     "local": _modes("unrestricted-host", UNSUPPORTED, UNVERIFIED_MODE,

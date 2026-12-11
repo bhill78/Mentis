@@ -644,7 +644,7 @@ fn record_change(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<String> {
-    // Check writability before reading consent/authority off the request so a Trashed or
+    // Check writability before reading authority off the request so a Trashed or
     // permanently erased Conversation refuses 409 ConversationNotWritable directly.
     let targets: Vec<&str> = [change.conversation.as_deref(), change.turn.as_deref()]
         .into_iter()

@@ -3866,14 +3866,14 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                     "the trunk they were found under is finished. Delegating "
                     "work this trunk needs does not count against it.")
         # WHAT MENTIS DOES NOT DO, as one plain fact (execution simplification,
-        # 2026-12-10; the same words as the native `prompt::consent_notes`).
-        consent_said = ""
+        # 2026-12-10; the same words as the native `prompt::execution_note`).
+        execution_note = ""
         if expectation:
-            consent_said = ("\n\n---\nMentis does not approve your individual commands and sets no "
+            execution_note = ("\n\n---\nMentis does not approve your individual commands and sets no "
                             "directory boundary: the directory you start in is where you begin, not "
                             "a limit. What you can reach is governed by your runtime's own sandbox "
                             "and settings.")
-            payload += consent_said
+            payload += execution_note
         # OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE (WS-L): told,
         # never a reason to refuse the run.
         from mentis.operational import leases as _leases

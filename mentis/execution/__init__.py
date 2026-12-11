@@ -71,8 +71,8 @@ class RunSpec:
     mcp: dict[str, Any] | None = None
     #: WHAT MARS SAID IT APPLIED, AS SOON AS THE SESSION OPENS: called once
     #: with the session/new result's `_meta["mars/consent"]` (None when MARS
-    #: reported none), so a run's Permission Mode can be said truthfully while
-    #: it works -- not only on its end (item 5.7). It permits nothing.
+    #: reported none), so what the session was configured with can be said
+    #: truthfully while it works -- not only on its end (item 5.7). It permits nothing.
     on_open: Callable[[dict[str, Any] | None], None] | None = None
     #: ELIGIBILITY AT THE SEND ITSELF (`execution.send`): a context manager
     #: entered immediately before the prompt bytes are handed over, with

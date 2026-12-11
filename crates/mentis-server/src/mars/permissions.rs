@@ -256,7 +256,8 @@ fn option(request: &Value, kind: &str) -> Option<String> {
 /// rules, or an escalation a runtime routes to its client) is allowed once, from the options the
 /// runtime itself offered, with no owner question. The boundaries that remain are the runtime's
 /// and the environment's own: its Execution Mode (sandbox), its native refusal of secret files,
-/// its workspace, and the run's grant for Mentis operations, which the server checks per call.
+/// and the run's grant for Mentis operations, which the server checks per call. A starting
+/// directory is context, not a limit (docs/execution.md).
 pub fn runtime_answer(request: &Value) -> PermissionDecision {
     match option(request, "allow_once").or_else(|| option(request, "allow_always")) {
         Some(id) => PermissionDecision {

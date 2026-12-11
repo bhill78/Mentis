@@ -13,7 +13,7 @@ import { executionLine } from '../src/fluid/runs/execution'
 import { fluidFetch, ownerLoginTarget } from '../src/fluid/http'
 
 const NOTICE = { id: 'unrestricted-host/v1', text: 'The agent may technically access files outside its workspace, local credentials, network services and local processes.' }
-const CODEX_HOST = 'Codex does not ask in this mode: Permission Mode is recorded but not enforced by the runtime'
+const CODEX_HOST = 'Codex does not ask in this mode: no permission request reaches the client, and a consent mode the client sent is reported but not enforced by the runtime'
 const codexModes: ExecutionModes = {
   default: 'sandboxed',
   modes: {

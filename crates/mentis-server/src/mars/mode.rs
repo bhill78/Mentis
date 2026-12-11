@@ -1,6 +1,7 @@
 //! Native execution-mode validation and composition.
 //!
-//! Permission mode and execution mode are independent. This module consumes only the authored
+//! Execution Mode is the run's only Mentis-side execution choice (run consent, a separate
+//! permission mode, was retired on 2026-12-10). This module consumes only the authored
 //! request selection and the selected runtime's MARS contract; it never branches on runtime name.
 
 use serde_json::{Value, json};

@@ -1994,12 +1994,14 @@ async fn native_wait(
     .await
 }
 
-/// Runs `wait`, which may block for as long as the owner takes to answer (the permission
-/// callback waits on the record), without stranding the runtime worker's other work: on a
-/// multi-thread runtime the worker's queued tasks, its LIFO slot included, are handed to another
-/// thread for the wait (`block_in_place`). Otherwise (a current-thread runtime, no runtime) it is
-/// called as it stands. A blocking wait called in place left the task its worker had just woken
-/// unrun: on Linux the owner's own answer to the question never returned (mcpfix, 2026-12-04).
+/// Runs the permission callback `wait` without stranding the runtime worker's other work if it
+/// blocks: on a multi-thread runtime the worker's queued tasks, its LIFO slot included, are handed
+/// to another thread for the call (`block_in_place`). Otherwise (a current-thread runtime, no
+/// runtime) it is called as it stands. Production's callback (`permissions::runtime_answer`)
+/// answers from the request's own options and does not block; the guard stays because the
+/// callback is the caller's. History: when the owner answered permission questions (retired
+/// 2026-12-10) a blocking wait called in place left the task its worker had just woken unrun
+/// (mcpfix, 2026-12-04).
 fn waiting_off_the_runtime<T>(wait: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
@@ -4096,14 +4098,13 @@ mod tests {
         assert_eq!(terminal["id"], 99);
     }
 
-    /// A RUN WAITING FOR THE OWNER'S ANSWER DOES NOT STRAND THE SERVER'S OTHER WORK.
+    /// A PERMISSION CALLBACK THAT BLOCKS DOES NOT STRAND THE SERVER'S OTHER WORK.
     ///
-    /// The permission callback waits (synchronously) until the owner answers in the record. It
-    /// was called on the run's runtime worker as it stood, so work that worker had just woken sat
-    /// in its LIFO slot, which no other worker takes: on Linux the owner's own Deny
-    /// (`POST /api/conversations/{c}/turns`) never answered while the run waited for it (mcpfix,
-    /// 2026-12-04, gdb on devbox: one worker in `LivePolicy::wait_deciding`, seven parked). Here
-    /// the callback wakes a task and then waits for it, as the answer's commit waited on the POST.
+    /// Production's callback no longer blocks (`runtime_answer`); this guards the wrapper for a
+    /// callback that does. History: when the owner answered permission questions (retired
+    /// 2026-12-10) the callback waited on the record, on the run's runtime worker as it stood, so
+    /// work that worker had just woken sat in its LIFO slot (mcpfix, 2026-12-04, gdb on devbox).
+    /// Here the callback wakes a task and then waits for it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_permission_wait_does_not_strand_work_its_worker_woke() {
         let (link, _sent) = Link::wire(LOCAL, None, Arc::new(Runs::new()));

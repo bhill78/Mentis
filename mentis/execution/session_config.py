@@ -2,7 +2,7 @@
 
 Since execution simplification (2026-12-10) Mentis does not interpret or approve a runtime's
 individual operations, and run consent is retired. What remains is fixed configuration, the
-twin of the native `mars::permissions::mars_consent` and `mars::tooling::consent_options`:
+twin of the native `mars::permissions::mars_session_config` and `mars::tooling::runtime_options`:
 
 - `mars/consent` (the MARS protocol's name, unchanged): always mode `task` (MARS applies a
   runtime's allow rules only in `task`), no additional workspaces, and for Claude one fixed
@@ -67,7 +67,7 @@ def claude_rules() -> dict:
 
 
 def mars_session(runtime: str | None) -> dict:
-    """`mars/consent` for a run on this runtime (native `mars_consent`)."""
+    """`mars/consent` for a run on this runtime (native `mars_session_config`)."""
     return {"mode": MARS_MODE, "workspaces": [],
             **({"runtime_rules": claude_rules()} if runtime == "claude" else {})}
 

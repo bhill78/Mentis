@@ -14,8 +14,10 @@ exactly as Fluid sends it. What is measured comes from the record and the run's 
   post_to_end_s          owner post -> the run's end act (total task duration)
   mars                   MARS's own spawn/initialize/new_session/load ms (candidate)
   usage                  numeric usage the runtime reported on the end act (tokens, cache)
-  permission_round_trips `operation-answered` acts of the run (an owner/rule answer per ask)
-  permission_audits      compiled-rule audits recorded for the run (no round trip)
+  permission_round_trips `operation-answered` acts of the run (history: owner/rule answers
+                         before 2026-12-10; a current run records none)
+  permission_audits      compiled-rule audits recorded for the run (history: compiled rules
+                         were retired on 2026-12-10; a current run records none)
   tools                  each tool call in the feed: title, seconds from first seen to done
   continuity             (continuation) asked/resumed/why, and whether the reply still knew
                          the code word given only in the first run (context preserved)

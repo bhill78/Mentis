@@ -37,6 +37,10 @@ own.
 - **One door.** Every agent operation is checked at `/api/worker` against a grant
   (`mentis.worker.permitted`; Rust's door for what Rust owns). A capability is added as an
   operation there, never as a side route; reads stay reads.
+- **Execution.** A run executes natively under its runtime and Execution Mode; Mentis does not
+  approve a runtime's individual operations and adds no execution restriction of its own. The
+  current architecture, and what is kept only as history: `docs/execution.md`. Run consent and the
+  permission pipeline were retired (`docs/history/`); do not rebuild them.
 - **Append-only record.** Entries are never rewritten or deleted. The one exception is attested
   erasure by the owner's permanent deletion of a Conversation in Trash (and its `reapply`):
   `docs/rust/M5-erasure.md`. The triggers refuse every other UPDATE and DELETE.

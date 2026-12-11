@@ -4693,15 +4693,17 @@ class Conversations:
 
     #: Why a run's permission question stopped being asked, in words.
     LAPSE_REASONS = {
+        # Current: `retire_unconsumable` closes questions earlier releases left open.
+        "server-restarted": "the server whose run asked it stopped, and no "
+                            "run waits for it any more",
+        # Historical: written only by releases before 2026-12-10 (when the owner
+        # answered permission questions), still displayed.
         "timed-out": "it waited for an answer as long as a run may, and was "
                      "refused for want of one",
         "run-stopped": "its run was stopped while it waited",
         "run-ended": "its run ended while it waited",
-        "server-restarted": "the server whose run asked it stopped, and no "
-                            "run waits for it any more",
         "wait-failed": "the wait for its answer failed, and its run was "
                        "refused",
-        # Historical: written by releases before 2026-12-10, still displayed.
         "consent-changed": "the owner changed the run's Permission Mode while "
                            "it waited, and its request was answered under "
                            "the mode now in force",
