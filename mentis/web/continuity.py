@@ -156,8 +156,8 @@ RESUME_NOTICE = (
     "else below is as it stands NOW and replaces what you were told before: "
     "what is new since that run, what this run may do, what governs the work "
     "(sent again in full, because it may have changed), the work above yours, "
-    "the objects, posts and artifacts you may read, other work's leases in "
-    "this workspace, and the consent.")
+    "the objects, posts and artifacts you may read, and other work's leases "
+    "in this workspace.")
 
 #: A continuation's governance section (delivery correction R1; the Rust twin
 #: is `mars::prompt_text`): its heading and what it says of itself.

@@ -384,13 +384,14 @@ def children(pid: int) -> list[dict]:
 PRODUCTION_PORTS = (8760, 18760)
 #: characters that would change the meaning of a generated cmd or PowerShell line
 UNSAFE_IN_PATH = set('%"\'&^`$;|<>\n\r')
-#: env settings that hold SEVERAL absolute paths joined by `;` (Windows) -- the server splits them
-#: (`consent.rs` protected roots). Each path is checked for safety and form; the joining `;` sits
-#: inside the generated `set "NAME=..."` line's quotes, where it changes nothing.
-#: THE DELIBERATE EXCEPTION (review CR5-2): these paths are RESTRICTIONS -- places no consent reaches,
-#: read or write (`operations.protected_roots`). Naming DAY-TO-DAY's or another environment's Brain
-#: there is the point of the setting, not a place the environment holds, so its paths never make an
-#: environment production and are not counted as shared state; single value or list alike.
+#: env settings that hold SEVERAL absolute paths joined by `;` (Windows). Each path is checked for
+#: safety and form; the joining `;` sits inside the generated `set "NAME=..."` line's quotes.
+#: MENTIS_PROTECTED_PATHS IS INERT SINCE 2026-12-11: it named the protected roots of the retired run
+#: consent (`consent.rs` / `operations.protected_roots`, both deleted) and no code reads it now. It
+#: stays in the launch contract only because DAY-TO-DAY's current launch carries it and launch
+#: parity compares it; drop it here, in environments.json and in the tests when DAY-TO-DAY is next
+#: promoted. Its paths name another environment's Brain, so they never make an environment
+#: production and are not counted as shared state.
 PATH_LIST_SETTINGS = ("MENTIS_PROTECTED_PATHS",)
 
 
