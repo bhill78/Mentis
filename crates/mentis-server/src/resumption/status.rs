@@ -18,6 +18,12 @@ use mentis_record::pyjson::{self, Py};
 
 use super::{Act, Child, R, RUN_ENDS, Reading, Rec, Waiting, fwd, opt, opt_at, says};
 
+/// Historical act names (before 2026-12-10): a run cancelled to be restarted after its consent
+/// narrowed, and a restart held at the limit. Nothing records them now; they are read only so
+/// that work stopped that way still reads as it was.
+const HISTORICAL_RESTART_ASKED: &str = "execution-restart-asked";
+const HISTORICAL_RESTART_HELD: &str = "restart-held";
+
 const STARTED: &str = "execution-started";
 const RETURNED: &str = "result-returned";
 const FAILED: &str = "delivery-failed";
@@ -561,7 +567,7 @@ fn consent_stopped(
         return Ok(None);
     }
     let under = rec.children(&run.id)?;
-    if !under.iter().any(|a| a.is("execution-restart-asked"))
+    if !under.iter().any(|a| a.is(HISTORICAL_RESTART_ASKED))
         || under.iter().any(|a| a.is("execution-stop-asked"))
     {
         return Ok(None);
@@ -569,7 +575,7 @@ fn consent_stopped(
     let mut held = false;
     let parent = run.caused_by.clone().unwrap_or_default();
     for a in rec.children(&parent)? {
-        if a.is("restart-held") && a.detail_get("run")?.and_then(Py::as_str) == Some(run.id.as_str())
+        if a.is(HISTORICAL_RESTART_HELD) && a.detail_get("run")?.and_then(Py::as_str) == Some(run.id.as_str())
         {
             held = true;
         }

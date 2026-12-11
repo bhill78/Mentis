@@ -454,10 +454,10 @@ async fn request(
 
     if method == "GET"
         && shared.native_dispatch()
-        && let Some(run) = super::dispatch::consent_run(&path)
+        && let Some(run) = super::dispatch::execution_run(&path)
     {
-        let answer = super::dispatch::answer_consent_read(run, shared).await;
-        return (give(client, answer).await, "native-consent".into());
+        let answer = super::dispatch::answer_execution_read(run, shared).await;
+        return (give(client, answer).await, "native-run-execution".into());
     }
 
     if method == "POST" && shared.native_dispatch() && super::dispatch::control_path(&path) {

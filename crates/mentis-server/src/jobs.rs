@@ -229,8 +229,8 @@ pub(crate) fn submit_job(
     world: &mut World<'_>,
 ) -> R<Answer> {
     const PLACING: &str = "submit a job of this request from it";
-    // HELD ONLY ON AN EXPLICIT WORK GRANT (rev2 F1): the owner's grant on the Work is the consent
-    // to submit at all; the authority in force is re-read, never the mirror's.
+    // HELD ONLY ON AN EXPLICIT WORK GRANT (rev2 F1): the owner's grant on the Work is what allows
+    // a submission at all; the authority in force is re-read, never the mirror's.
     if !crate::turns::admitted(rec, grant, "submit_job")? {
         return Ok(refused(
             "submit_job is held only where the owner's authority on this Work names it \

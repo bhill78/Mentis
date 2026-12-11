@@ -1,8 +1,8 @@
 //! `runs.asked_with` (M1): who a run wore and how far it may go, read from the record by the run's
 //! start act, its request's lineage and the acts each request caused. Every statement is an indexed
 //! search: an act by its id, the acts one act caused, a Turn's `work-discovered` acts, an entry by
-//! its id, and the owner. Nothing is stored; nothing here is authority (the permission policy
-//! decides on the record, and this only presents what it would read).
+//! its id, and the owner. Nothing is stored; nothing here is authority: it only presents what the
+//! record says.
 //!
 //! - **Persona**: the one the run's grant carried (`detail.persona`, else `detail.authority.persona`
 //!   on its start act), else the newest assignment of its request naming one; then that Persona
@@ -11,16 +11,33 @@
 //!   the request's lineage.
 //! - **follow_up** (`operational.follow_up_for`): Task Gravity in force, the original request's,
 //!   with the owner's later words down the lineage.
-//! - **consent** (`operational.consent.of_run`): [`crate::consent`].
+//!
+//! Run consent was retired on 2026-12-10 (docs/execution.md): a run's line no longer presents one,
+//! and `consent-set` acts in the record are history only.
+
+use std::collections::HashMap;
 
 use mentis_record::{Flow, Param, ReadScope};
 
 use crate::acts::Act;
-use crate::consent::Kids;
 use crate::pyjson::{self, Py, dict};
 use crate::stored::python_says;
 use crate::working::act_by_id;
 use crate::{OpError, act_columns};
+
+/// The acts each act caused, read once per answer: `_children`, which `_recall` keeps for a reading.
+#[derive(Default)]
+pub struct Kids(HashMap<String, Vec<Act>>);
+
+impl Kids {
+    pub fn of(&mut self, scope: &mut dyn ReadScope, parent: &str) -> Result<&[Act], OpError> {
+        if !self.0.contains_key(parent) {
+            let found = crate::working::children(scope, parent)?;
+            self.0.insert(parent.to_owned(), found);
+        }
+        Ok(&self.0[parent])
+    }
+}
 
 pub(crate) static NONE: Py = Py::None;
 static EMPTY: Py = Py::Dict(Vec::new());
@@ -355,14 +372,7 @@ pub(crate) fn follow_up_for(
     Ok(eff)
 }
 
-/// `consent.of_request(cv, expectation)`: the consent one request's work stands under.
-pub fn request_consent(scope: &mut dyn ReadScope, expectation: &str) -> Result<Py, OpError> {
-    let lineage = lineage(scope, expectation)?;
-    let owner = crate::window::classify::owner_of(scope)?;
-    crate::consent::of_request_dict(scope, &mut Kids::default(), &lineage, owner.as_deref())
-}
-
-/// `asked_with(cv, start)`: the run's Persona, Task Gravity and consent, from the record. `start`
+/// `asked_with(cv, start)`: the run's Persona and Task Gravity, from the record. `start`
 /// is the run's start act.
 pub fn asked_with(scope: &mut dyn ReadScope, start: &Act) -> Result<Py, OpError> {
     asked_with_reading(scope, &mut Kids::default(), start)
@@ -388,17 +398,11 @@ pub fn asked_with_reading(
     let generation = generation(scope, &lineage)?;
     let owner = crate::window::classify::owner_of(scope)?;
     let follow_up = follow_up_for(scope, kids, &lineage, owner.as_deref())?;
-    let consent = if start.id.is_empty() {
-        Py::None
-    } else {
-        crate::consent::of_run(scope, kids, start, &lineage, owner.as_deref())?
-    };
     Ok(dict([
         ("persona", persona),
         ("persona_name", name),
         ("persona_from", from),
         ("follow_up", follow_up),
         ("generation", Py::int(generation)),
-        ("consent", consent),
     ]))
 }

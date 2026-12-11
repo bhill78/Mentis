@@ -36,6 +36,11 @@ use crate::session_work::{
 };
 use crate::turns::{EXPECTATION, World, act, say, who};
 
+/// Historical act names (before 2026-12-10): a run cancelled to be restarted after its consent
+/// narrowed, and a restart held at the limit. Nothing records them now; they are read only so
+/// that work stopped that way still reads as it was.
+const HISTORICAL_RESTART_ASKED: &str = "execution-restart-asked";
+
 const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
 const CLAIMED: &str = "outcome-claimed";
 pub(crate) const PENDING: &str = "outcome-pending";
@@ -1366,7 +1371,7 @@ fn native_child_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<(String, Op
     }
     if end.is(FAILED) {
         let under = rec.children(&start.id)?;
-        if under.iter().any(|act| act.is("execution-restart-asked"))
+        if under.iter().any(|act| act.is(HISTORICAL_RESTART_ASKED))
             && !under.iter().any(|act| act.is("execution-stop-asked"))
         {
             return Ok(("interrupted".into(), Some(end)));

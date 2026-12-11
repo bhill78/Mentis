@@ -12,7 +12,7 @@
 //! ("not available"), never silently.
 //!
 //! Nothing here grants anything: what is read is told to the run as quoted data, and every
-//! operation, consent, reach and execution mode still comes only from the grant machinery.
+//! operation, reach and execution mode still comes only from the grant machinery.
 
 use std::collections::HashSet;
 

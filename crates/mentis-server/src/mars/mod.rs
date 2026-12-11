@@ -73,7 +73,6 @@ pub mod reply;
 pub mod run_reply;
 pub mod runs;
 pub mod selection;
-pub mod stale;
 pub mod start;
 pub mod stop;
 pub mod tooling;

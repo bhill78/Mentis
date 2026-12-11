@@ -1,9 +1,9 @@
-//! What one run can actually do, said once, and the consent facts MARS is given for it.
+//! What one run can actually do, said once, and the native runtime options MARS is given for it.
 //!
-//! The native reading of `mentis/execution/tooling.py` (`effective`, `render`) and of the
-//! consent options `mentis/web/permissions.py` `runtime_options` sends: the same record, the
-//! same words and the same options, decided by the runtime's capability contract and never by
-//! its name. Nothing here permits anything.
+//! The native reading of `mentis/execution/tooling.py` (`effective`, `render`), and the runtime
+//! options a run's session is opened with (the secret-file exact-path deny and a pre-turn
+//! runtime's shell and MCP allowance): decided by the runtime's capability contract and never by
+//! its name. Nothing here permits anything (docs/execution.md).
 
 use std::path::{Path, PathBuf};
 
@@ -52,7 +52,7 @@ pub struct Discipline {
     pub tools: Vec<Value>,
 }
 
-/// The facts of one run that its tooling block and consent options are read from.
+/// The facts of one run that its tooling block and runtime options are read from.
 #[derive(Clone, Debug)]
 pub struct Facts {
     /// The runtime as MARS names it.
@@ -60,8 +60,6 @@ pub struct Facts {
     pub workspace: String,
     pub mcp_servers: Vec<Value>,
     pub requested_model: Option<String>,
-    /// `operational.consent.of_run`'s answer for the run, as JSON.
-    pub consent: Value,
     /// The backend's raw contract, as MARS declared it.
     pub contract: Option<Value>,
     /// The start's recorded execution mode.
@@ -76,7 +74,7 @@ pub struct Facts {
 /// What MARS is told for the run's native runtime options (secret-file deny and pre-turn
 /// shell/MCP rules), and what the tooling block says of it.
 #[derive(Clone, Debug, Default)]
-pub struct ConsentOptions {
+pub struct RuntimeOptions {
     /// Members added to `mars/options`.
     pub options: Map<String, Value>,
     /// For a run on another node that needs the secret-file read deny: what the node is asked
@@ -126,22 +124,18 @@ fn strings(value: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-fn consent_given(consent: &Value) -> bool {
-    consent.is_object() && text(consent, "source") != "none"
-}
-
 /// The owner selected unrestricted host execution for this run.
 fn host_requested(facts: &Facts) -> bool {
     text(&facts.execution_mode, "requested") == UNRESTRICTED_HOST
 }
 
-/// Native runtime options for this run (secret-file exact-path deny and pre-turn shell/MCP
-/// allowance), without the execution mode, which the start already sends. Mentis does not route
-/// sandbox escalations back to itself or narrow pre-turn shell access by Permission Mode.
-pub fn consent_options(facts: &Facts) -> ConsentOptions {
-    let mut out = ConsentOptions {
+/// Native runtime options for this run (secret-file exact-path deny over its workspace and
+/// pre-turn shell/MCP allowance), without the execution mode, which the start already sends.
+/// Mentis does not route sandbox escalations back to itself or narrow pre-turn shell access.
+pub fn runtime_options(facts: &Facts) -> RuntimeOptions {
+    let mut out = RuntimeOptions {
         secrets_refused_all: true,
-        ..ConsentOptions::default()
+        ..RuntimeOptions::default()
     };
     if host_requested(facts) {
         return out;
@@ -152,11 +146,9 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
     if !(pre_turn || deny_key.is_some()) {
         return out;
     }
-    let consent = &facts.consent;
     if let Some(key) = deny_key {
+        let roots = vec![facts.workspace.clone()];
         if facts.local {
-            let mut roots = vec![facts.workspace.clone()];
-            roots.extend(strings(consent, "workspaces"));
             let (paths, complete) = exact_secret_deny(&roots, MAX_ENTRIES);
             out.secrets_refused = paths.len();
             out.secrets_refused_all = complete;
@@ -166,8 +158,6 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
         } else {
             // THE NODE'S OWN FILES: it walks them and adds the deny to the options it hands
             // its MARS, before the session opens. Until it says so nothing is claimed refused.
-            let mut roots = vec![facts.workspace.clone()];
-            roots.extend(strings(consent, "workspaces"));
             out.node_deny = Some(json!({"option": key, "roots": roots}));
             out.secrets_refused_all = false;
         }
@@ -179,7 +169,7 @@ pub fn consent_options(facts: &Facts) -> ConsentOptions {
     out
 }
 
-impl ConsentOptions {
+impl RuntimeOptions {
     /// What the node reports it applied (`NODE_DENY_META` on the opened session). A node that was
     /// asked and says nothing has not applied it: the run must not be sent its prompt.
     pub fn applied_on_node(&mut self, report: Option<&Value>) -> Result<(), String> {
@@ -207,10 +197,8 @@ impl ConsentOptions {
 
 /// Why this run may not start on its node: it needs the secret-file read deny and the node does
 /// not say it can apply it. A run on another node never has weaker protection than a local one.
-pub fn node_cannot_deny(facts: &Facts, consent: &Value, node_denies: bool) -> Option<String> {
-    let mut facts = facts.clone();
-    facts.consent = consent.clone();
-    (!facts.local && !node_denies && consent_options(&facts).node_deny.is_some()).then(|| {
+pub fn node_cannot_deny(facts: &Facts, node_denies: bool) -> Option<String> {
+    (!facts.local && !node_denies && runtime_options(facts).node_deny.is_some()).then(|| {
         format!(
             "runtime {} is refused secret files by exact path on this server, and the chosen execution node cannot compute that deny for its own workspace (its Mentis build predates it); the run was not started without the protection",
             facts.backend
@@ -273,7 +261,7 @@ fn sorted_names<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<String> {
 
 /// `tooling.effective`: MARS's report for the session joined with what Mentis declares for the
 /// run. `meta` is `_meta["mars/tooling"]` with `mars/mcp` laid over it, as the dispatcher does.
-pub fn effective(meta: Option<&Value>, facts: &Facts, options: &ConsentOptions) -> Value {
+pub fn effective(meta: Option<&Value>, facts: &Facts, options: &RuntimeOptions) -> Value {
     let empty = json!({});
     let m = meta.filter(|value| value.is_object()).unwrap_or(&empty);
     let reported = truthy(m);
@@ -375,16 +363,6 @@ pub fn effective(meta: Option<&Value>, facts: &Facts, options: &ConsentOptions) 
             .cloned()
             .collect()
     };
-    let consent = if consent_given(&facts.consent) {
-        json!({
-            "mode": member(&facts.consent, "mode"),
-            "label": member(&facts.consent, "label"),
-            "workspaces": member(&facts.consent, "workspaces"),
-            "categories": member(&facts.consent, "categories"),
-        })
-    } else {
-        json!({"mode": "ask"})
-    };
     let mode = &facts.execution_mode;
     let execution_mode = if truthy(mode) {
         let applied = member(m, "sandbox").is_object()
@@ -422,7 +400,6 @@ pub fn effective(meta: Option<&Value>, facts: &Facts, options: &ConsentOptions) 
             not_reported(why)
         },
         "limitations": strings_of("limitations"),
-        "consent": consent,
         "reported_by_mars": reported,
         "permission_enforcement": enforcement_kind(facts.contract.as_ref()),
         "secrets_refused": options.secrets_refused,
@@ -942,13 +919,12 @@ fn exact_secret_deny(roots: &[String], limit: usize) -> (Vec<String>, bool) {
 mod tests {
     use super::*;
 
-    fn facts(contract: Value, consent: Value) -> Facts {
+    fn facts(contract: Value) -> Facts {
         Facts {
             backend: "agy".into(),
             workspace: "/nowhere".into(),
             mcp_servers: vec![json!({"name": "mentis"})],
             requested_model: None,
-            consent,
             contract: Some(contract),
             execution_mode: Value::Null,
             disciplines: Vec::new(),
@@ -965,25 +941,11 @@ mod tests {
         json!({"capabilities": {"permission_enforcement": held}})
     }
 
-    fn consent(mode: &str, categories: &[&str]) -> Value {
-        json!({"mode": mode, "categories": categories, "workspaces": [], "source": "request",
-               "label": mode})
-    }
-
     #[test]
-    fn a_pre_turn_runtime_always_gets_sandboxed_shell_and_given_mcp_regardless_of_mode() {
-        let contract = enforcement("pre-turn", json!({}));
-        for mode in ["ask", "task", "deny", "all"] {
-            let opts = consent_options(&facts(contract.clone(), consent(mode, &["read"])));
-            assert_eq!(opts.options["allow"], json!(["command(*)"]), "{mode}");
-            assert_eq!(opts.options["allow_given_mcp"], json!(true), "{mode}");
-        }
-        let none = consent_options(&facts(
-            contract,
-            json!({"mode": "ask", "categories": [], "source": "none"}),
-        ));
-        assert_eq!(none.options["allow"], json!(["command(*)"]));
-        assert_eq!(none.options["allow_given_mcp"], json!(true));
+    fn a_pre_turn_runtime_always_gets_its_shell_and_given_mcp() {
+        let opts = runtime_options(&facts(enforcement("pre-turn", json!({}))));
+        assert_eq!(opts.options["allow"], json!(["command(*)"]));
+        assert_eq!(opts.options["allow_given_mcp"], json!(true));
     }
 
     #[test]
@@ -992,8 +954,8 @@ mod tests {
             "sandbox+runtime-reviewer",
             json!({"client_review": {"options": {"escalations": "client"}}}),
         );
-        let given = facts(contract.clone(), consent("task", &["read"]));
-        let options = consent_options(&given);
+        let given = facts(contract.clone());
+        let options = runtime_options(&given);
         assert!(
             !options.options.contains_key("escalations"),
             "Mentis must not route Codex escalations back to itself: {:?}",
@@ -1003,15 +965,15 @@ mod tests {
         assert!(told.contains("decided by your runtime's own reviewer, not by Mentis"));
         assert!(!told.contains("that request is asked of Mentis"));
         assert!(told.contains("Never stop processes by name"));
-        let mut host = facts(contract, consent("task", &["read"]));
+        let mut host = facts(contract);
         host.execution_mode = json!({"requested": "unrestricted-host"});
-        assert!(consent_options(&host).options.is_empty());
+        assert!(runtime_options(&host).options.is_empty());
     }
 
     #[test]
     fn claude_host_default_states_host_execution_and_keeps_secret_read_refusal() {
         let contract = enforcement("forwarded+runtime-rules", json!({}));
-        let mut claude = facts(contract, consent("all", &[]));
+        let mut claude = facts(contract);
         claude.backend = "claude".into();
         claude.execution_mode = json!({
             "requested": null,
@@ -1019,7 +981,7 @@ mod tests {
             "source": "runtime-default",
             "isolation": "host",
         });
-        let options = consent_options(&claude);
+        let options = runtime_options(&claude);
         let told = render(&effective(None, &claude, &options), &claude);
         assert!(told.contains("runs directly on the host"), "{told}");
         assert!(!told.contains("chosen by the owner for this request"), "{told}");
@@ -1047,9 +1009,9 @@ mod tests {
             "pre-turn",
             json!({"secret_read_deny": {"option": "deny_read"}}),
         );
-        let mut here = facts(contract.clone(), consent("ask", &[]));
+        let mut here = facts(contract.clone());
         here.workspace = root.to_string_lossy().into_owned();
-        let options = consent_options(&here);
+        let options = runtime_options(&here);
         let denied: Vec<String> = options.options["deny_read"]
             .as_array()
             .unwrap()
@@ -1063,17 +1025,10 @@ mod tests {
         let told = render(&effective(None, &here, &options), &here);
         assert!(told.contains("3 file(s) in your workspaces named as secrets"));
         assert!(told.contains("Not every such file could be listed"));
-        let mut all = facts(contract.clone(), consent("all", &[]));
-        all.workspace = root.to_string_lossy().into_owned();
-        assert_eq!(
-            consent_options(&all).options["deny_read"],
-            consent_options(&here).options["deny_read"],
-            "secret-file exact-path deny holds in every mode, including legacy all"
-        );
         // On another node nothing is walked here: the node is asked, over the same roots.
         let mut elsewhere = here.clone();
         elsewhere.local = false;
-        let mut options = consent_options(&elsewhere);
+        let mut options = runtime_options(&elsewhere);
         assert!(!options.options.contains_key("deny_read"));
         assert_eq!(options.secrets_refused, 0);
         let asked = options.node_deny.clone().unwrap();
@@ -1089,7 +1044,7 @@ mod tests {
         assert_eq!(meta["mars/options"]["model"], "m");
         assert_eq!(
             meta["mars/options"]["deny_read"],
-            consent_options(&here).options["deny_read"]
+            runtime_options(&here).options["deny_read"]
         );
         assert_eq!(
             report,
@@ -1106,19 +1061,17 @@ mod tests {
         options.applied_on_node(Some(&report)).unwrap();
         let told = render(&effective(None, &elsewhere, &options), &elsewhere);
         assert!(told.contains("3 file(s) in your workspaces named as secrets"));
-        // A node that cannot compute it is refused in every non-host mode (including legacy all).
-        let ask = json!({"mode": "ask", "source": "none", "workspaces": []});
+        // A node that cannot compute it is refused unless the run is on the host.
         assert!(
-            node_cannot_deny(&elsewhere, &ask, false)
+            node_cannot_deny(&elsewhere, false)
                 .unwrap()
                 .contains("was not started without the protection")
         );
-        assert!(node_cannot_deny(&elsewhere, &ask, true).is_none());
-        assert!(node_cannot_deny(&here, &ask, false).is_none());
-        assert!(node_cannot_deny(&elsewhere, &consent("all", &[]), false).is_some());
+        assert!(node_cannot_deny(&elsewhere, true).is_none());
+        assert!(node_cannot_deny(&here, false).is_none());
         let mut host_elsewhere = elsewhere.clone();
         host_elsewhere.execution_mode = json!({"requested": "unrestricted-host"});
-        assert!(node_cannot_deny(&host_elsewhere, &ask, false).is_none());
+        assert!(node_cannot_deny(&host_elsewhere, false).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

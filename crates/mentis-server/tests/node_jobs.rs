@@ -273,19 +273,6 @@ impl Brain {
         );
     }
 
-    /// The owner sets the request's consent (`consent-set`, task scope).
-    fn consent(&self, ids: &Value, n: u32, consent: Value) {
-        let exp = ids["runs"]["r1"]["exp"].as_str().unwrap();
-        let owner = ids["owner"].as_str().unwrap();
-        self.append(
-            &format!("opr-nj-consent-{n}"),
-            owner,
-            "consent-set",
-            exp,
-            json!({"scope": "task", "consent": consent}),
-        );
-    }
-
     fn report(&self, operation: &str, end: JobEnd) -> (Value, bool) {
         let operation = operation.to_owned();
         let reported = self
@@ -314,7 +301,6 @@ fn a_job_is_armed_by_its_carrier_and_reported_once_by_this_server() {
     let brain = Brain::open(&root);
     let grant = r1(&ids);
     brain.grant_jobs(&ids);
-    brain.consent(&ids, 1, json!({"mode": "task"}));
 
     // Submitted: armed on the request the run carries, the job normalized and handed to the door.
     let answer = brain.op(&grant, "submit_job", submitted(&ids, "nj1"));
@@ -446,11 +432,10 @@ fn a_job_is_armed_by_its_carrier_and_reported_once_by_this_server() {
 }
 
 /// Only a Work whose authority names `submit_job` may submit a node job; once granted, jobs
-/// queue directly without per-step shell judging or owner-permission holds, regardless of any
-/// recorded consent mode.
+/// queue directly without per-step shell judging or owner-permission holds.
 #[test]
 fn a_job_needs_the_work_s_grant_and_queues_without_step_judging() {
-    let (root, ids) = seeded("consent");
+    let (root, ids) = seeded("granted");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
     let job = |key: &str, argv: Value, env: Value| {
@@ -476,28 +461,15 @@ fn a_job_needs_the_work_s_grant_and_queues_without_step_judging() {
     assert!(acts(&root, "detached-armed").is_empty());
     brain.grant_jobs(&ids);
 
-    // Once granted, jobs arm and queue immediately under ask, task, and deny consent without
-    // opening permission questions or holding for the owner.
+    // Once granted, jobs arm and queue immediately, whatever their steps, without opening
+    // permission questions or holding for the owner.
     let mut armed_count = 0usize;
-    for (key, mode, argv, env) in [
-        ("c2", None, inside(), json!({})),
-        ("c3", Some("task"), inside(), json!({"RUST_BACKTRACE": "1"})),
-        (
-            "c4",
-            Some("task"),
-            json!(["curl", "https://example.com/x", "-o", "x"]),
-            json!({}),
-        ),
-        (
-            "c5",
-            Some("deny"),
-            json!(["cargo", "test", "--all"]),
-            json!({"CUSTOM_ENV": "1"}),
-        ),
+    for (key, argv, env) in [
+        ("c2", inside(), json!({})),
+        ("c3", inside(), json!({"RUST_BACKTRACE": "1"})),
+        ("c4", json!(["curl", "https://example.com/x", "-o", "x"]), json!({})),
+        ("c5", json!(["cargo", "test", "--all"]), json!({"CUSTOM_ENV": "1"})),
     ] {
-        if let Some(m) = mode {
-            brain.consent(&ids, (armed_count + 1) as u32, json!({"mode": m}));
-        }
         let ans = brain.op(&grant, "submit_job", job(key, argv.clone(), env.clone()));
         assert_eq!(ans["status"], 200, "{key} {argv} {env}: {ans}");
         assert!(ans["body"].get("held_for_owner").is_none(), "{ans}");
@@ -518,8 +490,6 @@ fn a_job_no_node_could_ever_take_opens_no_owner_question() {
     let brain = Brain::open(&root);
     let grant = r1(&ids);
     brain.grant_jobs(&ids);
-    // No consent recorded for this request: ordinary steps would ask the owner (as the held test
-    // above shows for the same steps) if the job ever reached that judgement.
     let forms = |root: &Path| acts(root, "decision-form").len();
     let armed_count = |root: &Path| acts(root, "detached-armed").len();
     let seeded_forms = forms(&root);
@@ -619,12 +589,10 @@ fn a_job_no_node_could_ever_take_opens_no_owner_question() {
 /// that was pointless at submission can never become a bypass by a later catalogue change.
 #[test]
 fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_later() {
-    let (root, ids) = seeded("sticky-consent");
+    let (root, ids) = seeded("sticky-unplaceable");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
     brain.grant_jobs(&ids);
-    // No consent recorded: this destructive step would ask the owner (as the held test above
-    // shows for the same kind of step) if the job ever reached that judgement.
     let forms = |root: &Path| acts(root, "decision-form").len();
     let seeded_forms = forms(&root);
 
@@ -675,7 +643,7 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
     ];
     assert!(
         decide_time_nodes[1].could_take(&body["job"]).is_ok(),
-        "the newcomer could now take the job, were its consent ever judged"
+        "the newcomer could now take the job"
     );
     let scheduler = mentis_server::front::jobs::Jobs::default();
     scheduler.enqueue_for(
@@ -705,15 +673,13 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
 /// B4a (demoE probe P3): a Work whose authority names only `submit_job` holds no `respond`, so
 /// its run can author no promise post to arm from. Without an `arming_post` the job is armed on
 /// the request the run carries, under that request's own post, where its report lands. What
-/// is named is still checked (never another request's post), and the grant and per-step consent
-/// stay as they were.
+/// is named is still checked (never another request's post), and the grant stays as it was.
 #[test]
 fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     let (root, ids) = seeded("unnamed");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
     brain.grant_operations(&ids, json!(["submit_job"]));
-    brain.consent(&ids, 1, json!({"mode": "task"}));
     let unnamed = |key: &str| {
         let mut job = submitted(&ids, key);
         job.as_object_mut().unwrap().remove("arming_post");

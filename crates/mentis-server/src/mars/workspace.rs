@@ -30,16 +30,12 @@ pub fn resolve(
 
 /// What a checked directory is, for the reason a node does not hold it.
 pub const REPOSITORY: &str = "repository directory";
-/// A directory the request's consent approves (distaccept F9).
-pub const CONSENT_WORKSPACE: &str = "consent workspace";
 
-/// Whether `offer`'s node holds the directory `declared` (`what` it is: [`REPOSITORY`] or
-/// [`CONSENT_WORKSPACE`]), by the same checks
-/// [`resolve`] applies once that node is selected: here, an existing absolute directory; on a
-/// linked node, a path within a workspace root the node declared. Selection uses it so a request
+/// Whether `offer`'s node holds the directory `declared` (`what` it is: [`REPOSITORY`]), by the
+/// same checks [`resolve`] applies once that node is selected: here, an existing absolute
+/// directory; on a linked node, a path within a workspace root the node declared. Selection uses it so a request
 /// that declares its repository is placed only on a node that holds it (accept6 D5), never on one
-/// where the start is then refused. A consent workspace is checked the same way: the node's MARS
-/// refuses a session whose consent names a directory it does not have (distaccept F9).
+/// where the start is then refused.
 pub fn holds(offer: &NodeOffer, declared: &str, what: &str) -> Result<(), String> {
     if offer.node == LOCAL {
         local(Path::new(declared), what).map(|_| ())

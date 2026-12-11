@@ -213,7 +213,6 @@ pub fn decide(
     previous: Previous,
     resumed_from: bool,
     workspace: &str,
-    directories: &[String],
 ) -> Result<Decision, String> {
     let participant = start.actor.clone();
     let backend = start.runtime.clone();
@@ -228,7 +227,6 @@ pub fn decide(
         &conversation,
         detail,
         workspace,
-        directories,
     )?;
     let mut asked = false;
     let decided = if !resumed_from {
@@ -364,7 +362,6 @@ fn basis(
     conversation: &str,
     detail: &Py,
     workspace: &str,
-    directories: &[String],
 ) -> Result<Py, String> {
     let admission = detail
         .get("dispatch_admission")
@@ -413,7 +410,6 @@ fn basis(
         .or_else(|| detail.get("selected_model"))
         .cloned()
         .unwrap_or(Py::None);
-    let directories = sorted_strings(directories.iter().map(|path| normalized(path)));
     let authority = pyjson::dict([
         ("scope", authority.get("scope").cloned().unwrap_or(Py::None)),
         ("organising", sorted_py_strings(authority.get("organising"))),
@@ -458,7 +454,6 @@ fn basis(
         ("model".into(), model),
         ("context".into(), Py::str(context)),
         ("workspace".into(), Py::str(normalized(workspace))),
-        ("directories".into(), Py::List(directories)),
         ("authority".into(), Py::str(signature(&authority))),
         ("workflow".into(), Py::str(signature(&workflow))),
     ];
@@ -474,7 +469,6 @@ fn mismatch(held: &Py, now: &Py) -> Option<&'static str> {
         ("backend", "a different runtime"),
         ("model", "a different model"),
         ("workspace", "a different workspace"),
-        ("directories", "different additional directories"),
         ("context", "the governing material changed"),
         ("managed_context", "the managed request context changed"),
         ("workflow", "the Workflow changed"),
@@ -588,10 +582,6 @@ mod tests {
         }
     }
 
-    fn directories() -> Vec<String> {
-        vec!["C:\\Work\\Repo".into()]
-    }
-
     #[test]
     fn matching_continuation_prefers_and_sends_only_the_recorded_token() {
         let mut first = start();
@@ -601,12 +591,14 @@ mod tests {
             Previous::default(),
             false,
             "C:\\Work\\Repo",
-            &directories(),
         )
         .unwrap();
         let mut held = initial.basis;
         held.set("token", Py::str("opaque-token"));
         held.set("supported", Py::Bool(true));
+        // A basis recorded before 2026-12-10 also named the run's additional directories (from
+        // its retired consent); they are no longer compared, so such a session still resumes.
+        held.set("directories", Py::List(vec![Py::str("c:/work/repo")]));
         let previous = Previous {
             placement: Some(Placement {
                 node: "devbox".into(),
@@ -624,7 +616,6 @@ mod tests {
             previous,
             true,
             "C:\\Work\\Repo",
-            &directories(),
         )
         .unwrap();
         assert!(decision.asked);
@@ -636,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_directories_force_fresh_and_end_evidence_reports_mars_truth() {
+    fn a_changed_workspace_forces_fresh_and_end_evidence_reports_mars_truth() {
         let mut first = start();
         let initial = decide(
             &mut first,
@@ -644,7 +635,6 @@ mod tests {
             Previous::default(),
             false,
             "C:\\Work\\Repo",
-            &directories(),
         )
         .unwrap();
         let mut held = initial.basis.clone();
@@ -654,8 +644,6 @@ mod tests {
             held: Some(held),
             why: String::new(),
         };
-        let mut narrowed = directories();
-        narrowed.push("C:\\Work\\Other".into());
         let mut continued = start();
         let mut meta = Map::new();
         let fresh = decide(
@@ -663,13 +651,12 @@ mod tests {
             &mut meta,
             previous,
             true,
-            "C:\\Work\\Repo",
-            &narrowed,
+            "C:\\Work\\Other",
         )
         .unwrap();
         assert!(!fresh.asked);
         assert!(meta.get("mars/resume").is_none());
-        assert_eq!(fresh.decided, "fresh session: different additional directories");
+        assert_eq!(fresh.decided, "fresh session: a different workspace");
 
         let asked = Decision {
             basis: initial.basis,

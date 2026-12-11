@@ -286,7 +286,7 @@ struct Queued {
     tries: u32,
     /// Why this job was already known unplaceable at submission (F-L2-R1): decided once, there,
     /// and never re-judged against a later catalogue, in either direction -- a node that connects
-    /// afterward can never start a job whose consent was never judged against it.
+    /// afterward can never start a job that was refused as unplaceable.
     forced_unplaceable: Option<String>,
 }
 
@@ -362,8 +362,7 @@ pub(crate) fn gone_words(node: &str, gone_at: Option<f64>, now: f64) -> String {
 
 /// The nodes `shared`'s linked MARS catalogue declares for jobs now, computed synchronously (no
 /// two-phase round trip, unlike `offers`/`NEEDS_OFFERS`): the door's basis for telling an
-/// unplaceable `submit_job` apart from one that needs the owner's consent, before any question is
-/// opened (`crate::jobs::submit_job`).
+/// unplaceable `submit_job` at submission (`crate::jobs::submit_job`).
 pub(crate) fn linked_node_jobs(shared: &super::Shared) -> Vec<NodeJobs> {
     nodes_of(&shared.mars)
 }

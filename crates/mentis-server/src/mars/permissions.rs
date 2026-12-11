@@ -1,14 +1,16 @@
-//! What a native run's runtime is told about its permissions, and the answer to a runtime's own
-//! permission request.
+//! What a native run's runtime is told when its session opens, and the answer to a runtime's own
+//! permission request (docs/execution.md).
 //!
-//! Since execution simplification (2026-12-10) Mentis does not interpret or approve a runtime's
-//! individual operations. A Claude session is opened with one fixed rule set (its native tools and
-//! Mentis's tools allowed, the hard secret files refused to its file tools); a request that still
-//! reaches Mentis is allowed once from the options the runtime offered ([`runtime_answer`]).
-//! Permission questions earlier releases left open are closed at startup
-//! ([`retire_unconsumable`]); the run's consent still supplies its additional workspaces.
-
-use std::path::Path;
+//! Mentis does not interpret or approve a runtime's individual operations (execution
+//! simplification, 2026-12-10). What stays here is necessary compatibility:
+//!
+//! - [`mars_session_config`]: the session configuration MARS is sent under its `mars/consent`
+//!   member (a MARS protocol name): mode `task`, which is the only mode in which MARS applies rules,
+//!   no additional workspaces, and for Claude the one fixed rule set ([`claude_rules`]: its native
+//!   tools and Mentis's tools allowed, the hard secret files refused to its file tools);
+//! - [`runtime_answer`]: the neutral answer to a runtime's own ACP permission request, chosen from
+//!   the options the runtime offered;
+//! - [`retire_unconsumable`]: closes permission questions earlier releases left open.
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, WriteError, Writer};
@@ -17,10 +19,9 @@ use serde_json::{Value, json};
 
 use super::PermissionDecision;
 
-pub const ASK: &str = "ask";
-pub const TASK: &str = "task";
-pub const DENY: &str = "deny";
-pub const ALL: &str = "all";
+/// The mode MARS is told: the one in which it applies the session's rules (MARS
+/// `consent::effective_rules`). A wire value of the MARS protocol, not a Mentis permission mode.
+const MARS_RULES_MODE: &str = "task";
 
 const ALL_TOOLS: [&str; 12] = [
     "Bash",
@@ -61,15 +62,6 @@ pub(super) const HARD_SECRET_GLOBS: [&str; 22] = [
     "credentials.json",
     "auth.json",
 ];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Consent {
-    pub mode: String,
-    pub workspaces: Vec<String>,
-    pub categories: Vec<String>,
-    pub tools: Vec<String>,
-    pub research: bool,
-}
 
 /// At server start, close permission questions whose asking callback died with the previous
 /// process. The read of "still open" and every lapse append share one writer transaction, so an
@@ -167,135 +159,33 @@ fn permission_id() -> Result<String, WriteError> {
     ))
 }
 
-impl Consent {
-    pub fn ask() -> Self {
-        Self {
-            mode: ASK.into(),
-            workspaces: Vec::new(),
-            categories: vec![
-                "read".into(),
-                "edit".into(),
-                "test".into(),
-                "build".into(),
-                "run".into(),
-                "git".into(),
-            ],
-            tools: Vec::new(),
-            research: false,
-        }
-    }
-
-    pub(crate) fn from_projection(value: Option<&Py>) -> Result<Self, String> {
-        let value = value.ok_or("the run has no durable consent projection")?;
-        let Py::Dict(fields) = value else {
-            return Err("the run's durable consent is not an object".into());
-        };
-        let get = |name: &str| {
-            fields
-                .iter()
-                .find(|(held, _)| held == name)
-                .map(|(_, value)| value)
-        };
-        let mode = get("mode")
-            .and_then(Py::as_str)
-            .filter(|mode| matches!(*mode, ASK | TASK | DENY | ALL))
-            .ok_or("the run's durable consent has an unknown mode")?
-            .to_owned();
-        let strings = |name: &str| -> Result<Vec<String>, String> {
-            get(name)
-                .and_then(Py::as_list)
-                .ok_or_else(|| format!("the run's durable consent {name} is not a list"))?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            format!("the run's durable consent {name} has a non-name value")
-                        })
-                })
-                .collect()
-        };
-        Ok(Self {
-            mode,
-            workspaces: strings("workspaces")?,
-            categories: strings("categories")?,
-            tools: strings("tools")?,
-            research: get("research")
-                .and_then(|research| research.get("authorized"))
-                .is_some_and(Py::truthy),
-        })
-    }
-}
-
-/// Project consent for the exact proposed start before MARS opens. The start transaction rechecks
-/// the request and live callbacks project again after commit; this snapshot only compiles the
-/// runtime's initial fail-closed rules and is never authority for the durable start.
-pub fn initial_consent(writer: &Writer, start: &ActRecord) -> Result<(Consent, Py), String> {
-    let start = mentis_ops::acts::Act::proposed(start);
-    writer
-        .run(move |tx| {
-            let mut scope = crate::artifacts::InTxn { tx, n: 0 };
-            let asked = mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| {
-                WriteError::Refused {
-                    detail: format!("initial consent could not be projected: {error}"),
-                }
-            })?;
-            let projection = asked
-                .get("consent")
-                .cloned()
-                .ok_or_else(|| WriteError::Refused {
-                    detail: "the proposed run has no consent projection".into(),
-                })?;
-            let consent = Consent::from_projection(Some(&projection))
-                .map_err(|detail| WriteError::Refused { detail })?;
-            Ok((consent, projection))
-        })
-        .map_err(|error| format!("initial durable consent is unavailable: {error}"))
-}
-
-pub fn mars_consent(consent: &Consent, workspace: &Path, runtime: &str) -> Value {
-    let here = consent_path_key(workspace);
-    let workspaces = consent
-        .workspaces
-        .iter()
-        .filter(|path| consent_path_key(Path::new(path)) != here)
-        .cloned()
-        .collect::<Vec<_>>();
+/// The session configuration MARS is sent for a native run, under its `mars/consent` member.
+/// Rules are compiled for Claude only, the runtime MARS applies them to.
+pub fn mars_session_config(runtime: &str) -> Value {
     let mut value = json!({
-        // Always `task`: MARS applies the allow rules only in `task` (`consent::effective_rules`),
-        // and a runtime that asks is answered by [`runtime_answer`], never by the owner.
-        "mode": TASK,
-        "workspaces": workspaces,
+        // Always `task`: MARS applies the allow rules only in `task`, and a runtime that asks is
+        // answered by [`runtime_answer`], never by the owner.
+        "mode": MARS_RULES_MODE,
+        // A run's reach is its working directory and its Execution Mode: Mentis names no
+        // additional workspaces.
+        "workspaces": [],
     });
     if runtime == "claude" {
-        value.as_object_mut().expect("built as an object").insert(
-            "runtime_rules".into(),
-            compile_runtime_rules(consent).as_json(),
-        );
+        value
+            .as_object_mut()
+            .expect("built as an object")
+            .insert("runtime_rules".into(), claude_rules().as_json());
     }
     value
-}
-
-fn consent_path_key(path: &Path) -> String {
-    let value = path.to_string_lossy().replace('\\', "/");
-    let value = value.trim_end_matches('/');
-    if cfg!(windows) {
-        value.to_lowercase()
-    } else {
-        value.to_owned()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeRules {
     pub allow: Vec<String>,
-    /// MARS applies these as runtime ask rules. They prevent a runtime's own defaults or settings
-    /// from bypassing the server decision.
+    /// MARS's ask rules: always empty (nothing is sent to be asked), kept because the MARS
+    /// protocol carries the member.
     pub deny: Vec<String>,
-    /// Claude's own hard refusal list. Owner approval deliberately cannot expose these through its
-    /// Read/Grep/Glob tools; the documented shell-read path still reaches Mentis.
+    /// Claude's own hard refusal list: its Read/Grep/Glob tools refuse these secret files natively.
     pub refuse: Vec<String>,
 }
 
@@ -305,12 +195,11 @@ impl RuntimeRules {
     }
 }
 
-/// The rules a Claude session is opened with (execution simplification, 2026-12-10): Claude's
-/// native tools and Mentis's own tools run without a per-call question, whatever the run's
-/// Permission Mode was; its Read/Grep/Glob tools keep refusing the hard secret files natively.
-/// Mentis no longer compiles a mode into ask rules: commands are not interpreted or approved per
-/// call. Mentis operations stay governed by the run's grant, on the server.
-pub fn compile_runtime_rules(_consent: &Consent) -> RuntimeRules {
+/// The rules a Claude session is opened with: Claude's native tools and Mentis's own tools run
+/// without a per-call question; its Read/Grep/Glob tools keep refusing the hard secret files
+/// natively. Commands are not interpreted or approved per call. Mentis operations stay governed by
+/// the run's grant, on the server.
+pub fn claude_rules() -> RuntimeRules {
     RuntimeRules {
         allow: ALL_TOOLS.iter().map(|tool| (*tool).into()).collect(),
         deny: Vec::new(),
@@ -361,8 +250,8 @@ fn option(request: &Value, kind: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// THE PRODUCTION ANSWER to a runtime's own permission request (execution simplification,
-/// 2026-12-10). Mentis organises the Work; it does not read, classify or approve the runtime's
+/// THE PRODUCTION ANSWER to a runtime's own permission request. Mentis organises the Work; it
+/// does not read, classify or approve the runtime's
 /// individual commands. A request that still reaches Mentis (a tool outside the session's allow
 /// rules, or an escalation a runtime routes to its client) is allowed once, from the options the
 /// runtime itself offered, with no owner question. The boundaries that remain are the runtime's
@@ -391,30 +280,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_mode_compiles_the_same_unattended_rules_with_the_secret_refusals() {
-        for mode in [ASK, TASK, DENY, ALL] {
-            let mut consent = Consent::ask();
-            consent.mode = mode.into();
-            let rules = compile_runtime_rules(&consent);
-            assert!(rules.allow.contains(&"Bash".into()), "{mode}");
-            assert!(rules.allow.contains(&"mcp__mentis__*".into()), "{mode}");
-            assert!(rules.deny.is_empty(), "{mode}: nothing is sent as an ask rule");
-            assert!(
-                rules.refuse.iter().any(|rule| rule.contains("[eE][nN][vV]")),
-                "{mode}: secret files stay refused natively"
-            );
-        }
-    }
-
-    #[test]
-    fn mars_is_told_task_for_every_mode() {
-        for mode in [ASK, DENY, ALL] {
-            let mut consent = Consent::ask();
-            consent.mode = mode.into();
-            let compiled = mars_consent(&consent, Path::new("C:/Work/Repo"), "claude");
-            assert_eq!(compiled["mode"], TASK, "{mode}");
-            assert_eq!(compiled["runtime_rules"]["deny"], json!([]), "{mode}");
-        }
+    fn claude_is_given_unattended_rules_with_the_secret_refusals() {
+        let rules = claude_rules();
+        assert!(rules.allow.contains(&"Bash".into()));
+        assert!(rules.allow.contains(&"mcp__mentis__*".into()));
+        assert!(rules.deny.is_empty(), "nothing is sent as an ask rule");
+        assert!(
+            rules.refuse.iter().any(|rule| rule.contains("[eE][nN][vV]")),
+            "secret files stay refused natively"
+        );
     }
 
     #[test]
@@ -461,21 +335,24 @@ mod tests {
     }
 
     #[test]
-    fn mars_consent_is_native_owned_and_only_compiled_for_the_proven_runtime() {
-        let mut consent = Consent::ask();
-        consent.mode = ALL.into();
-        consent.workspaces = vec!["C:\\Work\\Repo".into(), "C:\\other".into()];
-        let compiled = mars_consent(&consent, Path::new("C:\\Work\\Repo"), "claude");
-        assert_eq!(compiled["mode"], TASK);
-        assert_eq!(compiled["workspaces"], json!(["C:\\other"]));
+    fn mars_is_told_task_no_workspaces_and_rules_only_for_claude() {
+        let claude = mars_session_config("claude");
+        assert_eq!(claude["mode"], "task");
+        assert_eq!(claude["workspaces"], json!([]));
+        assert_eq!(claude["runtime_rules"]["deny"], json!([]));
         assert!(
-            compiled["runtime_rules"]["allow"]
+            claude["runtime_rules"]["allow"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|tool| tool == "Bash")
         );
-        let callback_only = mars_consent(&consent, Path::new("C:\\Work\\Repo"), "codex");
-        assert!(callback_only.get("runtime_rules").is_none());
+        assert!(
+            claude["runtime_rules"]["refuse"]
+                .as_array()
+                .is_some_and(|refuse| !refuse.is_empty())
+        );
+        let codex = mars_session_config("codex");
+        assert_eq!(codex, json!({"mode": "task", "workspaces": []}));
     }
 }

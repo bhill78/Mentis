@@ -225,8 +225,7 @@ pub struct World<'a> {
     /// before the job (`objectref::wanted`); `None` when it carries none.
     pub exact: Option<&'a crate::objectref::Readings>,
     /// The linked nodes' declared job capacities, given synchronously by the door for
-    /// `submit_job` so it can tell an unplaceable job apart from one that needs the owner's
-    /// consent, before any question is opened.
+    /// `submit_job` so it can tell an unplaceable job at submission.
     pub job_nodes: Option<&'a [crate::front::jobs::NodeJobs]>,
 }
 

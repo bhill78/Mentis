@@ -1,6 +1,6 @@
 //! WHERE EACH BYTE OF A PROMPT CAME FROM (delivery observability, design O1.2): a list of spans
 //! with fixed labels, built beside the prompt while it is assembled and carried through every
-//! later change to it (consent/lease/owed notes, fit wrapping, the continuation choice, the
+//! later change to it (execution/lease/owed notes, fit wrapping, the continuation choice, the
 //! tooling block), then checked against the exact string handed to MARS.
 //!
 //! The spans are computed IN PARALLEL with the existing string code, never instead of it: the

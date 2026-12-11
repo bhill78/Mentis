@@ -10,8 +10,7 @@
 //! - [`delegated_from`]: whose Mentis delegation a run's request is (`runs._delegated_from_record`,
 //!   `work._delegation_of`), read by the request's id and `caused_by` alone.
 //!
-//! - [`crate::asked::asked_with`]: who a run wore and how far it may go (Persona, Task Gravity,
-//!   consent).
+//! - [`crate::asked::asked_with`]: who a run wore and how far it may go (Persona, Task Gravity).
 //!
 //! - [`crate::delegated`]: the Mentis-delegated work a run's request is still waiting on
 //!   (`_delegated`, `waiting_on`).
@@ -645,7 +644,7 @@ type Delegated = std::collections::HashMap<String, Py>;
 #[allow(clippy::too_many_arguments)]
 fn row(
     scope: &mut dyn ReadScope,
-    kids: &mut crate::consent::Kids,
+    kids: &mut crate::asked::Kids,
     delegated: &mut Delegated,
     active: &[crate::overlay::ActiveExecution],
     start: &Act,
@@ -781,7 +780,7 @@ pub(crate) fn working(
                 .collect::<Vec<_>>(),
         )
     })?;
-    let mut kids = crate::consent::Kids::default();
+    let mut kids = crate::asked::Kids::default();
     let mut ends = Vec::with_capacity(ended.len());
     for (end, start) in &ended {
         let (Some(end), Some(start)) = (act_by_id(scope, end)?, act_by_id(scope, start)?) else {
@@ -1088,7 +1087,7 @@ impl ReadOp for FluidRuns {
             .filter_map(|s| s.actor.as_deref().filter(|a| !a.is_empty()))
             .collect();
         let names = crate::window::reads::names_of(scope, &actor_ids)?;
-        let mut kids = crate::consent::Kids::default();
+        let mut kids = crate::asked::Kids::default();
         let mut out: Vec<Py> = Vec::with_capacity(args.ids.len());
 
         for id in &args.ids {

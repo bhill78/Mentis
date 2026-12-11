@@ -1313,8 +1313,7 @@ async fn turn_answer(
     // against them (`turns::NEEDS_OFFERS`): the first wrote nothing (a forward rolls it back).
     let mut offers: Option<Vec<crate::mars::NodeOffer>> = None;
     // The linked nodes' job catalogue, synchronous and in-memory (unlike `offers`, it needs no
-    // round trip): given only to `submit_job`, so it can tell an unplaceable job apart from one
-    // that needs the owner's consent, before any question is opened.
+    // round trip): given only to `submit_job`, so it can tell an unplaceable job at submission.
     let job_nodes: Option<Vec<crate::front::jobs::NodeJobs>> =
         (op == "submit_job").then(|| crate::front::jobs::linked_node_jobs(shared));
     let ran = loop {

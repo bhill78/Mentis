@@ -69,8 +69,7 @@ fn seed_brain(mode: Option<&str>) -> (PathBuf, Value) {
     (root, serde_json::from_slice(&made.stdout).unwrap())
 }
 
-/// A MARS contract reporting that the runtime runs nothing unasked (N3): without it a runtime
-/// is not known to enforce a consent that asks, and such work is not given to it.
+/// A MARS contract reporting that the runtime runs nothing unasked (N3).
 fn reports_none() -> Value {
     json!({"capabilities": {"permission_enforcement": {"unasked": []}}})
 }
@@ -1756,9 +1755,7 @@ fn later_independent_review_pass_reconciles_a_pending_native_claim() {
 /// A run whose claim of met is held pending (here by an independent review it needs), then the
 /// work resumed (the owner answered what held it: `work-resumed`, a second run dispatched). The
 /// reconciliation every commit wakes must leave the claim alone before the second run has even
-/// recorded its start -- a resumed run decides for itself (`completion.pending_claim`). So when the
-/// owner narrows consent on that second run and it is halted, the work is restarted, not dropped
-/// as met.
+/// recorded its start -- a resumed run decides for itself (`completion.pending_claim`).
 #[test]
 fn resumed_work_is_not_met_by_its_older_pending_claim() {
     let (root, seeded) = seed_brain(None);
@@ -2303,11 +2300,11 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
         )
         .unwrap();
     assert_eq!(lifecycle.run.placement.node, LOCAL);
-    assert!(lifecycle.run.meta["mars/consent"].is_object());
-    assert!(
-        lifecycle.run.meta["mars/consent"]
-            .get("runtime_rules")
-            .is_none()
+    // The session configuration MARS is sent (its `mars/consent` member): mode `task`, no
+    // additional workspaces, and rules only for Claude.
+    assert_eq!(
+        lifecycle.run.meta["mars/consent"],
+        serde_json::json!({"mode": "task", "workspaces": []})
     );
     assert_eq!(lifecycle.start.record.id, "opr-native-production-managed");
     assert!(lifecycle.start.after_start.is_some());
@@ -2319,23 +2316,23 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
     assert!(lifecycle.prompt.gate.is_none());
     writer
         .append_act(ActRecord {
-            id: "opr-native-production-consent-change".into(),
+            id: "opr-native-production-authority-change".into(),
             at: 1_796_300_201.0,
             actor: text(&seeded, "owner"),
-            act: "consent-set".into(),
+            act: "authority-granted".into(),
             conversation: Some(text(&seeded, "conversation")),
             turn: Some(text(&seeded, "turn")),
             caused_by: Some(text(&seeded, "request")),
-            detail: Some(pyjson::dict([
-                ("scope", Py::str("task")),
-                ("consent", pyjson::dict([("mode", Py::str("deny"))])),
-            ])),
+            detail: Some(pyjson::dict([(
+                "operations",
+                Py::List(vec![Py::str("coordinate"), Py::str("respond")]),
+            )])),
             ..ActRecord::default()
         })
         .unwrap();
     let (mut prompt, receipt) = lifecycle.start.prepare(lifecycle.prompt).unwrap();
     let error = prompt.gate.take().unwrap()().unwrap_err();
-    assert!(error.contains("consent changed"), "{error}");
+    assert!(error.contains("authority changed"), "{error}");
     assert!(receipt.started().is_none());
     drop(receipt);
     drop(prompt);

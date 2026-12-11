@@ -520,10 +520,11 @@ pub(super) fn follow_up_note(depth: Option<i128>, generation: i64) -> String {
     )
 }
 
-/// Plain fact appended to the run prompt: Mentis no longer approves individual runtime commands
+/// Plain fact appended to the run prompt: Mentis does not approve individual runtime commands
 /// and imposes no directory boundary of its own; the starting directory is execution context, and
-/// only the runtime's native sandbox and settings limit what it reaches (owner, 2026-12-10).
-pub fn consent_notes() -> String {
+/// only the runtime's native sandbox and settings limit what it reaches (owner, 2026-12-10;
+/// docs/execution.md).
+pub fn execution_note() -> String {
     "\n\n---\nMentis does not approve your individual commands and sets no directory boundary: the directory you start in is where you begin, not a limit. What you can reach is governed by your runtime's own sandbox and settings.".into()
 }
 
@@ -749,13 +750,14 @@ fn cut(text: &str, most: usize) -> (&str, bool) {
     }
 }
 
-/// The run's consent notes, after the other notes of the full prompt and of the continuation a
-/// resumed session is sent, each where Python appends them.
-pub fn add_consent(prompt: &mut String, notes: &str) {
+/// The run's notes (its execution note, other work's leases, what is owed), after the other notes
+/// of the full prompt and of the continuation a resumed session is sent, each where Python
+/// appends them.
+pub fn add_run_notes(prompt: &mut String, notes: &str) {
     if notes.is_empty() {
         return;
     }
-    let (at, bare) = consent_insertion(prompt);
+    let (at, bare) = notes_insertion(prompt);
     if bare {
         prompt.insert_str(at, &format!("{SPLIT}{}", unruled(notes)));
     } else {
@@ -763,9 +765,9 @@ pub fn add_consent(prompt: &mut String, notes: &str) {
     }
 }
 
-/// Where [`add_consent`] puts the notes, and whether they open their own section there (`true`:
+/// Where [`add_run_notes`] puts the notes, and whether they open their own section there (`true`:
 /// a rule-less section after a split). With nowhere to put them before, they are appended.
-fn consent_insertion(prompt: &str) -> (usize, bool) {
+fn notes_insertion(prompt: &str) -> (usize, bool) {
     let reply = format!("{SPLIT}{REPLY_HEADING}");
     let closing = format!("{SPLIT}# Before you return");
     let Some(at) = prompt.rfind(&reply).or_else(|| prompt.rfind(&closing)) else {
@@ -786,9 +788,10 @@ fn consent_insertion(prompt: &str) -> (usize, bool) {
     (at, bare)
 }
 
-/// [`add_consent`] of `pieces` (the notes in order, each labelled: `consent`, `leases`, `owed`),
-/// with `manifest` following the change. The prompt changes exactly as `add_consent` changes it.
-pub fn add_consent_traced(
+/// [`add_run_notes`] of `pieces` (the notes in order, each labelled: `execution`, `leases`,
+/// `owed`), with `manifest` following the change. The prompt changes exactly as `add_run_notes`
+/// changes it.
+pub fn add_run_notes_traced(
     prompt: &mut String,
     manifest: &mut Manifest,
     pieces: &[(&'static str, &str)],
@@ -797,12 +800,12 @@ pub fn add_consent_traced(
     if notes.is_empty() {
         return;
     }
-    let (at, bare) = consent_insertion(prompt);
+    let (at, bare) = notes_insertion(prompt);
     let mut traced = Traced::new();
     for (label, piece) in pieces {
         traced.push(label, piece);
     }
-    add_consent(prompt, &notes);
+    add_run_notes(prompt, &notes);
     let mut inserted: Vec<(&'static str, usize)> = Vec::new();
     let kept = if bare {
         inserted.push(("split", SPLIT.len()));
@@ -926,7 +929,6 @@ mod tests {
             routing: None,
             constraints: None,
             repository: None,
-            consent_workspaces: Vec::new(),
             inherited: None,
             execution_mode: None,
             managed: None,
@@ -1059,27 +1061,9 @@ mod tests {
                 .and_then(Py::as_str),
             Some(digest.as_str())
         );
-        let consent = pyjson::dict([
-            ("mode", Py::str("deny")),
-            ("source", Py::str("request")),
-            ("label", Py::str("Never wait")),
-            ("workspaces", Py::List(vec![Py::str("C:\\Work\\Repo")])),
-            (
-                "categories",
-                Py::List(vec![Py::str("edit"), Py::str("test")]),
-            ),
-            (
-                "research",
-                pyjson::dict([
-                    ("authorized", Py::Bool(true)),
-                    ("source", Py::str("request")),
-                    ("because", Py::str("look it up")),
-                ]),
-            ),
-        ]);
-        let notes = consent_notes();
+        let notes = execution_note();
         for mut supplied in [composed.full.clone(), continuation.clone()] {
-            add_consent(&mut supplied, &notes);
+            add_run_notes(&mut supplied, &notes);
             assert!(supplied.contains(
                 "\n\n---\nMentis does not approve your individual commands and sets no directory boundary: the directory you start in is where you begin, not a limit. What you can reach is governed by your runtime's own sandbox and settings."
             ));
@@ -1096,9 +1080,9 @@ mod tests {
     #[test]
     fn the_first_note_opens_its_own_section() {
         let mut prompt = compose(&authored()).unwrap().full;
-        add_consent(&mut prompt, "\n\n---\nRun consent");
+        add_run_notes(&mut prompt, "\n\n---\nRun note");
         assert!(prompt.contains("Do the exact work.\n\n---\n\n# What this run may do\n\n"));
-        assert!(prompt.contains("`request_decision`.\n\n---\n\nRun consent\n\n---\n\n# How to write"));
+        assert!(prompt.contains("`request_decision`.\n\n---\n\nRun note\n\n---\n\n# How to write"));
     }
 
     // -- DELIVERY CORRECTION R1/R2/R3/A1/A2 -----------------------------------------------------
@@ -1161,19 +1145,19 @@ mod tests {
         assert!(composed.continuation_manifest.unwrap().tiles(&continuation));
     }
 
-    /// The consent notes still land where Python appends them in both payloads, the governance
+    /// The run's notes still land where Python appends them in both payloads, the governance
     /// and authority sections in place.
     #[test]
-    fn consent_lands_after_the_situation_in_a_continuation_and_before_the_reply_in_full() {
+    fn run_notes_land_after_the_situation_in_a_continuation_and_before_the_reply_in_full() {
         let mut bare = resumed();
         bare.above = String::new();
         let composed = compose_with(&bare, &governed_now("[rule] R.", &["ent-r"])).unwrap();
         let mut continuation = composed.continuation.unwrap();
-        add_consent(&mut continuation, "\n\n---\nRun consent");
-        assert!(continuation.contains("[rule] R.\n\n---\n\nRun consent\n\n---\n\n# Before you return"), "{continuation}");
+        add_run_notes(&mut continuation, "\n\n---\nRun note");
+        assert!(continuation.contains("[rule] R.\n\n---\n\nRun note\n\n---\n\n# Before you return"), "{continuation}");
         let mut full = composed.full;
-        add_consent(&mut full, "\n\n---\nRun consent");
-        assert!(full.contains("[rule] R.\n\n---\nRun consent\n\n---\n\n# How to write"), "{full}");
+        add_run_notes(&mut full, "\n\n---\nRun note");
+        assert!(full.contains("[rule] R.\n\n---\nRun note\n\n---\n\n# How to write"), "{full}");
         assert!(full.find(AUTHORITY_HEADING).unwrap() < full.find("[rule] R.").unwrap());
     }
 
@@ -1455,9 +1439,9 @@ mod tests {
     }
 
     #[test]
-    fn traced_notes_change_the_prompt_exactly_as_add_consent_does_and_keep_it_tiled() {
+    fn traced_notes_change_the_prompt_exactly_as_add_run_notes_does_and_keep_it_tiled() {
         let notes: [(&'static str, &str); 3] = [
-            ("consent", "\n\n---\nRun consent (the owner's): never wait — ü."),
+            ("execution", "\n\n---\nRun note: never wait — ü."),
             ("leases", "\n\n---\nLeases 😀\n"),
             ("owed", ""),
         ];
@@ -1472,26 +1456,26 @@ mod tests {
             }
             for (text, manifest) in payloads {
                 let mut plain = text.clone();
-                add_consent(&mut plain, &joined);
+                add_run_notes(&mut plain, &joined);
                 let (mut traced, mut spans) = (text.clone(), manifest.clone());
-                add_consent_traced(&mut traced, &mut spans, &notes);
-                assert_eq!(plain, traced, "the same bytes as add_consent");
+                add_run_notes_traced(&mut traced, &mut spans, &notes);
+                assert_eq!(plain, traced, "the same bytes as add_run_notes");
                 assert!(spans.tiles(&traced), "{spans:?}");
-                assert!(labels(&spans).contains(&"consent"));
+                assert!(labels(&spans).contains(&"execution"));
                 assert!(labels(&spans).contains(&"leases"));
             }
         }
         // The bare case: the first note opens its own section without its rule.
         let composed = compose(&authored()).unwrap();
         let mut plain = composed.full.clone();
-        add_consent(&mut plain, &joined);
+        add_run_notes(&mut plain, &joined);
         let (mut traced, mut spans) = (composed.full.clone(), composed.full_manifest.clone());
-        add_consent_traced(&mut traced, &mut spans, &notes);
+        add_run_notes_traced(&mut traced, &mut spans, &notes);
         assert_eq!(plain, traced);
         assert!(spans.tiles(&traced), "{spans:?}");
         // No notes: nothing changes.
         let (mut same, mut kept) = (composed.full.clone(), composed.full_manifest.clone());
-        add_consent_traced(&mut same, &mut kept, &[("consent", ""), ("leases", ""), ("owed", "")]);
+        add_run_notes_traced(&mut same, &mut kept, &[("execution", ""), ("leases", ""), ("owed", "")]);
         assert_eq!(same, composed.full);
         assert_eq!(kept, composed.full_manifest);
     }
@@ -1602,7 +1586,7 @@ mod tests {
     fn a_manifest_that_missed_a_change_does_not_tile() {
         let composed = compose(&everything(false)).unwrap();
         let mut changed = composed.full.clone();
-        add_consent(&mut changed, "\n\n---\nUntraced note");
+        add_run_notes(&mut changed, "\n\n---\nUntraced note");
         assert!(!composed.full_manifest.tiles(&changed));
     }
 }

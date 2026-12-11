@@ -74,7 +74,7 @@ pub struct Request {
     pub record: String,
     pub via: String,
     pub project: Option<String>,
-    /// Other authoritative session metadata (`mars/consent`, `mars/limits`, tooling). This owner
+    /// Other authoritative session metadata (`mars/limits`, tooling). This owner
     /// overwrites `mars/options` and `mars/mcp`; neither may be injected by a caller.
     pub meta: Map<String, Value>,
     pub open_timeout: Duration,
@@ -101,8 +101,7 @@ pub struct PreparedDispatch {
     continuity_previous: super::continuity::Previous,
     resumed_from: bool,
     after_start_steps: Vec<(String, Py)>,
-    /// The facts the run's tooling block and consent options are read from; its consent is
-    /// read when the lifecycle is bound.
+    /// The facts the run's tooling block and runtime options are read from.
     tooling: super::tooling::Facts,
     /// The chosen node says it applies the secret-file read deny over its own files.
     node_denies: bool,
@@ -132,7 +131,7 @@ pub struct PreparedLifecycle {
     continuation_prompt: Option<String>,
     continuity: super::continuity::Decision,
     after_start_steps: Vec<(String, Py)>,
-    tooling: (super::tooling::Facts, super::tooling::ConsentOptions),
+    tooling: (super::tooling::Facts, super::tooling::RuntimeOptions),
     replacement_allowed: bool,
     /// The spans of both payloads as the lifecycle left them, for the sent receipt.
     observed: super::observe::Observed,
@@ -593,18 +592,8 @@ fn record_replacement_attempt(
 impl PreparedDispatch {
     /// Why this run may not start where it was placed: its node cannot give it the protection a
     /// local run has (`tooling::node_cannot_deny`).
-    pub fn node_refusal(&self, writer: &Writer) -> Result<Option<String>, String> {
-        if self.tooling.local || self.node_denies {
-            return Ok(None);
-        }
-        let (_, consent) = permissions::initial_consent(writer, &self.start)?;
-        let consent = serde_json::from_str(&consent.dumps())
-            .map_err(|error| format!("the run's consent is not readable: {error}"))?;
-        Ok(super::tooling::node_cannot_deny(
-            &self.tooling,
-            &consent,
-            self.node_denies,
-        ))
+    pub fn node_refusal(&self) -> Option<String> {
+        super::tooling::node_cannot_deny(&self.tooling, self.node_denies)
     }
 
     /// What the run's "# Your task" holds (`prompt::task_record`), recorded on its start.
@@ -656,40 +645,33 @@ impl PreparedDispatch {
         mut request: PromptRequest,
     ) -> Result<PreparedLifecycle, String> {
         let root = root.as_ref().to_path_buf();
-        let (consent, consent_projection) = permissions::initial_consent(&writer, &self.start)?;
         let continuity = super::continuity::decide(
             &mut self.start,
             &mut self.run.meta,
             self.continuity_previous,
             self.resumed_from,
             &self.workspace,
-            &consent.workspaces,
         )?;
+        // THE SESSION CONFIGURATION MARS IS SENT, under its `mars/consent` member (a MARS protocol
+        // name; `permissions::mars_session_config`).
         self.run.meta.insert(
             "mars/consent".into(),
-            permissions::mars_consent(
-                &consent,
-                std::path::Path::new(&self.workspace),
-                &self.placement.runtime,
-            ),
+            permissions::mars_session_config(&self.placement.runtime),
         );
-        // WHAT MARS IS TOLD FOR THIS CONSENT (`permissions.runtime_options`), and the
-        // consent the run is told of its tooling.
-        let mut facts = self.tooling;
-        facts.consent = serde_json::from_str(&consent_projection.dumps())
-            .map_err(|error| format!("the run's consent is not readable: {error}"))?;
-        let consent_options = super::tooling::consent_options(&facts);
+        // THE RUN'S NATIVE RUNTIME OPTIONS (secret-file deny, pre-turn allowance).
+        let facts = self.tooling;
+        let runtime_options = super::tooling::runtime_options(&facts);
         if let Some(options) = self
             .run
             .meta
             .get_mut("mars/options")
             .and_then(Value::as_object_mut)
         {
-            options.extend(consent_options.options.clone());
+            options.extend(runtime_options.options.clone());
         }
-        let consent_note = super::prompt::consent_notes();
+        let execution_note = super::prompt::execution_note();
         // OTHER LIVE WORK'S LEASES INSIDE THIS RUN'S WORKSPACE: told, never a reason to refuse
-        // the run, and told after its consent as Python tells them.
+        // the run, and told after its execution note as Python tells them.
         let leases_note = match crate::leases::prompt_note(
             &writer,
             &self.workspace,
@@ -714,16 +696,16 @@ impl PreparedDispatch {
         // The notes in order, each labelled for the prompt's spans; the prompt gets them exactly
         // as one string, as before.
         let notes = [
-            ("consent", consent_note.as_str()),
+            ("execution", execution_note.as_str()),
             ("leases", leases_note.as_str()),
             ("owed", owed_note.as_str()),
         ];
         let mut observed = std::mem::take(&mut self.observed);
         match observed.full.as_mut() {
             Some(manifest) => {
-                super::prompt::add_consent_traced(&mut request.prompt, manifest, &notes)
+                super::prompt::add_run_notes_traced(&mut request.prompt, manifest, &notes)
             }
-            None => super::prompt::add_consent(
+            None => super::prompt::add_run_notes(
                 &mut request.prompt,
                 &notes.iter().map(|(_, note)| *note).collect::<String>(),
             ),
@@ -731,15 +713,15 @@ impl PreparedDispatch {
         if let Some(continuation) = request.continuation.as_mut() {
             match observed.continuation.as_mut() {
                 Some(manifest) => {
-                    super::prompt::add_consent_traced(continuation, manifest, &notes)
+                    super::prompt::add_run_notes_traced(continuation, manifest, &notes)
                 }
-                None => super::prompt::add_consent(
+                None => super::prompt::add_run_notes(
                     continuation,
                     &notes.iter().map(|(_, note)| *note).collect::<String>(),
                 ),
             }
         }
-        if let Some(asked) = consent_options.node_deny.as_ref() {
+        if let Some(asked) = runtime_options.node_deny.as_ref() {
             self.run
                 .meta
                 .insert(super::tooling::NODE_DENY_META.into(), asked.clone());
@@ -762,11 +744,10 @@ impl PreparedDispatch {
         }
         let prepared_payloads =
             super::prompt::payload_digests(&request.prompt, request.continuation.as_deref());
-        // THE PAYLOAD AS IT WILL BE SENT (consent added): Python's `payload_built`.
+        // THE PAYLOAD AS IT WILL BE SENT (run notes added): Python's `payload_built`.
         self.after_start_steps
             .push(("payload_built".to_owned(), Py::Float(now())));
-        let policy =
-            NativeStartPolicy::from_start(&root, &self.start)?.with_consent(consent_projection);
+        let policy = NativeStartPolicy::from_start(&root, &self.start)?;
         let active = active_from(&self.start)?;
 
         let (check, after_start, on_refusal, reservation, on_delivery) =
@@ -854,7 +835,7 @@ impl PreparedDispatch {
             continuation_prompt: request.continuation,
             continuity,
             after_start_steps: self.after_start_steps,
-            tooling: (facts, consent_options),
+            tooling: (facts, runtime_options),
             replacement_allowed: self.replacement_allowed,
             observed,
             model: self.window.0.clone(),
@@ -1167,7 +1148,6 @@ pub fn compose_decided(
             .and_then(|options| options.get("model"))
             .and_then(Value::as_str)
             .map(str::to_owned),
-        consent: Value::Null,
         contract: backend.get("contract").cloned(),
         execution_mode: mode.record.clone(),
         disciplines: Vec::new(),

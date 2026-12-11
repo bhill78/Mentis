@@ -72,6 +72,12 @@ ACCEPTED = {
     "end.detail.runtime_evidence.tooling.escalations_to": "no escalations are routed to Mentis",
     "read.recorded_end.runtime_evidence.tooling.escalations_to": "no escalations are routed to Mentis",
     "end.detail.runtime_session.consent": "consent is not part of the native continuity basis",
+    # RUN CONSENT RETIRED (2026-12-10, finished 2026-12-11): a run's tooling record no longer
+    # presents a consent, and its continuity basis names no additional directories (a run's reach
+    # is its working directory and Execution Mode). The retired Python dispatcher records both.
+    "end.detail.runtime_evidence.tooling.consent": "run consent is retired: not presented",
+    "read.recorded_end.runtime_evidence.tooling.consent": "run consent is retired: not presented",
+    "end.detail.runtime_session.directories": "no additional directories: not in the native basis",
 }
 
 #: The native run's sent receipt: one per prompt handed to MARS, which the Python dispatcher never

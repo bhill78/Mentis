@@ -282,7 +282,6 @@ pub fn compose_with_objects(
             preference_existing_binding: preference.and_then(|(_, _, binding)| binding),
             requires: authored.requires.clone(),
             repository: declared_workspace.clone(),
-            consent_workspaces: authored.consent_workspaces.clone(),
             work_node,
             model: authored.model.clone(),
             effort: authored.effort.clone(),
@@ -377,7 +376,7 @@ pub fn compose_with_objects(
     let started_recorded = super::later(selection_done);
     request.identity.at = super::later(started_recorded);
     // COMPOSITION, after the start's instant as in Python (`composition_began`, `composed`; the
-    // lifecycle adds `payload_built` once consent is in the payload). It reads only the admitted
+    // lifecycle adds `payload_built` once the run notes are in the payload). It reads only the admitted
     // request, so its place changes nothing it says. Native composition renders governing
     // material in the same pass: there is no separate condensation step to time. These steps go
     // to the end act, as Python's do (they come after its start was recorded).
@@ -529,7 +528,7 @@ pub fn compose_with_objects(
             return Err(error);
         }
     };
-    if let Some(refusal) = dispatch.node_refusal(writer)? {
+    if let Some(refusal) = dispatch.node_refusal() {
         let _ = record_before_start_failure(
             writer,
             &authored,

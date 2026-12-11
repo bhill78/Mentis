@@ -88,30 +88,42 @@ pub(super) fn control_path(path: &str) -> bool {
         || path == SUPERVISION_PATH
         || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
-        || consent_run(path).is_some()
 }
 
-/// The run `/api/runs/<run>/consent` names (one segment, percent-decoded).
-pub(super) fn consent_run(path: &str) -> Option<String> {
-    let raw = path.strip_prefix("/api/runs/")?.strip_suffix("/consent")?;
+/// The run `/api/runs/<run>/execution` names (one segment, percent-decoded).
+pub(super) fn execution_run(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/api/runs/")?.strip_suffix("/execution")?;
     let id = percent_decode(raw)?;
     (!raw.contains('/') && !id.is_empty()).then_some(id)
 }
 
-/// `GET /api/runs/<run>/consent`: the consent in force and what became of every question.
-pub(super) async fn answer_consent_read(run: String, shared: &Shared) -> Written {
+/// `GET /api/runs/<run>/execution`: the run's Execution Mode report and the permission questions
+/// answered for it (`crate::run_execution`).
+pub(super) async fn answer_execution_read(run: String, shared: &Shared) -> Written {
     let Some(writer) = shared.writer() else {
-        return refuse(503, "the native consent reader could not open the Brain writer");
+        return refuse(503, "the native run execution reader could not open the Brain writer");
     };
     let root = shared.mirror.brain().to_path_buf();
     let runs = shared.context.snapshots.runs().clone();
     let result = tokio::task::spawn_blocking(move || {
         let (_, observed) = runs.observed();
-        let held = crate::run_consent::Held::of(observed.get(&run));
-        crate::run_consent::get(&writer, &root, &run, &held)
+        let held = crate::run_execution::held_report(observed.get(&run));
+        crate::run_execution::get(&writer, &root, &run, &held)
     })
     .await;
-    consent_answer(result)
+    match result {
+        Ok(Ok(body)) => answers::send_json(200, &body, false, true),
+        Ok(Err((status, error))) => answers::send_json(
+            status,
+            &crate::run_execution::refusal_body(status, &error),
+            false,
+            true,
+        ),
+        Err(error) => {
+            say(&format!("native run execution read panicked: {error}"));
+            refuse(500, "the native run execution read failed")
+        }
+    }
 }
 
 /// What an owner write's task gives back: recorded, refused with a status, or failed.
@@ -149,22 +161,6 @@ pub(super) async fn answer_policy_read(shared: &Shared) -> Written {
         Err(error) => {
             say(&format!("native capacity policy read panicked: {error}"));
             refuse(500, "the native capacity policy read failed")
-        }
-    }
-}
-
-fn consent_answer(result: Result<Result<String, crate::run_consent::Refused>, tokio::task::JoinError>) -> Written {
-    match result {
-        Ok(Ok(body)) => answers::send_json(200, &body, false, true),
-        Ok(Err((status, error))) => answers::send_json(
-            status,
-            &crate::run_consent::refusal_body(status, &error),
-            false,
-            true,
-        ),
-        Err(error) => {
-            say(&format!("native consent task panicked: {error}"));
-            refuse(500, "the native consent task failed")
         }
     }
 }
@@ -306,18 +302,6 @@ pub(super) async fn answer_control(
                 refuse(500, "the native coordinate task failed")
             }
         };
-    }
-    if let Some(run) = consent_run(path) {
-        let root = shared.mirror.brain().to_path_buf();
-        let runs = shared.context.snapshots.runs().clone();
-        let at = epoch();
-        let result = tokio::task::spawn_blocking(move || {
-            let (_, observed) = runs.observed();
-        let held = crate::run_consent::Held::of(observed.get(&run));
-            crate::run_consent::post(&writer, &root, &run, &held, &body, &mut || fresh("opr"), at)
-        })
-        .await;
-        return consent_answer(result);
     }
     let Some(raw) = path.strip_suffix("/stop") else {
         return refuse(404, "no native stop route");
@@ -1921,6 +1905,23 @@ mod dispatch_bound_tests {
     async fn an_offer_scan_has_a_backstop_beyond_each_node_s_bound() {
         let result = bounded_catalogue(std::future::pending::<()>(), 55).await;
         assert_eq!(result.unwrap_err(), "runtime catalogue did not answer within 55 s");
+    }
+}
+
+#[cfg(test)]
+mod run_execution_route_tests {
+    use super::{control_path, execution_run};
+
+    /// `GET /api/runs/<run>/execution` is the run's read; the retired consent route is neither
+    /// read nor written natively any more (run consent was retired on 2026-12-10).
+    #[test]
+    fn the_execution_read_replaces_the_retired_consent_route() {
+        assert_eq!(execution_run("/api/runs/opr-1/execution").as_deref(), Some("opr-1"));
+        assert_eq!(execution_run("/api/runs/opr%2D1/execution").as_deref(), Some("opr-1"));
+        assert!(execution_run("/api/runs/a/b/execution").is_none());
+        assert!(execution_run("/api/runs/opr-1/consent").is_none());
+        assert!(!control_path("/api/runs/opr-1/consent"));
+        assert!(!control_path("/api/runs/opr-1/execution"));
     }
 }
 

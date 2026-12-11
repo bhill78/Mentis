@@ -28,7 +28,7 @@
 //! request over all passes and server starts (counted from the record: `work-supervised` acts).
 //! After that, or when it may not continue, one question per stall: a request of the coordinator
 //! (an agent's is dispatched; a person's is in what they carry, Needs You) or else the owner.
-//! What it may not: decide scope, change a Workflow, consent, grants or coordination, override an
+//! What it may not: decide scope, change a Workflow, grants or coordination, override an
 //! owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the window.
 
 use std::collections::HashMap;

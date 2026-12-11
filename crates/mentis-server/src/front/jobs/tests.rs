@@ -172,7 +172,7 @@ fn a_job_no_node_could_take_is_reported_not_queued() {
 
 /// F-L2-R1: a job found unplaceable at submission stays unplaceable even where a node that could
 /// now take it has connected since -- the submission-time finding is sticky, not re-judged, so a
-/// job whose consent was never judged against the live catalogue can never be started by it.
+/// job refused as unplaceable can never be started by the live catalogue.
 #[test]
 fn a_forced_unplaceable_job_is_never_started_even_by_a_node_that_could_now_take_it() {
     let jobs = Jobs::default();

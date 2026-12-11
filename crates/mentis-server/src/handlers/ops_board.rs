@@ -1547,7 +1547,7 @@ fn snapshot(context: &Context, ask: &Ask, live: LiveSources) -> Reply {
         ));
     }
     // D3: the live runs and jobs the Machines view counts, slimmed to what a wallboard shows.
-    // Run consent, workspaces and job commands/environment never leave this adapter.
+    // Workspaces and job commands/environment never leave this adapter.
     let working_view = working.as_ref().map(|w| {
         let open: Vec<Value> = array(&w["open"])
             .iter()

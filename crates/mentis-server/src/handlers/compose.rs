@@ -4,8 +4,8 @@
 //! WOULD CONTINUE"): the same read `posting.continuation` decides by
 //! ([`crate::agent_post_reply::candidates`], `ordinary=False`; for Ask Mentis,
 //! [`crate::agent_post_intake::follow_up_target`] over `in_reply_to`), with what each candidate's work
-//! may do now: `authority_in_force` ([`crate::turns`]), `consent.of_request`
-//! (`mentis_ops::asked::request_consent`), `follow_up_for` and its label ([`crate::learning`]) and
+//! may do now: `authority_in_force` ([`crate::turns`]), `follow_up_for` and its label
+//! ([`crate::learning`]) and
 //! whether a run of it is live ([`crate::resumption::live_runs`] over `outcomes::own_acts`).
 //!
 //! `GET /fluid/api/result-ref?ref=<id>` (`fluid/__init__.py`, `rest == "result-ref"`): one exact
@@ -182,8 +182,6 @@ fn continuation(context: &Context, ask: &Ask) -> Reply {
     }
 }
 
-const CONSENT_KEYS: [&str; 6] = ["mode", "workspaces", "categories", "source", "granted_at", "label"];
-
 fn candidates_of(
     rec: &mut Rec<'_, '_>,
     replying_to: Option<&str>,
@@ -231,11 +229,6 @@ fn candidates_of(
     let mut out = Vec::with_capacity(found.len());
     for (exp, number) in found {
         let operations = crate::turns::authority_in_force(rec, &exp)?;
-        let consent = {
-            let mut scope = rec.scope();
-            mentis_ops::asked::request_consent(&mut scope, &exp)
-                .map_err(|_| crate::artifacts::Stop::Forward("a consent Python reads"))?
-        };
         let follow = crate::turns::follow_up_for(rec, &exp)?;
         let own = crate::outcomes::own_acts(rec, &exp)?;
         let live = !crate::resumption::live_runs(&own).is_empty();
@@ -244,10 +237,6 @@ fn candidates_of(
             ("number", number.map_or(Py::None, Py::int)),
             ("coordinate", Py::Bool(operations.iter().any(|op| op == "coordinate"))),
             ("authority", Py::List(operations.iter().map(Py::str).collect())),
-            (
-                "consent",
-                dict(CONSENT_KEYS.map(|k| (k, consent.get(k).cloned().unwrap_or(Py::None)))),
-            ),
             ("follow_up", follow.to_py()),
             ("follow_up_label", Py::str(crate::learning::follow_up_label(follow))),
             ("live", Py::Bool(live)),

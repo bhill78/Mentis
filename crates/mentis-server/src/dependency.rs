@@ -15,8 +15,8 @@
 //!     says whether the work's execution context is still valid (`valid`: it RESUMES its session
 //!     when released) or `invalidated` (it is released into a FRESH session composed from the
 //!     record as it then is: `mars::continuity`);
-//!   - `restart`: start a request again now in a fresh session (`work-restarted`, as a consent
-//!     restart is), its history, partial work and resource use kept in the record;
+//!   - `restart`: start a request again now in a fresh session (`work-restarted`), its history,
+//!     partial work and resource use kept in the record;
 //!   - `bound` / `unbound`: the bounded continuation contract of part (d) (`assignment-bounded`).
 //! - [`route_suspension`], asked at a run's end: work that newly suspended on a dependency is put
 //!   to its coordinator, once per declared wait (`dependency-routed`).

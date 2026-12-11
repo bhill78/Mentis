@@ -8,22 +8,16 @@
 //! - **generation**: a finding below a request, and one below that.
 //! - **follow_up**: the origin's, an agent's own word ignored, the owner's continuation, the
 //!   owner's follow-up handed on, the newest in write order.
-//! - **consent**: the owner's request, an agent's narrowing (workspaces inside the outer one,
-//!   through a link too), an agent's "ask", the owner's changes on the task (a consent, research),
-//!   continuations and handed follow-ups, a declared repository, a run's own workspace, tools
-//!   allowed and revoked for one run, what a run's end says it applied, workspaces that are not
-//!   directories, are relative, are a secret's name or the home directory.
-//! - **research**: the owner's words, matched as `RESEARCH_ASKED` matches them.
 //!
-//! And the pieces Python's modules answer alone: `posixpath`/`ntpath` and the two expressions.
+//! The seeded record also holds historical run consent (requests carrying `consent`, the owner's
+//! `consent-set` acts, tools allowed for one run): retired on 2026-12-10, it is read by neither
+//! side, and no run's line presents it.
 
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
 
 use mentis_ops::acts::Act;
 use mentis_ops::asked::{DISCOVERED_ON_TURN, ENTRY_BODY, asked_with};
-use mentis_ops::consent::{is_secret, research_asked};
-use mentis_ops::hostpath::Flavour;
 use mentis_ops::working::ACT_BY_ID;
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader, Value};
 use serde_json::Value as Json;
@@ -336,149 +330,8 @@ fn asked_with_says_what_python_says_at_every_step() {
             .unwrap();
             assert_eq!(r1["persona_name"], "Builder");
             assert_eq!(r1["persona_from"], "addressed");
-            assert_eq!(
-                r1["consent"]["research"]["because"], "Cite",
-                "the first alternative that matches"
-            );
+            assert!(r1.get("consent").is_none(), "run consent is retired: {r1}");
         }
-    }
-}
-
-const MODULES: &str = r#"
-import json, sys, posixpath, ntpath
-from mentis.operational.consent import RESEARCH_ASKED
-from mentis.operations import _SECRET_NAMES
-paths, words = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-def common(m, a, b):
-    try:
-        return m.commonpath([a, b])
-    except ValueError:
-        return None
-out = {}
-for name, m in (("posix", posixpath), ("nt", ntpath)):
-    out[name] = [[m.normpath(p), m.isabs(p), list(m.splitroot(p)), m.normcase(p),
-                  [common(m, p, q) for q in paths]] for p in paths]
-out["research"] = [(lambda m: m.group(0) if m else None)(RESEARCH_ASKED.search(w)) for w in words]
-out["secret"] = [bool(_SECRET_NAMES.search(p)) for p in paths + words]
-# the host's ntpath is 3.12's: there `isabs` is true of a path with a root and no drive
-out["legacy_isabs"] = sys.version_info < (3, 13)
-print(json.dumps(out))
-"#;
-
-#[test]
-fn paths_and_words_read_as_python_s_modules_read_them() {
-    let paths: Vec<&str> = vec![
-        "",
-        "/",
-        "//",
-        "///",
-        "/a//b/./c/..",
-        "a/../..",
-        "../x",
-        "//srv/share/x",
-        "C:\\Users\\X",
-        "c:/users/x/../y",
-        "C:",
-        "C:x\\y",
-        "\\\\?\\UNC\\srv\\share\\dir",
-        "\\\\?\\C:\\a",
-        "\\\\.\\device",
-        "\\root",
-        "/x/.env",
-        "/x/.ENV.local",
-        "/x/credentialſ",
-        "/x/id_rsa.pub",
-        "/x/a.PEM",
-        "/x/a.key\n",
-        "C:\\x\\auth.json",
-        "/x/auth.json/y",
-        "/x/kEY.pfx",
-        "/x/.envy",
-        "/x/notes.Keys",
-    ];
-    let words: Vec<&str> = vec![
-        "researcher",
-        "Researching it",
-        "RESEARCH",
-        "do some research.",
-        "cite",
-        "citations!",
-        "citation",
-        "search the web",
-        "Search the  web",
-        "search online now",
-        "web research",
-        "look it up online",
-        "look up online",
-        "lookup online",
-        "browse the web",
-        "your sources",
-        "give me sources",
-        "the sources",
-        "latest",
-        "the up to date list",
-        "up-to date",
-        "current prices",
-        "current price",
-        "current models.",
-        "uncited",
-        "_latest",
-        "latest_",
-        "x-latest-y",
-        "ſearch the web",
-        "the Latest",
-        "currentnews",
-        "current news",
-        "cite sources",
-        "list sourcesx",
-        "nothing at all",
-        "",
-        "/x/İd_dsa",
-    ];
-    let done = support::python()
-        .arg("-c")
-        .arg(MODULES)
-        .arg(serde_json::to_string(&paths).unwrap())
-        .arg(serde_json::to_string(&words).unwrap())
-        .output()
-        .expect("Python starts");
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    let theirs: Json = serde_json::from_slice(&done.stdout).unwrap();
-    let theirs_legacy = theirs["legacy_isabs"].as_bool();
-    for (name, flavour) in [("posix", Flavour::Posix), ("nt", Flavour::Nt)] {
-        for (i, p) in paths.iter().enumerate() {
-            let (d, r, t) = flavour.splitroot(p);
-            let ours = serde_json::json!([
-                flavour.normpath(p),
-                flavour.isabs(p),
-                [d, r, t],
-                flavour.normcase(p),
-                paths
-                    .iter()
-                    .map(|q| flavour.commonpath(p, q))
-                    .collect::<Vec<_>>(),
-            ]);
-            let mut theirs = theirs[name][i].clone();
-            let rooted = p.starts_with(['/', '\\']) && !p[1..].starts_with(['/', '\\']);
-            if name == "nt" && rooted && theirs_legacy == Some(false) {
-                theirs[1] = Json::Bool(true);
-            }
-            assert_eq!(ours, theirs, "{name} {p:?}");
-        }
-    }
-    for (i, w) in words.iter().enumerate() {
-        assert_eq!(
-            serde_json::json!(research_asked(w).unwrap()),
-            theirs["research"][i],
-            "{w:?}"
-        );
-    }
-    for (i, p) in paths.iter().chain(&words).enumerate() {
-        assert_eq!(Json::Bool(is_secret(p)), theirs["secret"][i], "{p:?}");
     }
 }
 

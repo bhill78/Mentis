@@ -7,7 +7,7 @@
 //! unique `id`), and never unrelated history. Every client of one scope shares one view, memory is
 //! bounded ([`Registry::new`]'s `most`), and an evicted view is rebuilt from the record.
 //!
-//! **Authority is never served from a view.** Grants, consent, owner stop and erasure are checked
+//! **Authority is never served from a view.** Grants, owner stop and erasure are checked
 //! against the record at the current position by whoever decides them; a view holds none of them,
 //! and what it says is only ever presented, with its position.
 //!

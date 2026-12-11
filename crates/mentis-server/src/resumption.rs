@@ -24,6 +24,11 @@ use mentis_record::{Flow, Param};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd, text_col};
 
+/// Historical act names (before 2026-12-10): a run cancelled to be restarted after its consent
+/// narrowed, and a restart held at the limit. Nothing records them now; they are read only so
+/// that work stopped that way still reads as it was.
+const HISTORICAL_RESTART_ASKED: &str = "execution-restart-asked";
+
 pub(crate) mod status;
 mod words;
 pub use words::Told;
@@ -754,7 +759,7 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
             && !start.is_empty()
         {
             let under = self.rec.children(&start)?;
-            if under.iter().any(|a| a.is("execution-restart-asked"))
+            if under.iter().any(|a| a.is(HISTORICAL_RESTART_ASKED))
                 && !under.iter().any(|a| a.is("execution-stop-asked"))
             {
                 state = "interrupted".to_owned();
