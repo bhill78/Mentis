@@ -10,7 +10,8 @@ way, only side by side:
 1. `cargo test --workspace --no-run` builds them all once (cargo's usual jobs).
 2. Each test target is then an ordinary `cargo test -p <package> --lib | --bin | --test |
    --example <name>` (and `--doc` once per library package), N at a time. Cargo runs each the
-   way it always does (its working directory, its environment, `--no-fail-fast`); it does not
+   way it always does (its working directory, its environment, `--no-fail-fast`), with its share
+   of the CPUs as test threads (RUST_TEST_THREADS = CPUs / N, unless set); it does not
    hold its build lock while tests run, so they do not wait for one another, and since all are
    built already, none of them compiles anything.
 
@@ -76,12 +77,12 @@ def _package_name(m: dict) -> str:
     return pid.rsplit("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
 
 
-def run_one(target: list, cargo_args: list) -> tuple[list, int, float, str]:
+def run_one(target: list, cargo_args: list, env: dict) -> tuple[list, int, float, str]:
     pkg, *which = target
     cmd = ["cargo", "test", "-q", "--no-fail-fast", "-p", pkg, *which, *cargo_args]
     start = time.monotonic()
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                       encoding="utf-8", errors="replace")
+                       encoding="utf-8", errors="replace", env=env)
     return target, p.returncode, time.monotonic() - start, p.stdout
 
 
@@ -97,9 +98,16 @@ def main(argv=None) -> int:
     if built != 0:
         print("workspace_tests: the build failed; nothing was run", flush=True)
         return built or 1
+    # Each target gets its share of the CPUs (unless RUST_TEST_THREADS says otherwise), so the
+    # machine runs as many tests at once as one `cargo test` binary would: the same load the serial
+    # gate puts on it. With every target at full width (4 x 8 threads on 8 cores, devbox) a test
+    # that bounds its own time failed under the load (door_query_plans, 2026-12-11).
+    env = dict(os.environ)
+    env.setdefault("RUST_TEST_THREADS", str(max(1, (os.cpu_count() or 4) // a.jobs)))
+    print(f"workspace_tests: RUST_TEST_THREADS={env['RUST_TEST_THREADS']}", flush=True)
     done, totals = [], [0, 0, 0]
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        for fut in concurrent.futures.as_completed([pool.submit(run_one, t, cargo_args) for t in found]):
+        for fut in concurrent.futures.as_completed([pool.submit(run_one, t, cargo_args, env) for t in found]):
             target, code, seconds, text = fut.result()
             done.append((target, code, seconds))
             for m in RESULT.finditer(text):
