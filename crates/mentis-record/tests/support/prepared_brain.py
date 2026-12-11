@@ -76,10 +76,9 @@ def _migration_code_digest() -> str:
 
     pkg_root = pathlib.Path(mentis.__file__).resolve().parent
     h = hashlib.sha256()
-    candidates = [pkg_root / "migrate.py"]
-    spine_dir = pkg_root / "spine"
-    if spine_dir.is_dir():
-        candidates.extend(sorted(spine_dir.rglob("*.py")))
+    # The whole package: migrations and the seed import beyond mentis/spine (mentis.conversation,
+    # mentis.operational.work, ...), and a template made by other code is not this build's.
+    candidates = sorted(pkg_root.rglob("*.py"))
     for path in candidates:
         if path.is_file():
             rel = path.relative_to(pkg_root).as_posix()
