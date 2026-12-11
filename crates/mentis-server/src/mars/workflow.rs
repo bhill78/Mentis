@@ -1,8 +1,11 @@
 //! A Workflow change never widens what work may do (owner ruling 2026-10-29), held where work is
 //! executed: `mentis/conversation/workflow_change.py`'s `authority_snapshot`, `authority_widened`,
 //! `authority_line` and `pending_carrier_change`, read from the record.
+//!
+//! What work may do is its granted operations and its Task Gravity (`follow_up`). Run consent was
+//! retired on 2026-12-10 (docs/execution.md): a snapshot no longer carries it, and a historical
+//! snapshot's `consent`, or an owner's historical `consent-set`, is not read.
 
-use mentis_ops::hostpath;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{WriteError, Writer};
 
@@ -57,8 +60,8 @@ fn change_of(act: &Act) -> R<Py> {
     Ok(act.detail_get(CHANGE)?.cloned().unwrap_or(Py::None))
 }
 
-/// `_owner_authorised_since`: whether the owner, after `at`, said what this work may do: set its
-/// consent, granted it authority, or changed its Workflow themselves, here or above.
+/// `_owner_authorised_since`: whether the owner, after `at`, said what this work may do: granted
+/// it authority, or changed its Workflow themselves, here or above.
 fn owner_authorised_since(rec: &mut Rec<'_, '_>, expectation: &str, at: f64) -> R<bool> {
     let Some(owner) = owner(rec)? else {
         return Ok(false);
@@ -68,9 +71,8 @@ fn owner_authorised_since(rec: &mut Rec<'_, '_>, expectation: &str, at: f64) -> 
             if act.actor.as_deref() != Some(owner.as_str()) || act.at <= at {
                 continue;
             }
-            let consent = act.is("consent-set") && act.detail_get("consent")?.is_some();
             let own_change = said(&change_of(&act)?, "role") == "owner";
-            if consent || act.is("authority-granted") || own_change {
+            if act.is("authority-granted") || own_change {
                 return Ok(true);
             }
         }
@@ -100,26 +102,9 @@ pub(crate) fn pending_carrier_change(
     Ok(None)
 }
 
-/// What the work may do now, from the owner's records only.
+/// What the work may do now, from the owner's records only: its operations and Task Gravity.
 pub(crate) fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
     let (operations, _) = crate::turns::authority_of(rec, expectation)?;
-    let consent = request_consent(rec, expectation)?;
-    let sorted = |key: &str| {
-        let mut items: Vec<String> = consent
-            .get(key)
-            .and_then(Py::as_list)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Py::as_str)
-            .map(str::to_owned)
-            .collect();
-        items.sort();
-        Py::List(items.into_iter().map(Py::str).collect())
-    };
-    let research = consent
-        .get("research")
-        .and_then(|research| research.get("authorized"))
-        .is_some_and(Py::truthy);
     let follow_up = match crate::turns::follow_up_for(rec, expectation)? {
         FollowUp::Ask => Py::str("ask"),
         FollowUp::Unrestricted => Py::str("unrestricted"),
@@ -130,35 +115,8 @@ pub(crate) fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<
             "operations",
             Py::List(operations.into_iter().map(Py::str).collect()),
         ),
-        (
-            "consent",
-            pyjson::dict([
-                ("mode", consent.get("mode").cloned().unwrap_or(Py::None)),
-                ("workspaces", sorted("workspaces")),
-                ("categories", sorted("categories")),
-                ("research", Py::Bool(research)),
-            ]),
-        ),
         ("follow_up", follow_up),
     ]))
-}
-
-/// `consent.of_request`, on the writer's transaction.
-pub(crate) fn request_consent(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
-    let mut scope = crate::artifacts::InTxn {
-        tx: &mut rec.tx,
-        n: 0,
-    };
-    mentis_ops::asked::request_consent(&mut scope, expectation)
-        .map_err(|_| Stop::Forward("a run consent that cannot be read natively"))
-}
-
-fn mode_reach(mode: &str) -> u8 {
-    match mode {
-        "deny" | "task" => 1,
-        "all" => 2,
-        _ => 0,
-    }
 }
 
 fn follow_reach(value: Option<&Py>) -> f64 {
@@ -199,48 +157,13 @@ fn added(before: &Py, now: &Py, key: &str) -> Vec<String> {
     new
 }
 
-/// `_wider`: every way `now` lets the work do more than `before`, in words.
+/// `_wider`: every way `now` lets the work do more than `before`, in words: added operations and
+/// a wider Task Gravity. A historical snapshot's `consent` is not compared.
 fn wider(before: &Py, now: &Py) -> R<Vec<String>> {
     let mut out = Vec::new();
     let operations = added(before, now, "operations");
     if !operations.is_empty() {
         out.push(format!("organising operations {}", listed(operations)?));
-    }
-    let none = Py::Dict(Vec::new());
-    let (held, current) = (
-        before.get("consent").unwrap_or(&none),
-        now.get("consent").unwrap_or(&none),
-    );
-    let reach = mode_reach(said(current, "mode"));
-    if reach > mode_reach(said(held, "mode")) {
-        out.push(format!(
-            "consent {} -> {}",
-            said(held, "mode"),
-            said(current, "mode")
-        ));
-    }
-    let categories = added(held, current, "categories");
-    if !categories.is_empty() && reach > 0 {
-        out.push(format!("consent categories {}", listed(categories)?));
-    }
-    let roots = texts(held, "workspaces");
-    let mut workspaces = Vec::new();
-    for workspace in texts(current, "workspaces") {
-        let mut within = false;
-        for root in &roots {
-            within |= hostpath::inside(hostpath::host(), &workspace, root)
-                .map_err(|_| Stop::Forward("a workspace path that cannot be compared natively"))?;
-        }
-        if !within {
-            workspaces.push(workspace);
-        }
-    }
-    if !workspaces.is_empty() && reach > 0 {
-        out.push(format!("workspaces {}", listed(workspaces)?));
-    }
-    let research = |value: &Py| value.get("research").is_some_and(Py::truthy);
-    if research(current) && !research(held) {
-        out.push("web research".into());
     }
     if follow_reach(now.get("follow_up")) > follow_reach(before.get("follow_up")) {
         out.push(format!(
@@ -306,11 +229,6 @@ pub(crate) fn authority_line(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Opti
         })
     };
     let (from, to) = (names("from")?, names("to")?);
-    let label = request_consent(rec, expectation)?
-        .get("label")
-        .and_then(Py::as_str)
-        .unwrap_or("None")
-        .to_owned();
     let actor = last.actor.clone().unwrap_or_default();
     let by = crate::contribute::alias(rec, &actor)?;
     let role = match change.get("role") {
@@ -323,6 +241,6 @@ pub(crate) fn authority_line(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Opti
         .filter(|because| !because.is_empty())
         .unwrap_or_else(|| "no reason recorded".into());
     Ok(Some(format!(
-        "This request's Workflow was changed from {from} to {to} by {by} ({role}): {because}. The change authorises nothing. What this work may do is what it could before ({label}), and Mentis will not run it with more. Work the owner has not asked for is still theirs to approve (request_decision)."
+        "This request's Workflow was changed from {from} to {to} by {by} ({role}): {because}. The change authorises nothing. What this work may do is what it could before, and Mentis will not run it with more. Work the owner has not asked for is still theirs to approve (request_decision)."
     )))
 }

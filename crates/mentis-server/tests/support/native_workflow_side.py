@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 
 from mentis.api import brain, create_corpus
 from mentis.conversation import text
 from mentis.conversation import workflow_change as W
-from mentis.operational import consent as C
 
 
 def seed(root):
@@ -56,15 +56,27 @@ def seed(root):
                 "role": role, "authority": authority}})
 
     def consent_set(expectation, mode, workspaces=()):
+        """A historical `consent-set` (run consent was retired on 2026-12-10): no longer read."""
+        time.sleep(0.05)  # later than the change, on a coarse clock
         act = cv._act(expectation)
         return cv.record_act(
-            actor=owner, act=C.SET, conversation=act["conversation"], turn=act["turn"],
+            actor=owner, act="consent-set", conversation=act["conversation"], turn=act["turn"],
             caused_by=expectation, because="the owner set it",
             detail={"scope": "task", "consent": {"mode": mode, "workspaces": list(workspaces),
-                                                 "categories": list(C.DEFAULT_CATEGORIES)}})
+                                                 "categories": ["read", "edit"]}})
 
-    narrow = {"operations": [], "follow_up": "ask",
-              "consent": {"mode": "ask", "workspaces": [], "categories": [], "research": False}}
+    def granted(expectation, operations):
+        time.sleep(0.05)  # later than the change, on a coarse clock
+        act = cv._act(expectation)
+        return cv.record_act(
+            actor=owner, act="authority-granted", conversation=act["conversation"],
+            turn=act["turn"], caused_by=expectation, because="granted",
+            detail={"operations": list(operations)})
+
+    narrow = {"operations": [], "follow_up": "ask"}
+    # A change recorded before 2026-12-10 also carried the work's consent: ignored now.
+    historical = {**narrow,
+                  "consent": {"mode": "ask", "workspaces": [], "categories": [], "research": False}}
     cases = {}
     cases["plain"] = request("Look into it.")
 
@@ -79,7 +91,12 @@ def seed(root):
     cases["child_of_changed"] = request("A part of it.", by=agent, of=helper,
                                         caused_by=cases["carrier_change"])
 
-    cases["carrier_then_consent"] = request("Look, then be authorised.")
+    cases["carrier_then_granted"] = request("Look, then be authorised.")
+    changed(cases["carrier_then_granted"], role="carrier", by=agent)
+    granted(cases["carrier_then_granted"], ["respond"])
+
+    # An owner's historical consent-set after the change authorises nothing now.
+    cases["carrier_then_consent"] = request("Look, then a historical consent.")
     changed(cases["carrier_then_consent"], role="carrier", by=agent)
     consent_set(cases["carrier_then_consent"], "task", ["/srv/work"])
 
@@ -94,14 +111,22 @@ def seed(root):
     # The owner's word came before the change was recorded narrower than the work now is.
     recorded_with(cases["widened"], narrow)
 
-    cases["authorised_after"] = request("Narrow, then the owner widens.")
+    cases["authorised_after"] = request("Narrow, then the owner widens.",
+                                        detail={"follow_up": "unrestricted"})
     recorded_with(cases["authorised_after"], narrow)
-    consent_set(cases["authorised_after"], "all")
+    granted(cases["authorised_after"], ["respond"])
 
-    cases["widened_again"] = request("Narrow, authorised, narrow again.")
+    cases["widened_again"] = request("Narrow, authorised, narrow again.",
+                                     detail={"follow_up": "unrestricted"})
     recorded_with(cases["widened_again"], narrow)
-    consent_set(cases["widened_again"], "task", ["/srv/a"])
+    granted(cases["widened_again"], ["respond"])
     recorded_with(cases["widened_again"], narrow)
+
+    # Consent wider now than in a historical snapshot: not compared, so nothing widened.
+    cases["consent_only"] = request(
+        "Only the consent is wider.",
+        detail={"consent": {"mode": "all", "workspaces": ["/srv/w"], "categories": ["network"]}})
+    recorded_with(cases["consent_only"], historical)
 
     cases["equal"] = request("Nothing wider.", detail={"follow_up": "unrestricted"})
     recorded_with(cases["equal"], {**narrow, "follow_up": "unrestricted"})

@@ -26,8 +26,8 @@ WHAT IT IS NOT. Not a Workflow engine: no stage, no position, no rule decides a
 change. A person decides it -- the owner, or the carrier by its own judgment
 under the authority the request already has -- and says why and on what
 evidence. A Workflow grants nothing (the Kind says so), so changing one grants
-nothing either: grants, run consent, Task Gravity and the request's reach are
-read from where they always were, and this writes none of them.
+nothing either: grants, Task Gravity and the request's reach are read from
+where they always were, and this writes none of them.
 """
 
 from __future__ import annotations
@@ -300,35 +300,40 @@ def _evidence_label(cv, ref) -> dict:
 # implementation that was not already authorised, and that is enforced where
 # work is executed, not only said to the agent. Execution authority is decided
 # from the owner's records alone -- the request's granted operations
-# (`authority_of`), its run consent (`consent.of_request`: mode, workspaces,
-# categories, web research) and its Task Gravity -- and the permission policy
-# reads nothing else. These functions hold that line at dispatch: a change
-# records what the work could do at that moment, and a later run of the
-# request whose authority is wider is refused before anything starts, unless
-# the owner has acted on the work since the change.
+# (`authority_of`) and its Task Gravity. These functions hold that line at
+# dispatch: a change records what the work could do at that moment, and a
+# later run of the request whose authority is wider is refused before anything
+# starts, unless the owner has acted on the work since the change.
+#
+# Run consent was retired on 2026-12-10 (docs/execution.md): a snapshot no
+# longer carries it, and a historical snapshot's `consent`, or an owner's
+# historical `consent-set`, is not read. The Rust reading
+# (`crates/mentis-server/src/mars/workflow.rs`) is the same.
 
-#: How far each consent mode lets work proceed without the owner. `deny` and
-#: `task` both proceed with routine work in the approved workspaces; they
-#: differ in whether the rest is refused or asked, which widens nothing.
-_MODE_REACH = {"ask": 0, "deny": 1, "task": 1, "all": 2}
+
+def _lineage(cv, expectation) -> list[dict]:
+    """The request and every request above it, origin last."""
+    out, cur, seen = [], expectation, set()
+    while cur and cur not in seen:
+        a = cv._act(cur)
+        if a is None or a["act"] != "expectation-recorded":
+            break
+        seen.add(cur)
+        out.append(a)
+        cur = a.get("caused_by")
+    return out
 
 
 def authority_snapshot(cv, expectation) -> dict:
-    """What the work may do now, from the owner's records only."""
-    from mentis.operational import discovery, follow_up_for
-    from mentis.operational import consent as _consent
+    """What the work may do now, from the owner's records only: its
+    operations and Task Gravity."""
+    from mentis.operational import follow_up_for
     got = cv.authority_of(expectation)
-    c = _consent.of_request(cv, expectation)
     try:
         follow = follow_up_for(cv, expectation)
     except Exception:                                     # noqa: BLE001
         follow = None
     return {"operations": sorted(got.get("operations") or ()),
-            "consent": {"mode": c.get("mode"),
-                        "workspaces": sorted(c.get("workspaces") or ()),
-                        "categories": sorted(c.get("categories") or ()),
-                        "research": bool((c.get("research") or {})
-                                         .get("authorized"))},
             "follow_up": follow}
 
 
@@ -343,38 +348,25 @@ def _follow_reach(value) -> float:
 
 
 def _wider(before, now) -> list[str]:
-    """Every way `now` lets the work do more than `before`, in words."""
-    from mentis.operations import inside
+    """Every way `now` lets the work do more than `before`, in words: added
+    operations and a wider Task Gravity. A historical snapshot's `consent` is
+    not compared."""
     out = []
-    added = sorted(set(now["operations"]) - set(before["operations"]))
+    added = sorted(set(now["operations"]) - set(before.get("operations") or ()))
     if added:
         out.append(f"organising operations {added}")
-    b, n = before["consent"], now["consent"]
-    if _MODE_REACH.get(n["mode"], 0) > _MODE_REACH.get(b["mode"], 0):
-        out.append(f"consent {b['mode']} -> {n['mode']}")
-    reach = _MODE_REACH.get(n["mode"], 0)
-    cats = sorted(set(n["categories"]) - set(b["categories"]))
-    if cats and reach:
-        out.append(f"consent categories {cats}")
-    ws = [w for w in n["workspaces"]
-          if not any(inside(w, x) for x in b["workspaces"])]
-    if ws and reach:
-        out.append(f"workspaces {ws}")
-    if n["research"] and not b["research"]:
-        out.append("web research")
-    if _follow_reach(now["follow_up"]) > _follow_reach(before["follow_up"]):
-        out.append(f"follow-up {before['follow_up']!r} -> {now['follow_up']!r}")
+    if _follow_reach(now["follow_up"]) > _follow_reach(before.get("follow_up")):
+        out.append(f"follow-up {before.get('follow_up')!r} -> {now['follow_up']!r}")
     return out
 
 
 def _owner_authorised_since(cv, expectation, at) -> bool:
-    """Whether the owner, after `at`, said what this work may do: set its
-    consent (`consent-set`), granted it authority (`authority-granted`), or
-    changed its Workflow themselves -- on this request or one above it. Only
-    these: answering a question or posting under the work says nothing about
-    what it may do (found by independent review)."""
+    """Whether the owner, after `at`, said what this work may do: granted it
+    authority (`authority-granted`) or changed its Workflow themselves -- on
+    this request or one above it. Only these: answering a question or posting
+    under the work says nothing about what it may do (found by independent
+    review)."""
     from mentis.conversation.owner import _owner
-    from mentis.operational.consent import SET, _lineage
     owner = _owner(cv)
     if not owner:
         return False
@@ -383,9 +375,7 @@ def _owner_authorised_since(cv, expectation, at) -> bool:
             if a.get("actor") != owner or (a.get("at") or 0) <= at:
                 continue
             d = a.get("detail") or {}
-            # A CONSENT THE OWNER SET, not a research toggle on its own.
-            if ((a["act"] == SET and "consent" in d)
-                    or a["act"] == "authority-granted"
+            if (a["act"] == "authority-granted"
                     or (CHANGE in d and (d[CHANGE] or {}).get("role") == OWNER)):
                 return True
     return False
@@ -402,15 +392,10 @@ def pending_carrier_change(cv, expectation) -> dict | None:
     """The carrier's Workflow change the owner has not yet authorised past,
     on this request or a request above it, or None.
 
-    WHILE ONE IS PENDING, WHAT THE WORK MAY MODIFY IS ONLY WHAT THE OWNER
-    EXPLICITLY CONSENTED TO. A Workflow change never authorises
-    implementation (owner ruling 2026-10-29), so the run's implicit allowance
-    to edit files in its own workspace (`permissions.standing_answer`) does
-    not apply: an edit proceeds only under the consent the owner gave (routine
-    work in approved workspaces), is asked of them under `ask`, and refused
-    under `deny`. It ends when the owner sets consent, grants authority or
-    changes the Workflow themselves (`_owner_authorised_since`)."""
-    from mentis.operational.consent import _lineage
+    A Workflow change never authorises implementation (owner ruling
+    2026-10-29): while one is pending, the work's authority may not widen past
+    what it had before (`authority_widened`). It ends when the owner grants
+    authority or changes the Workflow themselves (`_owner_authorised_since`)."""
     for level in _lineage(cv, expectation):
         carrier = [a for a in _changes(cv, level["id"])
                    if (a["detail"][CHANGE] or {}).get("role") == CARRIER]
@@ -481,7 +466,7 @@ def authority_line(cv, expectation) -> str | None:
     """What a run of a request whose Workflow changed is told about it, from
     the record: which change, and that it authorised nothing. None when the
     Workflow never changed. Information for the agent; the enforcement is
-    `authority_widened` at dispatch and the permission policy."""
+    `authority_widened` at dispatch."""
     changes = _changes(cv, expectation)
     if not changes:
         return None
@@ -495,12 +480,10 @@ def authority_line(cv, expectation) -> str | None:
             out.append(((got[0].get("body") or {}).get("name") if got else None)
                        or r)
         return ", ".join(out) or "none"
-    from mentis.operational import consent as _consent
-    label = _consent.of_request(cv, expectation).get("label")
     return (f"This request's Workflow was changed from {names(c.get('from'))} "
             f"to {names(c.get('to'))} by {cv.alias(last['actor'])} "
             f"({c.get('role')}): {last.get('because') or 'no reason recorded'}"
             f". The change authorises nothing. What this work may do is what "
-            f"it could before ({label}), and Mentis will not run it with "
+            f"it could before, and Mentis will not run it with "
             f"more. Work the owner has not asked for is still theirs to "
             f"approve (request_decision).")

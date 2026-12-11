@@ -45,14 +45,19 @@ fn a_changed_workflow_reads_as_python_reads_it() {
     // The cases say what they are meant to prove.
     let said = |case: &str, key: &str| cases[case]["python"][key].clone();
     assert!(said("plain", "line").is_null());
+    for (name, case) in cases.as_object().unwrap() {
+        assert!(case["python"]["snapshot"].get("consent").is_none(), "{name}");
+    }
     assert!(said("owner_change", "pending").is_null());
     assert!(said("carrier_change", "pending").is_string());
     assert!(said("child_of_changed", "pending").is_string());
-    assert!(said("carrier_then_consent", "pending").is_null());
+    assert!(said("carrier_then_granted", "pending").is_null());
+    // Run consent was retired on 2026-12-10: an owner's historical consent-set authorises nothing.
+    assert!(said("carrier_then_consent", "pending").is_string());
     for widened in ["widened", "widened_again"] {
         assert!(said(widened, "widened").is_string(), "{widened}");
     }
-    for kept in ["carrier_change", "authorised_after", "equal"] {
+    for kept in ["carrier_change", "authorised_after", "equal", "consent_only"] {
         assert!(said(kept, "widened").is_null(), "{kept}");
     }
     drop(writer);
