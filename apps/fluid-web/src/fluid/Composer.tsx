@@ -832,14 +832,14 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
     /* an Ask Mentis reply is handed to the one open request it follows up */
     if (!contKey || !replyTo || !whose) return
     let live = true
-    void read<{ candidates: { number: number; coordinate: boolean; authority?: string[]; consent: { mode: Inherited['consentMode'] };
+    void read<{ candidates: { number: number; coordinate: boolean; authority?: string[];
       follow_up: 'ask' | 'unrestricted' | { depth: number }; live: boolean }[] }>(
       `/api/continuation?replies_to=${encodeURIComponent(replyTo)}&participant=${encodeURIComponent(whose)}`)
       .then((got) => {
         if (!live) return
         const c = got.candidates.length === 1 ? got.candidates[0] : null
         setContRead({ key: contKey, got: { kind: 'read', candidates: got.candidates.length, inherited: c && {
-          number: c.number, coordinate: c.coordinate, authority: c.authority, consentMode: c.consent.mode, live: c.live,
+          number: c.number, coordinate: c.coordinate, authority: c.authority, live: c.live,
           followUp: c.follow_up === 'ask' ? undefined : c.follow_up === 'unrestricted' ? 'unrestricted' : c.follow_up.depth } } })
       }).catch((e: unknown) => {
         /* other rows show nothing inherited, as before (the server still
@@ -865,8 +865,8 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const askWho: Addressee = { participant: 'ask-mentis', alias: 'Ask Mentis', dispatch: true, ...(draft.askMentis ?? {}) }
   const askShown = permissionsHere && !closed && words.action === 'ask-mentis'
   useEffect(() => { if (!askShown && askPerm) setAskPerm(false) }, [askShown, askPerm])
-  /** ONE COMPACT ENTRY, saying what this Ask Mentis will carry: the Permission
-   *  Mode, anything said about authority, and the side-work permission. In the
+  /** ONE COMPACT ENTRY, saying what this Ask Mentis will carry: anything
+   *  said about authority, and the side-work permission. In the
    *  attention colour where a setting widens what the work may do, as a pill's
    *  warnings are. The same entry on both composers -- Quiet Chat's line of
    *  pills and the older one a workspace's ask is drawn in -- because the
@@ -874,11 +874,11 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
    *  both start new Work. */
   /* ON A REPLY NOTHING CHOSEN IS "UNCHANGED": the work it follows up keeps
      what was recorded for it, so the entry does not claim the defaults. */
-  const askSaid = !freshWork && !draft.askMentis?.decided?.length && !draft.askMentis?.consent
+  const askSaid = !freshWork && !draft.askMentis?.decided?.length
     && draft.askMentis?.coordinate === undefined && draft.askMentis?.followUp === undefined
     ? 'Unchanged' : chosenWords(draft.askMentis ?? {})
   const permEntry = askShown && (
-    <span className="fc-chip fc-perm" data-warn={draft.askMentis?.consent || draft.askMentis?.coordinate ? 'permissions' : undefined}>
+    <span className="fc-chip fc-perm" data-warn={draft.askMentis?.coordinate ? 'permissions' : undefined}>
       <button ref={askAt} className="fc-perm-open" aria-expanded={askPerm} aria-haspopup="dialog"
         title={`What this Ask Mentis carries: ${askSaid}. Opens the same permission controls a named request uses.`}
         aria-label={`Permissions for Ask Mentis: ${askSaid}`}

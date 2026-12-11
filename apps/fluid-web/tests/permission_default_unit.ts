@@ -5,12 +5,12 @@
  *   - saved, read back, replaced and cleared, scoped to this Brain AND this
  *     owner, with another scope's configuration left exactly as it was;
  *   - MALFORMED SAVED DATA IS UNAVAILABLE and never widens anything: no
- *     reading failure ever produces "Allow all operations";
+ *     reading failure ever widens what work may do;
  *   - A FAILED SAVE IS REPORTED, including the store that accepts a write
  *     and keeps nothing;
  *   - POPULATE, NEVER OVERRIDE, in independent copies per recipient;
- *   - the submission seam: `ask_mentis` carries the existing consent shape,
- *     three-valued `coordinate` and `follow_up`, only under Ask Mentis, and a
+ *   - the submission seam: `ask_mentis` carries three-valued `coordinate`
+ *     and `follow_up`, only under Ask Mentis, and a
  *     draft that holds none of it posts exactly what it posted before;
  *   - a draft holding only permissions is kept for the tab yet still has
  *     nothing to send;
@@ -26,7 +26,7 @@ import {
   readDefault, readable, sameAs, saveDefault, savedOf, says, scopeOf, seedAddressees, seedInto, seedable, withDecision,
   type SavedPermissions,
 } from '../src/fluid/composer/permissionDefault'
-import { askMentisSpec, bodyOf, consentSpec, emptyDraft, isEmpty, type Addressee, type Draft, type PermissionField } from '../src/composer/draft'
+import { askMentisSpec, bodyOf, emptyDraft, isEmpty, type Addressee, type Draft, type PermissionField } from '../src/composer/draft'
 import { dropDraft, keptDraft, loadDraft, saveDraft } from '../src/fluid/composer/drafts'
 
 let checks = 0
@@ -108,18 +108,14 @@ eq(readDefault(null, store()), { state: 'none' }, 'with no scope there is no def
   unreadable(JSON.stringify({ version: 2, by: { [SCOPE]: { saved: ALL } } }), 'a later version of this page', OTHER_VERSION_WHY)
   unreadable(JSON.stringify({ by: { [SCOPE]: { saved: ALL } } }), 'no version at all')
   unreadable(JSON.stringify({ version: 1, by: { [SCOPE]: ALL } }), 'an entry of the wrong shape')
-  unreadable(wrapped({}), 'a configuration that says nothing')
   unreadable(wrapped({ coordinate: 'yes' }), 'an authority that is not a yes or a no')
   unreadable(wrapped({ followUp: 0 }), 'a side-work depth of nothing')
   unreadable(wrapped({ followUp: 1.5 }), 'a depth that is not a whole number')
   unreadable(wrapped({ followUp: 'everything' }), 'a side-work permission that is not one')
-  /* LEGACY CONSENT ENTRIES: ignored cleanly rather than failing or re-applying */
-  eq(readDefault(SCOPE, store({ [PERMISSION_DEFAULT_KEY]: wrapped({ consent: { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true }) })),
-    { state: 'saved', saved: { coordinate: true }, at: 1 },
-    'a legacy entry with consent and authority keeps authority and drops consent')
-  eq(readDefault(SCOPE, store({ [PERMISSION_DEFAULT_KEY]: wrapped({ consent: { mode: 'task', workspaces: ['C:\\Work\\Mentis'] } }) })),
-    { state: 'none' },
-    'a legacy entry carrying only consent reads as none rather than unreadable')
+  /* AN ENTRY THAT SAYS NOTHING THIS VERSION HOLDS applies nothing: none */
+  eq(readDefault(SCOPE, store({ [PERMISSION_DEFAULT_KEY]: wrapped({}) })), { state: 'none' }, 'a configuration that says nothing is none')
+  eq(readDefault(SCOPE, store({ [PERMISSION_DEFAULT_KEY]: wrapped({ other: 1, coordinate: true }) })),
+    { state: 'saved', saved: { coordinate: true }, at: 1 }, 'fields this version does not hold are not read')
   /* THE POINT OF ALL OF THAT: nothing unreadable ever arrives as a permission */
   for (const raw of ['{not json', wrapped({ coordinate: 'yes' }), wrapped({ followUp: 'everything' })]) {
     const r = readDefault(SCOPE, store({ [PERMISSION_DEFAULT_KEY]: raw }))
@@ -127,9 +123,6 @@ eq(readDefault(null, store()), { state: 'none' }, 'with no scope there is no def
     ok(!('saved' in r), 'and carries no configuration at all: a fresh draft is populated with nothing')
   }
   /* readable() itself, which is what both directions go through */
-  eq(readable({ consent: { mode: 'task', workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, followUp: 2 }),
-    { coordinate: true, followUp: 2 },
-    'legacy consent is ignored while authority and side work are kept')
   eq(readable({ coordinate: false }), { coordinate: false }, '"does this work only" is a value, not an absence')
   eq(says({}), false, 'a configuration that says nothing says nothing')
   eq(says({ coordinate: false }), true, 'and saying "no" is saying something')
@@ -172,7 +165,6 @@ eq(readDefault(null, store()), { state: 'none' }, 'with no scope there is no def
   const saved: SavedPermissions = { coordinate: true, followUp: 2 }
   const fresh = populate<Addressee>({ participant: 'ent-a', alias: '@Vera', dispatch: true }, saved)
   eq([fresh.coordinate, fresh.followUp], [true, 2], 'somebody newly marked for work is populated with authority and side-work permission')
-  eq(fresh.consent, undefined, 'Permission Mode is never populated')
   /* WHAT THE OWNER HAS DECIDED STAYS DECIDED */
   const edited = populate<Addressee>({ participant: 'ent-b', alias: '@Quill', dispatch: true, coordinate: false, followUp: undefined }, saved)
   eq(edited.coordinate, false, '"does this work only" is an answer and is kept')
@@ -206,20 +198,18 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
   const plain = bodyOf(d({ text: 'do the thing' }), 'ent-owner', [])
   ok(!('ask_mentis' in plain), 'a draft with no permission selections posts exactly what it posted before')
   eq(plain.action, 'ask-mentis', 'and still asks Mentis')
-  /* the three selections, in the shapes a dispatch already uses */
-  const chose = { consent: { mode: 'all' as const, workspaces: ['C:\\Work\\Mentis'] }, coordinate: true, followUp: 1 }
+  /* the selections, in the shapes a dispatch already uses */
+  const chose = { coordinate: true, followUp: 1 }
   const body = bodyOf(d({ text: 'do it', askMentis: chose }), 'ent-owner', []) as Record<string, unknown>
-  eq(body.ask_mentis, { consent: consentSpec(chose.consent), coordinate: true, follow_up: { depth: 1 } },
-    'Ask Mentis carries the existing consent shape, the authority and the side-work permission')
-  eq((body.ask_mentis as { consent: unknown }).consent, { mode: 'all', workspaces: ['C:\\Work\\Mentis'] }, 'the consent is the one a named dispatch sends')
+  eq(body.ask_mentis, { coordinate: true, follow_up: { depth: 1 } },
+    'Ask Mentis carries the authority and the side-work permission')
   /* THE SAME STRUCTURES AS A NAMED DISPATCH, not a second shape */
   const named = bodyOf(d({ text: 'do it', to: [{ participant: 'ent-a', alias: '@Vera', dispatch: true, ...chose }] }), 'ent-owner', []) as Record<string, unknown>
   const one = (named.dispatch as Record<string, unknown>[])[0]
-  eq((body.ask_mentis as Record<string, unknown>).consent, one.consent, 'the consent a named request sends and the one Ask Mentis sends are one shape')
-  eq((body.ask_mentis as Record<string, unknown>).follow_up, one.follow_up, 'and so is the side-work permission')
+  eq((body.ask_mentis as Record<string, unknown>).follow_up, one.follow_up, 'the side-work permission a named request sends and the one Ask Mentis sends are one shape')
   ok(!('ask_mentis' in named), 'and a named request carries none of it: each dispatch carries its own')
   /* THREE-VALUED AUTHORITY */
-  const absent = bodyOf(d({ text: 'x', askMentis: { consent: chose.consent } }), 'ent-owner', []) as Record<string, unknown>
+  const absent = bodyOf(d({ text: 'x', askMentis: { followUp: 1 } }), 'ent-owner', []) as Record<string, unknown>
   ok(!('coordinate' in (absent.ask_mentis as object)), 'nothing said about authority sends nothing: Ask Mentis organises work as it always has')
   const off = bodyOf(d({ text: 'x', askMentis: { coordinate: false } }), 'ent-owner', []) as Record<string, unknown>
   eq(off.ask_mentis, { coordinate: false }, 'and the owner narrowing it is sent, not read as nothing chosen')
@@ -228,18 +218,18 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
   /* A REPLY MAY CHANGE PERMISSIONS (owner, 2026-11-28): "Ask", chosen there,
      narrows what the continued work carried, so it is said; on new Work it
      stays unsaid, as before. */
-  const asked: PermissionField[] = ['consent', 'followUp']
+  const asked: PermissionField[] = ['followUp']
   eq(askMentisSpec({ decided: asked }), {}, 'on new Work a chosen Ask is unsaid')
-  eq(askMentisSpec({ decided: asked }, true), { consent: { mode: 'ask', workspaces: [] }, follow_up: 'ask' },
+  eq(askMentisSpec({ decided: asked }, true), { follow_up: 'ask' },
     'on a reply a chosen Ask is sent')
   eq(askMentisSpec({}, true), {}, 'and on a reply nothing chosen is still nothing sent')
   const narrowed = bodyOf(d({ text: 'x', to: [{ participant: 'ent-a', alias: '@Vera', dispatch: true, decided: asked }] }),
     'ent-owner', [], 'record-only', { continuing: true }) as { dispatch: Record<string, unknown>[] }
-  eq([narrowed.dispatch[0].consent, narrowed.dispatch[0].follow_up], [{ mode: 'ask', workspaces: [] }, 'ask'],
+  eq(narrowed.dispatch[0].follow_up, 'ask',
     'a named continuation carries the Ask the owner chose')
-  const widened = bodyOf(d({ text: 'x', to: [{ participant: 'ent-a', alias: '@Vera', dispatch: true, followUp: 2,
-    consent: { mode: 'task', workspaces: ['C:\w'] } }] }), 'ent-owner', [], 'record-only', { continuing: true }) as { dispatch: Record<string, unknown>[] }
-  eq([widened.dispatch[0].consent, widened.dispatch[0].follow_up], [{ mode: 'task', workspaces: ['C:\w'] }, { depth: 2 }],
+  const widened = bodyOf(d({ text: 'x', to: [{ participant: 'ent-a', alias: '@Vera', dispatch: true, followUp: 2 }] }),
+    'ent-owner', [], 'record-only', { continuing: true }) as { dispatch: Record<string, unknown>[] }
+  eq(widened.dispatch[0].follow_up, { depth: 2 },
     'and a wider choice exactly as on new Work')
   /* ONLY UNDER ASK MENTIS */
   const recorded = bodyOf(d({ text: 'x', action: 'record-only', askMentis: chose }), 'ent-owner', [])
@@ -257,7 +247,7 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
   const bare = bodyOf(d({ text: 'x', askMentis: chose, to: [worker()] }), 'ent-owner', [])
   const marked = bodyOf(d({
     text: 'x', restored: true, seeded: true, seededIn: SCOPE,
-    askMentis: { ...chose, decided: byHand('consent') },
+    askMentis: { ...chose, decided: byHand('followUp') },
     to: [worker({ seeded: true, decided: byHand('coordinate') })],
   }), 'ent-owner', [])
   eq(Object.keys(marked).sort(), Object.keys(bare).sort(), 'a marked-up draft posts the same fields as a bare one')
@@ -271,7 +261,7 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
   const bag = store()
   ;(globalThis as { sessionStorage?: Storage }).sessionStorage = bag
   const where = 'conversation:ent-conv'
-  const only: Draft = { ...emptyDraft(), seeded: true, askMentis: { consent: { mode: 'all', workspaces: [] }, coordinate: true } }
+  const only: Draft = { ...emptyDraft(), seeded: true, askMentis: { coordinate: true, followUp: 1 } }
   ok(isEmpty(only), 'a draft holding only permissions still has nothing to send: Send stays disabled and the composer stays closed')
   saveDraft(where, only)
   ok(bag.bag['mentis:fluid:draft:' + where], 'it is kept for the tab all the same')
@@ -305,7 +295,6 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
     'only what the owner decided survives the default being taken out')
   eq(onlyDecided({ ...ALL }), {}, 'and a wholly filled-in subject keeps nothing of it')
   eq(onlyDecided({ decided: byHand('followUp') }), { decided: ['followUp'] }, 'an explicit Ask is a decision and is kept as one')
-  eq(onlyDecided({ ...ALL, consent: { mode: 'all', workspaces: [] } } as Addressee), {}, 'any legacy consent is stripped too')
   /* WHAT IS KEPT IN THE DRAFT AND WHAT IS SAVED ARE NOT THE SAME THING */
   eq(askOf({ ...ALL, decided: byHand('coordinate') }), { ...ALL, decided: ['coordinate'] }, 'the draft keeps which fields the owner decided')
   eq(savedOf({ ...ALL, decided: byHand('coordinate') } as SavedPermissions), ALL, 'a saved configuration holds no decisions: everything in it was chosen')
@@ -361,7 +350,7 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
     'somebody only addressed takes nothing: nothing runs for them')
   const left = leftFreshWork(withWorker)
   eq(left.askMentis, undefined, 'leaving new Work takes the default out of the draft')
-  eq([left.to[0].consent, left.to[0].coordinate, left.to[0].followUp], [undefined, undefined, undefined],
+  eq([left.to[0].coordinate, left.to[0].followUp], [undefined, undefined],
     'and out of whoever had taken a copy of it')
   eq(left.to[0].seeded, undefined, 'who is no longer marked as having taken anything')
   const theirs = leftFreshWork(filled({ askMentis: { ...ALL, decided: ['coordinate'] } }))
@@ -444,14 +433,10 @@ ok(/this browser only/.test(DEFAULT_LIMITS) && /backup will not bring it back/.t
   /* EVERY PERMISSION ROW RECORDS THE OWNER'S DECISION (B4): three authority
      options for Ask Mentis, two for a named request, and side work */
   eq(o.match(/decided\(\{ \.\.\.who/g)?.length, 6, 'every permission row records that the owner decided it')
-  ok(!/pick: \(\) => choose\(\{ \.\.\.who, (consent|coordinate|followUp)/.test(o), 'and no permission row sets one without recording it')
+  ok(!/pick: \(\) => choose\(\{ \.\.\.who, (coordinate|followUp)/.test(o), 'and no permission row sets one without recording it')
   const s = src('fluid/composer/Settings.tsx')
   eq(s.match(/withDecision\(\{ \.\.\.who/g)?.length, 2, 'the older settings panel records them too')
-  /* Permission Mode rows are gone; side-work row remains shared */
-  eq(o.match(/key: 'consent'/g), null, 'Permission Mode row is removed from Operations')
-  eq(o.match(/key: 'within'/g), null, 'Workspaces-within row is removed from Operations')
-  eq(o.match(/key: 'also'/g), null, 'Optional-categories row is removed from Operations')
-  ok(!/ConsentRows/.test(s), 'Permission Mode controls are removed from Settings')
+  /* the side-work row is shared */
   eq(o.match(/key: 'gravity'/g)?.length, 1, 'side-work permission is built once, for named work and Ask Mentis alike')
   has(o, /if \(ask \|\| who\.dispatch\) \{/, 'and both reach that row')
   /* and nothing about a participant or a runtime in the generic panel */

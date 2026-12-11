@@ -1466,11 +1466,11 @@ test('real Composer adapter migrates held draft/reply and cannot take the main c
   assert.equal(miniReplyTarget(r)?.id, 'ent-post11111a')
   let changes = 0
   const stop = adapter.drafts!.subscribe(() => changes++)
-  adapter.drafts!.save({ ...adapter.drafts!.load(), text: 'mini changed', to: [{ participant: 'ent-agent11111', alias: '@Agent', dispatch: true, consent: { mode: 'all', workspaces: [] }, coordinate: true }] })
+  adapter.drafts!.save({ ...adapter.drafts!.load(), text: 'mini changed', to: [{ participant: 'ent-agent11111', alias: '@Agent', dispatch: true, followUp: 3, coordinate: true }] })
   assert.equal(changes, 1)
   assert.equal(s.snapshot().draft, 'mini changed')
   assert.equal(loadDraft(`conversation:${OWN}`).text, 'main words')
-  assert.equal(miniComposerDraft(r).to[0].consent?.mode, 'all')
+  assert.equal(miniComposerDraft(r).to[0].followUp, 3)
   stop(); s.dispose(); dropDraft(`conversation:${OWN}`)
 })
 
@@ -1478,7 +1478,7 @@ test('bodyOf Work choices and intentional parts survive ordinary Magnet routing'
   const collection = { post: 'ent-collect11111', at: 1, artifact: { ref: 'adm-batch11111', digest: 'digest-1', size: 12, media_type: 'application/json' } }
   const draft = { ...emptyDraft(), text: 'My actual question', to: [{ participant: 'ent-agent11111', alias: '@Agent', dispatch: true,
     runtime: 'codex', model: 'chosen-model', effort: 'high', persona: 'ent-persona111', newInstance: true, coordinate: true,
-    consent: { mode: 'task' as const, workspaces: ['C:\\Work'], extra: ['network'] }, followUp: 2, executionMode: 'sandboxed' as const }],
+    followUp: 2, executionMode: 'sandboxed' as const }],
     attached: [{ id: 'extra', name: 'extra', mime: 'text/plain', size: 3, ref: 'adm-extra11111', state: 'held' as const }] }
   const built = bodyOf(draft, ME, ['ent-topic11111'])
   const routed = composerRequest(built, 'mag-fixture', ME, 'ent-reply11111', 'same-op', collection) as any
@@ -2089,7 +2089,7 @@ test('joined composer preserves raw words and explicit empty selections on every
     const d = { ...emptyDraft(), action, text: raw,
       marks: [{ kind: 'topic' as const, topic: 'ent-topic11111', text: '#setup', start: 7 }],
       to: action === 'ask-participant' ? [{ participant: AGENT, alias: '@Agent', dispatch: true,
-        coordinate: false, followUp: 1, consent: { mode: 'deny' as const, workspaces: [] } }] : [],
+        coordinate: false, followUp: 1 }] : [],
     }
     adapter.drafts!.save(d)
     const authored = bodyOf(d, ME, [], 'ask-mentis', { references: 'audited' })
@@ -2108,7 +2108,7 @@ test('joined composer preserves raw words and explicit empty selections on every
       const dispatch = (calls[0].dispatch as any[])[0]
       assert.equal(dispatch.coordinate, false)
       assert.equal(dispatch.follow_up.depth, 1)
-      assert.deepEqual(dispatch.consent, { mode: 'deny', workspaces: [] })
+      assert.equal('consent' in dispatch, false)
     }
     s.dispose()
   }
