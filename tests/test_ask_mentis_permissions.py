@@ -15,7 +15,7 @@ import pytest
 
 from mentis.conversation import posting
 from mentis.execution import RunResult
-from mentis.operational import consent as C, follow_up_of
+from mentis.operational import follow_up_of
 from mentis.operational.runs import asked_with
 from mentis.web import dispatch as D, resume_intake
 from mentis.worker import AUTHORITY, may_coordinate
@@ -34,7 +34,6 @@ def observed(world):
         start = next(a for a in world["cv"].history(execution=spec.run_id)
                      if a["act"] == "execution-started")
         kept.append({"grant": grant, "start": start, "spec": spec,
-                     "consent": C.of_run(world["cv"], start["id"]),
                      "asked_with": asked_with(world["cv"], start)})
         now = time.time()
         return RunResult(run_id=spec.run_id, backend=spec.backend,
@@ -106,9 +105,7 @@ def test_selections_reach_one_assignment_and_actual_grant(
     cid = a_conversation(world)
     ws = tmp_path / "approved"
     ws.mkdir()
-    settings = {"consent": {"mode": "all", "workspaces": [str(ws)],
-                            "categories": ["read", "test"]},
-                "follow_up": {"depth": 1}}
+    settings = {"follow_up": {"depth": 1}}
     if coordinate is not None:
         settings["coordinate"] = coordinate
     expected = posting.ask_mentis_permissions(settings)
@@ -117,7 +114,7 @@ def test_selections_reach_one_assignment_and_actual_grant(
         exp = out["expectation"]
         assert not cv.authority_of(exp)["act"]
         # Later browser values cannot replace what was recorded at submission.
-        settings.update(consent="ask", coordinate=True, follow_up="ask")
+        settings.update(coordinate=True, follow_up="ask")
         resumed = resume_intake(cv, exp, by=world["who"]["@brian"],
                                 enqueue=lambda **kw: world["sent"].append(kw))
         assert resumed["resumed"]
@@ -141,41 +138,24 @@ def test_selections_reach_one_assignment_and_actual_grant(
     _run(world, exp)
     actual = observed[-1]
     assert may_coordinate(actual["grant"]) is (coordinate is not False)
-    assert actual["consent"]["mode"] == "all"
-    assert str(ws) in actual["consent"]["workspaces"]
-    assert actual["consent"]["categories"] == ["read", "test"]
-    assert actual["spec"].consent["mode"] == "task"  # existing MARS boundary
+    told = actual["spec"].consent or {}            # the session configuration sent to MARS
+    assert (told.get("mode"), told.get("workspaces")) == ("task", [])
     assert actual["asked_with"]["follow_up"] == {"depth": 1}
+    # /api/working rows and /fluid/api/runs items carry `asked_with`: no run consent
+    assert "consent" not in actual["asked_with"]
     assert follow_up_of(cv, exp) == {"depth": 1}
 
 
-@pytest.mark.parametrize("mode", ["ask", "task", "deny", "all"])
-def test_each_consent_mode_reaches_the_execution_policy(world, observed, tmp_path, mode):
-    from mentis.web.permissions import make_policy
-    from tests.test_run_consent import _shell
+@pytest.mark.parametrize("consent", ["all", {"mode": "task"}, "ask", {}, None])
+def test_run_consent_in_ask_mentis_is_refused_as_retired(world, consent):
+    """D4: run consent was retired on 2026-12-10; a post carrying it is refused (422 at the
+    door) in the native words, and nothing is written."""
     cid = a_conversation(world)
-    ws = tmp_path / "approved"
-    ws.mkdir()
-    out = say(world, cid, "carry this", action="ask-mentis", ask_mentis={
-        "coordinate": False, "consent": {"mode": mode, "workspaces": [str(ws)]},
-        "follow_up": "ask"})
-    _run(world, out["expectation"])
-    actual = observed[-1]
-    assert actual["consent"]["mode"] == mode
-    assert not may_coordinate(actual["grant"])
-    assert actual["spec"].consent["mode"] == ("task" if mode == "all" else mode)
-    # The existing policy answers real operation requests from the same run.
-    policy = make_policy(world["state"])
-    request = {**_shell("python -m pytest -q"), "shell_cwd": str(ws),
-               "shell": "powershell"}
-    run = actual["start"]["id"]
-    if mode != "ask":  # Ask deliberately waits for the owner on non-standing operations.
-        assert policy(run, "fixture", request, {}) == "once"
-    if mode == "deny":
-        outside = {**_shell("curl https://example.com"), "shell_cwd": str(ws)}
-        assert policy(run, "fixture", outside, {}) is None
-        assert (C.answered(world["cv"], run)[-1]["by"],
-                C.answered(world["cv"], run)[-1]["answer"]) == ("deny", "refused")
+    before = _written(world)
+    out = say(world, cid, "carry this", action="ask-mentis",
+              ask_mentis={"consent": consent, "coordinate": False})
+    assert out == {"error": posting.CONSENT_RETIRED, "refused": True}
+    assert _written(world) == before and not world["sent"]
 
 
 @pytest.mark.parametrize("route", ["classic", "posts", "requests"])
@@ -183,8 +163,7 @@ def test_owner_posting_doors_and_retries_carry_the_whole_object(world, route):
     cid = a_conversation(world)
     body = {"author": world["who"]["@brian"], "text": "carry this",
             "action": "ask-mentis", "op": "permission-request",
-            "ask_mentis": {"consent": "all", "coordinate": False,
-                           "follow_up": "unrestricted"}}
+            "ask_mentis": {"coordinate": False, "follow_up": "unrestricted"}}
     if route == "classic":
         path = f"/api/conversations/{cid}/turns"
     elif route == "posts":
@@ -201,8 +180,7 @@ def test_owner_posting_doors_and_retries_carry_the_whole_object(world, route):
     repeated = replay if route == "classic" else replay["operation"]
     assert replay["replayed"] and repeated["turn"] == original["turn"]
     assert _written(world) == before and len(world["sent"]) == 1
-    for key, replacement in (("coordinate", True), ("consent", "ask"),
-                             ("follow_up", "ask")):
+    for key, replacement in (("coordinate", True), ("follow_up", "ask")):
         changed = copy.deepcopy(body)
         changed["ask_mentis"][key] = replacement
         try:
@@ -233,19 +211,6 @@ def test_invalid_or_inappropriate_fields_write_nothing(world, settings):
     assert _written(world) == before and not world["sent"]
 
 
-def test_protected_or_missing_workspaces_refuse_before_writing(world, tmp_path, monkeypatch):
-    cid = a_conversation(world)
-    protected = tmp_path / "protected"
-    protected.mkdir()
-    monkeypatch.setenv("MENTIS_PROTECTED_PATHS", str(protected))
-    before = _written(world)
-    for path in (protected, tmp_path / "missing"):
-        out = say(world, cid, "carry this", action="ask-mentis", ask_mentis={
-            "consent": {"mode": "all", "workspaces": [str(path)]}})
-        assert "error" in out
-        assert _written(world) == before and not world["sent"]
-
-
 @pytest.mark.parametrize("action", [None, "record-only", "ask-participant"])
 @pytest.mark.parametrize("settings", [{}, {"coordinate": False}])
 def test_permissions_on_other_actions_are_refused_even_when_empty(world, action, settings):
@@ -267,7 +232,7 @@ def test_domain_rejects_non_owner_settings(world):
     before = _written(world)
     out, later = posting.post(world["cv"], world["state"].corpus, cid, {
         "author": world["steward"], "text": "carry this", "action": "ask-mentis",
-        "ask_mentis": {"consent": "all", "coordinate": True}},
+        "ask_mentis": {"coordinate": True}},
         written_by=lambda: "fixture")
     assert "only the owner" in out["error"]
     assert not later and _written(world) == before
@@ -279,7 +244,7 @@ def test_owner_doors_refuse_worker_grants_and_missing_owner_session(world, route
     cid = a_conversation(world)
     body = {"author": world["who"]["@brian"], "text": "carry this",
             "action": "ask-mentis", "op": "refused-owner",
-            "ask_mentis": {"consent": "all", "coordinate": True}}
+            "ask_mentis": {"coordinate": True}}
     path = f"/api/conversations/{cid}/turns"
     if route == "posts":
         path = "/fluid/api/posts"
@@ -308,7 +273,6 @@ def test_absent_and_empty_transport_preserve_existing_ask_authority(world, obser
         out = say(world, cid, "carry this", action="ask-mentis", **extra)
         _run(world, out["expectation"])
         assert may_coordinate(observed[-1]["grant"])
-        assert observed[-1]["consent"]["mode"] == "ask"
         assert observed[-1]["asked_with"]["follow_up"] == "ask"
 
 
@@ -326,18 +290,15 @@ def test_resume_and_delegation_use_recorded_values_without_defaults(
     ws = tmp_path / "approved"
     ws.mkdir()
     out = say(world, cid, "carry this and review it", action="ask-mentis", ask_mentis={
-        "consent": {"mode": "task", "workspaces": [str(ws)]},
         "coordinate": True, "follow_up": {"depth": 1}})
     exp = out["expectation"]
     crew["on_run"][exp] = [lambda g: _op(
         world, g, "delegate", participant=reviewer, work="review it",
-        return_to_me=True, resume_on_return=True, review_of=exp,
-        consent={"mode": "all"})]
+        return_to_me=True, resume_on_return=True, review_of=exp)]
     _run(world, exp)
     child = crew["results"][-1]
     assert "error" not in child, child
     child_exp = child["expectation"]
-    assert C.of_request(cv, child_exp)["mode"] == "task"  # cannot widen
     assert follow_up_of(cv, exp) == {"depth": 1}
     _run_child(world, child)
     assert not may_coordinate(crew["grants"][child_exp][-1])
@@ -346,7 +307,6 @@ def test_resume_and_delegation_use_recorded_values_without_defaults(
     first, resumed = crew["grants"][exp]
     assert resumed["operations"] == first["operations"]
     assert may_coordinate(resumed)
-    assert C.of_request(cv, exp)["mode"] == "task"
     assert len([a for a in cv.history(caused_by=exp)
                 if a["act"] == "authority-granted"]) == 1
 

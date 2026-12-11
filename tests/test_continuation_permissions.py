@@ -10,9 +10,31 @@ it was recorded, and no agent's word widens anything.
 from __future__ import annotations
 
 from mentis.operational import ASK, follow_up_for, pursuit_permitted  # noqa: F401
-from mentis.operational import consent as C
 from tests._loop import a_conversation, say, world  # noqa: F401
-from tests.test_run_consent import _carried_with_a_result, _request, ws  # noqa: F401
+
+
+def get(world, path):
+    import json
+    import urllib.request
+    req = urllib.request.Request(world["base"] + path, headers={"X-Mentis-Client": "1"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+def _request(world, cid):
+    cv = world["cv"]
+    turn = say(world, cid, "work on the repository")["turn"]
+    return turn, cv.expect(turn, of=world["steward"], kind="result", by=world["who"]["@brian"])
+
+
+def _carried_with_a_result(world, cid, **spec):
+    """Owner-asked work whose carrier has answered, ready to be continued by a reply."""
+    ada = world["who"]["@Ada"]
+    asked = say(world, cid, "@Ada carry this", action="ask-participant",
+                dispatch=[{"participant": ada, "work": "carry this", "coordinate": True, **spec}])
+    answered = world["cv"].say(cid, ada, [{"type": "text", "text": "done"}],
+                               replies_to=asked["turn"])
+    return ada, asked["expectations"][0], answered
 
 
 def _continue(world, cid, ada, answered, **spec):
@@ -74,54 +96,33 @@ def test_an_agent_cannot_widen_side_work_permission(world):
     assert follow_up_for(cv, beside) == {"depth": 1}                # the owner's word, never the agent's
 
 
-def test_permissions_on_a_follow_up_handed_to_work_govern_that_work(world, ws):
-    """An Ask Mentis follow-up the owner wrote with a Permission Mode and side-work
-    permission, handed by its carrier to the work it is about: what they chose
-    governs that work from then on, and the follow-up keeps its own record."""
+def test_side_work_permission_on_a_follow_up_handed_to_work_governs_that_work(world):
+    """An Ask Mentis follow-up the owner wrote with side-work permission, handed by its
+    carrier to the work it is about: what they chose governs that work from then on, and
+    the follow-up keeps its own record."""
     cv = world["cv"]
     cid = a_conversation(world)
     work = say(world, cid, "build the thing", action="ask-mentis")["expectation"]
-    assert C.of_request(cv, work)["mode"] == ASK and follow_up_for(cv, work) == ASK
-    follow = say(world, cid, "and you may run the tests and pursue side work", action="ask-mentis",
-                 ask_mentis={"consent": {"mode": "task", "workspaces": [ws["repo"]]},
-                             "follow_up": {"depth": 1}})
+    assert follow_up_for(cv, work) == ASK
+    follow = say(world, cid, "and you may pursue side work", action="ask-mentis",
+                 ask_mentis={"follow_up": {"depth": 1}})
     assert "error" not in follow, follow
     follow = follow["expectation"]
     got = cv.attach_follow_up(follow, work, by=world["steward"])
     assert "error" not in got, got
-    now = C.of_request(cv, work)
-    assert now["mode"] == "task" and ws["repo"] in now["workspaces"]
-    assert now["source"] == "owner-changed" and now["granted_at"] == work
     assert follow_up_for(cv, work) == {"depth": 1}
-    # the follow-up's own record is unchanged
     assert cv._act(follow)["detail"]["follow_up"] == {"depth": 1}
 
 
-def test_a_later_handed_follow_up_narrows_again(world, ws):
-    cv = world["cv"]
+def test_run_consent_on_a_continuation_is_refused_as_retired(world):
+    """D4: a reply that continues work and still carries run consent is refused in the
+    native words; nothing is written."""
+    from mentis.conversation.posting import CONSENT_RETIRED
     cid = a_conversation(world)
-    work = say(world, cid, "build the thing", action="ask-mentis",
-               ask_mentis={"consent": {"mode": "task", "workspaces": [ws["repo"]]},
-                           "follow_up": "unrestricted"})["expectation"]
-    assert C.of_request(cv, work)["mode"] == "task"
-    follow = say(world, cid, "stop: ask me first from now on", action="ask-mentis",
-                 ask_mentis={"consent": {"mode": "ask", "workspaces": []},
-                             "follow_up": "ask"})["expectation"]
-    assert "error" not in cv.attach_follow_up(follow, work, by=world["steward"])
-    assert C.of_request(cv, work)["mode"] == ASK
-    assert follow_up_for(cv, work) == ASK
-
-
-def test_a_handed_follow_up_with_no_permissions_changes_nothing(world, ws):
-    cv = world["cv"]
-    cid = a_conversation(world)
-    work = say(world, cid, "build the thing", action="ask-mentis",
-               ask_mentis={"consent": {"mode": "task", "workspaces": [ws["repo"]]},
-                           "follow_up": {"depth": 2}})["expectation"]
-    follow = say(world, cid, "also mention the date", action="ask-mentis")["expectation"]
-    assert "error" not in cv.attach_follow_up(follow, work, by=world["steward"])
-    assert C.of_request(cv, work)["mode"] == "task"
-    assert follow_up_for(cv, work) == {"depth": 2}
+    ada, _first, answered = _carried_with_a_result(world, cid)
+    for consent in ({"mode": "ask"}, None):          # its presence alone refuses
+        got = _continue(world, cid, ada, answered, consent=consent)
+        assert got == {"error": CONSENT_RETIRED, "refused": True}
 
 
 # -- a continuation's narrowing reaches the work it continues (owner, 2026-11-28) --------------
@@ -137,37 +138,6 @@ def test_narrowing_on_a_continuation_also_narrows_the_work_it_continues(world):
     assert follow_up_for(cv, new) == {"depth": 1}
     assert follow_up_for(cv, first) == {"depth": 1}            # narrowed, not left wide
     assert cv._act(first)["detail"]["follow_up"] == "unrestricted"   # its record is untouched
-
-
-def test_consent_narrowed_on_a_continuation_reaches_the_continued_work_and_its_children(world, ws):
-    cv = world["cv"]
-    cid = a_conversation(world)
-    ada, first, answered = _carried_with_a_result(
-        world, cid, consent={"mode": "all", "workspaces": [ws["repo"]]})
-    # work the carrier delegated under the first request, still open
-    child = cv.expect(cv._act(first)["turn"], of=world["steward"], kind="result",
-                      by=ada, caused_by=first)
-    assert C.of_request(cv, child)["mode"] == "all"
-    got = _continue(world, cid, ada, answered, consent={"mode": "ask"})
-    assert "error" not in got, got
-    assert C.of_request(cv, first)["mode"] == "ask"
-    assert C.of_request(cv, first)["source"] == "owner-changed"
-    assert C.of_request(cv, child)["mode"] == "ask"
-    assert C.of_request(cv, got["expectations"][0])["mode"] == "ask"
-
-
-def test_widening_on_a_continuation_widens_the_work_it_continues(world, ws):
-    """Owner, 2026-11-28: explicit owner authorization is honoured on the existing work,
-    without an artificial new request."""
-    cv = world["cv"]
-    cid = a_conversation(world)
-    ada, first, answered = _carried_with_a_result(world, cid)
-    child = cv.expect(cv._act(first)["turn"], of=world["steward"], kind="result",
-                      by=ada, caused_by=first)
-    got = _continue(world, cid, ada, answered, consent={"mode": "all", "workspaces": [ws["repo"]]})
-    assert C.of_request(cv, got["expectations"][0])["mode"] == "all"
-    assert C.of_request(cv, first)["mode"] == "all"
-    assert C.of_request(cv, child)["mode"] == "all"      # inherited by what it delegated
 
 
 def test_coordination_taken_away_on_a_continuation_holds_the_line_of_work(world):
@@ -233,27 +203,24 @@ def test_an_agent_cannot_change_authority_by_continuing(world):
 
 
 def test_the_continuation_read_shows_what_the_work_carries(world):
-    from tests.test_run_consent import get
     cid = a_conversation(world)
     ada, first, answered = _carried_with_a_result(world, cid, follow_up={"depth": 2})
     got = get(world, f"/api/continuation?replies_to={answered}&participant={ada}")
     (c,) = got["candidates"]
     assert c["expectation"] == first and c["coordinate"] is True
-    assert c["follow_up"] == {"depth": 2} and c["consent"]["mode"] == ASK
+    assert c["follow_up"] == {"depth": 2} and "consent" not in c
 
 
-def test_an_ask_mentis_reply_is_shown_what_the_work_it_follows_up_has(world, ws):
+def test_an_ask_mentis_reply_is_shown_what_the_work_it_follows_up_has(world):
     """Review E-2: the Ask Mentis panel on a reply reads the one open request it would join."""
-    from tests.test_run_consent import get
     cv = world["cv"]
     cid = a_conversation(world)
     work = say(world, cid, "build the thing", action="ask-mentis",
-               ask_mentis={"consent": {"mode": "task", "workspaces": [ws["repo"]]},
-                           "follow_up": {"depth": 2}})["expectation"]
+               ask_mentis={"follow_up": {"depth": 2}})["expectation"]
     turn = cv._act(work)["turn"]
     got = get(world, f"/api/continuation?replies_to={turn}&participant=ask-mentis")
     (c,) = got["candidates"]
-    assert c["expectation"] == work and c["consent"]["mode"] == "task"
+    assert c["expectation"] == work and "consent" not in c
     assert c["follow_up"] == {"depth": 2}
 
 
@@ -277,6 +244,6 @@ def test_a_permission_reply_prefers_the_authorised_work_on_a_turn(world):
                 dispatch=[{"participant": ada, "work": "a", "coordinate": True},
                           {"participant": ada, "work": "b"}])
     answered = cv.say(cid, ada, [{"type": "text", "text": "done"}], replies_to=asked["turn"])
-    got = _continue(world, cid, ada, answered, consent={"mode": "ask"})
+    got = _continue(world, cid, ada, answered, follow_up="ask")
     assert "error" not in got, got
     assert cv._act(got["expectations"][0])["caused_by"] == asked["expectations"][0]

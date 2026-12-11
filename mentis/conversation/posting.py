@@ -64,6 +64,21 @@ INTAKE_REQUIRES = ("call_mentis_tools",)
 
 # -- the post -----------------------------------------------------------------
 
+#: WHAT A POST STILL CARRYING RUN CONSENT IS TOLD (2026-12-10): the same words as the native
+#: door. Execution Mode (`execution_mode`, `execution_mode_ack`) is unaffected.
+CONSENT_RETIRED = ("run consent was retired on 2026-12-10: Mentis does not approve individual "
+                   "runtime operations; a run's reach is its runtime and Execution Mode")
+
+
+class ConsentRetired(ValueError):
+    """A spec carrying `consent`: refused (422), before anything is written."""
+
+
+def consent_retired() -> dict:
+    """The refusal body, as the native door words it (422 at the HTTP doors)."""
+    return {"error": CONSENT_RETIRED, "refused": True}
+
+
 def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
          _record_only=False) -> tuple[dict, list]:
     """Record the Turn, then do only what the AUTHOR asked for.
@@ -154,6 +169,8 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
             return {"error": "only the owner may submit ask_mentis permissions"}, []
         try:
             intake_permissions = ask_mentis_permissions(body["ask_mentis"])
+        except ConsentRetired:
+            return consent_retired(), []
         except ValueError as exc:
             return {"error": str(exc)}, []
 
@@ -262,8 +279,8 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
             # (`operational.follow_up_for`); refused in words when
             # it is not one of those, never read as a wider one.
             #
-            # A CONTINUATION TAKES IT TOO (owner, 2026-11-28), as it takes
-            # consent: inheriting it is a convenience, not a constraint. Said
+            # A CONTINUATION TAKES IT TOO (owner, 2026-11-28): inheriting it
+            # is a convenience, not a constraint. Said
             # here it is recorded on the continuing request and governs that
             # work and what it hands on; the request it continues keeps its
             # own. Only the owner's word is read below the original request,
@@ -275,31 +292,13 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
                             follow_up_value(spec["follow_up"])}
                 except ValueError as exc:
                     return {"error": str(exc)}, []
-            # RUN CONSENT IS THE AUTHOR'S TOO, on this request: which of the
-            # work's operations proceed without asking (docs/run-consent.md).
-            # Validated here -- workspaces that exist, no Brain, no
-            # credentials -- and refused in words otherwise. An agent's
-            # consent only narrows what its request inherits
-            # (`operational.consent`), so this grants nobody anything.
-            #
-            # A CONTINUATION TAKES IT TOO (owner, 2026-11-05): the owner sets
-            # consent whenever and wherever they like. It is recorded on the
-            # continuing request, so it applies to that work and what it
-            # delegates, and the request it continues keeps its own.
-            if spec.get("consent") is not None:
-                from mentis.operational.consent import consent_value
-                try:
-                    value = consent_value(spec["consent"])
-                except ValueError as exc:
-                    return {"error": str(exc)}, []
-                if value is not None:
-                    plan = {**plan, "consent": value}
-                else:
-                    # "ask", SAID, IS KEPT: under a wider consent it narrows
-                    # (`of_request`); with nothing above it, it is the default.
-                    plan = {**plan, "consent": {"mode": "ask"}}
-            # EXECUTION MODE IS THE AUTHOR'S TOO, on this request, and independent of
-            # its consent (owner, 2026-11-11; `execution.mode`): recorded on the request
+            # RUN CONSENT IS RETIRED (2026-12-10): a spec still carrying it is
+            # refused in the same words as the native door, before anything is
+            # written. Requests recorded with it earlier keep it in the record.
+            if "consent" in spec:
+                return consent_retired(), []
+            # EXECUTION MODE IS THE AUTHOR'S TOO, on this request (owner, 2026-11-11;
+            # `execution.mode`): recorded on the request
             # so every run of it uses it. Only the owner chooses beyond `sandboxed`;
             # unrestricted host execution carries the owner's acknowledgement of the
             # current notice; a named runtime that does not support the mode is refused
@@ -685,16 +684,6 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
                                         conversation=cid)
     except _AnchorRefused as refused:
         return refused.refusal, []
-    # A CONTINUATION THAT SAYS WHAT THE WORK MAY DO can take permission away
-    # from runs still carrying the work it continues (`consent.of_request`,
-    # `authority_in_force`): live runs are rechecked now, once it is durable,
-    # exactly as when the owner changes consent on a run.
-    if any(p.get("continues") and (p.get("consent") is not None
-                                   or p.get("source") == "explicit")
-           for p in (out.get("authority") or {}).values()
-           if isinstance(p, dict)):
-        from mentis.operational import consent as _consent
-        _consent._after_set(cv, None, None)
     # STARTED ONLY ONCE ALL OF IT IS DURABLE, by the caller. `dispatch_soon`
     # starts a thread and records its own failures, so what is owed is never
     # left without either a run or a recorded reason there is none.
@@ -1070,14 +1059,16 @@ def ask_mentis_permissions(raw) -> dict:
     """Validate the bounded Ask Mentis transport with the existing validators.
 
     Absent coordination retains legacy intake authority; explicit false records
-    an empty authority result at assignment. Consent and Task Gravity are the
-    same concrete values a named request carries, read by the same enforcement.
+    an empty authority result at assignment. Task Gravity is the same concrete
+    value a named request carries. Run consent is retired (`ConsentRetired`).
     """
     if not isinstance(raw, dict):
-        raise ValueError("ask_mentis is an object of consent, coordinate and follow_up")
+        raise ValueError("ask_mentis is an object of coordinate and follow_up")
     unknown = set(raw) - {"consent", "coordinate", "follow_up", "reach"}
     if unknown:
         raise ValueError(f"unknown ask_mentis fields: {sorted(unknown)}")
+    if "consent" in raw:                       # its presence alone, even null
+        raise ConsentRetired(CONSENT_RETIRED)
     out = {}
     if "reach" in raw:
         if raw["reach"] != "work":
@@ -1087,12 +1078,6 @@ def ask_mentis_permissions(raw) -> dict:
         if not isinstance(raw["coordinate"], bool):
             raise ValueError("ask_mentis coordinate is true or false, or absent")
         out["coordinate"] = raw["coordinate"]
-    if "consent" in raw:
-        from mentis.operational.consent import consent_value
-        consent = raw["consent"]
-        if isinstance(consent, dict) and set(consent) - {"mode", "workspaces", "categories"}:
-            raise ValueError("ask_mentis consent fields are mode, workspaces and categories")
-        out["consent"] = consent_value(consent) or {"mode": "ask"}
     if "follow_up" in raw:
         from mentis.operational import follow_up_value
         follow_up = raw["follow_up"]
@@ -1159,7 +1144,7 @@ def ask_mentis(cv, *, conversation, turn, author, work, because=None,
     # constraint as separate work while the work it constrained ran on.
     # NOT WHEN THE OWNER SAID SOMETHING OF THIS REQUEST AN ATTACHED ONE DOES
     # NOT CARRY ON: what governs it, its reach, or its coordination. Their
-    # consent and follow-up permission do carry (`consent._with_handed`).
+    # follow-up permission does carry.
     if attach and governed is None and not (
             set(permissions or ()) & {"reach", "coordinate"}):
         target = follow_up_target(cv, expectation, replied,
@@ -1612,8 +1597,6 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                                 and (plan["follow_up"] != "ask"
                                      or plan.get("continues"))
                                 else {}),
-                             **({"consent": plan["consent"]}
-                                if plan.get("consent") else {}),
                              # THE OWNER'S EXECUTION MODE for every run of
                              # this request (`execution.mode.of_request`).
                              **({"execution_mode": plan["execution_mode"]}
@@ -1727,7 +1710,7 @@ def continuation(cv, spec, *, author, replying_to) -> dict:
     # authorised or not: their authorization is about the work they reply to,
     # not a reason for a new request beside it (owner, 2026-11-28).
     says_permissions = any(spec.get(k) is not None for k in
-                           ("authority", "consent", "follow_up")) or bool(spec.get("coordinate"))
+                           ("authority", "follow_up")) or bool(spec.get("coordinate"))
     candidates = (cv.continuation_candidates(replying_to, requester=author,
                                              carrier=who)
                   if replying_to else [])
