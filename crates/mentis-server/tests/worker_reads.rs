@@ -318,6 +318,26 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
             "no held artifact answered with {needle}"
         );
     }
+    // `participants(conversation=)` by `participation`'s rule, each way of taking part among what
+    // compared equal; a Participant whose only post was deleted, and the one it addressed, absent.
+    for needle in [
+        "\"takes_part\": \"joined\"",
+        "\"alias\": \"@r1-tp-poster\", \"about\": \"only posted\", \"kind\": \"agent\", \"default_runtime\": null, \"runtime_mode\": \"undeclared\", \"takes_part\": \"posted\"",
+        "\"alias\": \"@r1-tp-named\", \"about\": \"only addressed\", \"kind\": \"agent\", \"default_runtime\": null, \"runtime_mode\": \"undeclared\", \"takes_part\": \"addressed\"",
+    ] {
+        assert!(
+            compared.iter().any(|answer| answer.contains(needle)),
+            "no participants answer compared with {needle}"
+        );
+    }
+    for absent in ["@r1-tp-gone", "@r1-tp-away"] {
+        assert!(
+            !compared
+                .iter()
+                .any(|answer| answer.contains("\"takes_part\"") && answer.contains(absent)),
+            "{absent} was listed as taking part"
+        );
+    }
 }
 
 /// `/fluid/api/participants` pages as `fluid.read.participants` does, every page to the end, and

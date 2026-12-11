@@ -519,6 +519,15 @@ pub const DIRECTORY_MOST: u32 = 200;
 const DIRECTORY_IS_CONVERSATION: &str = "SELECT family, def_name FROM entry WHERE id = ?1";
 const DIRECTORY_MEMBERS: &str =
     "SELECT link_from FROM entry WHERE link_relation='participates-in' AND link_to=?1";
+/// The Conversation's Turns in `turns()` order, each with its author, its stored body and whether
+/// anything supersedes it (only those are asked how they now read).
+pub(crate) const DIRECTORY_TURNS: &str = "SELECT e.id, e.attributed_to, e.body, \
+       EXISTS(SELECT 1 FROM entry t WHERE t.link_to=e.id AND t.link_relation=(SELECT def_name FROM entry \
+         WHERE family='definition' AND json_extract(body,'$.substrate_role')='supersedes' ORDER BY seq LIMIT 1)) \
+     FROM entry h JOIN entry e ON e.id=h.link_from \
+     WHERE h.link_relation='in-conversation' AND h.link_to=?1 \
+       AND e.family='entry' AND e.def_name='contribution' AND e.link_relation IS NULL \
+     ORDER BY e.recorded_at, e.seq";
 /// Each one's entry as stored, for `is_cli_participant`, which reads it so.
 const DIRECTORY_STORED: &str = "SELECT id, written_by, body FROM entry \
  WHERE id IN (SELECT value FROM json_each(?1))";
@@ -541,7 +550,7 @@ impl ReadOp for ParticipantDirectory {
     type Row = PyRow;
     const NAME: &'static str = "participants-directory";
     const BUDGET: Budget = Budget {
-        statements: 10 + mentis_rules::STATEMENTS * 4,
+        statements: 11 + mentis_rules::STATEMENTS * 5,
     };
 
     fn read(
@@ -563,11 +572,12 @@ impl ReadOp for ParticipantDirectory {
                 if !is {
                     return Err(OpError::NotFound { what: cid.clone() });
                 }
-                let mut held = HashSet::new();
+                let mut held: HashMap<String, &'static str> = HashMap::new();
                 scope.query(DIRECTORY_MEMBERS, &[Param::Text(cid)], &mut |r| {
-                    held.insert(reads::text(r, 0)?.unwrap_or_default());
+                    held.insert(reads::text(r, 0)?.unwrap_or_default(), "joined");
                     Ok(Flow::Continue)
                 })?;
+                taking_part(scope, cid, &mut held)?;
                 Some(held)
             }
         };
@@ -576,7 +586,7 @@ impl ReadOp for ParticipantDirectory {
         let want = want.trim_start_matches('@');
         let mut rows = Vec::new();
         for (id, body) in participants_now(scope)? {
-            if members.as_ref().is_some_and(|m| !m.contains(&id)) {
+            if members.as_ref().is_some_and(|m| !m.contains_key(&id)) {
                 continue;
             }
             let alias = body.get("alias").cloned().unwrap_or(Py::None);
@@ -651,14 +661,21 @@ impl ReadOp for ParticipantDirectory {
                     "agent"
                 };
                 let d = declared.get(&id);
-                dict([
-                    ("participant", Py::str(&id)),
-                    ("alias", alias),
-                    ("about", about),
-                    ("kind", Py::str(kind)),
-                    ("default_runtime", d.map_or(Py::None, |d| d.runtime.clone())),
-                    ("runtime_mode", Py::str(runtime_mode(d))),
-                ])
+                let mut row = vec![
+                    ("participant".to_owned(), Py::str(&id)),
+                    ("alias".into(), alias),
+                    ("about".into(), about),
+                    ("kind".into(), Py::str(kind)),
+                    (
+                        "default_runtime".into(),
+                        d.map_or(Py::None, |d| d.runtime.clone()),
+                    ),
+                    ("runtime_mode".into(), Py::str(runtime_mode(d))),
+                ];
+                if let Some(how) = members.as_ref().and_then(|m| m.get(&id)) {
+                    row.push(("takes_part".into(), Py::str(*how)));
+                }
+                Py::Dict(row)
             })
             .collect();
         let more = skip + shown_n < matched;
@@ -684,6 +701,70 @@ impl ReadOp for ParticipantDirectory {
             not_searched: vec![],
         })
     }
+}
+
+/// `participation(cv, p, conversation)` for every p at once, past the `joined` already in `held`:
+/// each live Turn in order makes its author `posted` and those it addresses `addressed`, unless
+/// something earlier already said how they take part. A deleted Turn counts for nothing. One
+/// statement, and [`mentis_rules::now_reads`] only for the Turns anything supersedes.
+/// `artifacts.taking_part`; the brief's Participants read it too (`brief::participants`).
+pub(crate) fn taking_part(
+    scope: &mut dyn ReadScope,
+    cid: &str,
+    held: &mut HashMap<String, &'static str>,
+) -> Result<(), OpError> {
+    let mut turns = Vec::new();
+    scope.query(DIRECTORY_TURNS, &[Param::Text(cid)], &mut |r| {
+        turns.push((
+            reads::text(r, 0)?.unwrap_or_default(),
+            reads::text(r, 1)?,
+            reads::text(r, 2)?.unwrap_or_default(),
+            r.value(3)?.integer() == Some(1),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let touched: Vec<Id> = turns
+        .iter()
+        .filter(|t| t.3)
+        .map(|t| Id(t.0.clone()))
+        .collect();
+    let now = if touched.is_empty() {
+        HashMap::new()
+    } else {
+        mentis_rules::now_reads(scope, &touched)?
+    };
+    for (id, author, stored, superseded) in turns {
+        let body = if superseded {
+            let reading = now
+                .get(&Id(id))
+                .ok_or_else(|| not_owned("a Turn the record didn't give back"))?;
+            if reading.python_says {
+                return Err(not_owned("a Turn Python has to present"));
+            }
+            if reading.deleted.is_some() {
+                continue;
+            }
+            loaded(&reading.body_json)?
+        } else {
+            loaded(&stored)?
+        };
+        if let Some(author) = author.filter(|a| !a.is_empty()) {
+            held.entry(author).or_insert("posted");
+        }
+        let to = match &body {
+            Py::Dict(_) => body.get("addressed_to"),
+            b if !b.truthy() => None,
+            _ => return Err(not_owned("a Turn body that isn't an object")),
+        };
+        if let Some(Py::List(to)) = to {
+            for p in to {
+                if let Some(p) = p.as_str().filter(|p| !p.is_empty()) {
+                    held.entry(p.to_owned()).or_insert("addressed");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // -- the stream and a selection -------------------------------------------------------------------

@@ -3214,9 +3214,13 @@ class Surface:
         Participant the session route created for independently launched CLI
         sessions, or the shared @ManualSession) or `agent` (every other) --
         and the runtime declared for its work, if any. Given `conversation`,
-        only that Conversation's participants. `q` matches anywhere in the
-        alias. Paged by `offset`; `omitted` and `next_offset` say what lies
-        past this page."""
+        only those who take part in it, by `artifacts.participation`'s rule
+        -- `joined` (a `participates-in` link), `posted` (the author of a
+        live Turn there) or `addressed` (named in a live Turn's
+        `addressed_to`), a deleted Turn counting for nothing -- each row
+        saying which as `takes_part` (`artifacts.taking_part`). `q` matches
+        anywhere in the alias. Paged by `offset`; `omitted` and
+        `next_offset` say what lies past this page."""
         from mentis.operational.work_overview import owner_of
         from mentis.session_identity import is_cli_participant
         cid = None
@@ -3239,7 +3243,8 @@ class Surface:
         if isinstance(skip, dict):
             return skip
         want = str(q or "").strip().lower().lstrip("@")
-        members = set(self.cv.participants(cid)) if cid else None
+        from mentis.artifacts import taking_part
+        members = taking_part(self.cv, cid) if cid else None
         rows = [p for p in self.cv.all_participants()
                 if (members is None or p["id"] in members)
                 and (not want or want in str(p["body"].get("alias") or "")
@@ -3259,7 +3264,8 @@ class Surface:
                          else "agent"),
                 "default_runtime": d["runtime"] if d else None,
                 "runtime_mode": ("undeclared" if d is None else
-                                 "default" if d["runtime"] else "auto")})
+                                 "default" if d["runtime"] else "auto"),
+                **({"takes_part": members[p["id"]]} if cid else {})})
         more = skip + len(page) < len(rows)
         return {"conversation": cid, "participants": shown,
                 "matched": len(rows), "offset": skip, "limit": cap,
@@ -3963,7 +3969,8 @@ TOOLS = [
             "Who can be addressed here: every Participant, in the order they "
             "were recorded, with alias, about, kind (owner, cli_session or "
             "agent) and the runtime declared for its work, if any. Name "
-            "`conversation` for only that Conversation's participants; `q` "
+            "`conversation` for only those who take part in it, each with "
+            "`takes_part` (joined, posted or addressed); `q` "
             "matches within aliases. Paged: `omitted` and `next_offset` say "
             "what lies past this page."
         ),

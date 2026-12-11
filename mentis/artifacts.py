@@ -1298,6 +1298,28 @@ def participation(cv, participant, conversation) -> str | None:
     return None
 
 
+def taking_part(cv, conversation) -> dict[str, str]:
+    """`participation(cv, p, conversation)` for every p at once, as one scan
+    of its Turns: `{participant: "joined" | "posted" | "addressed"}` for
+    each who takes part, and nobody else. Joined first, then the first live
+    Turn, in order, that p wrote or addresses; a deleted Turn counts for
+    nothing. A read: nothing is linked. `participants(conversation=)` and
+    the brief's Participants read it. Rust: `mentis_ops::lists::taking_part`."""
+    held = {p: "joined" for p in cv.participants(conversation)}
+    for row in cv.turns(conversation):
+        entry = row["entry"]
+        if entry.get("deleted"):
+            continue
+        author = entry.get("attributed_to")
+        if author:
+            held.setdefault(author, "posted")
+        to = (entry.get("body") or {}).get("addressed_to")
+        for p in (to if isinstance(to, list) else ()):
+            if isinstance(p, str) and p:
+                held.setdefault(p, "addressed")
+    return held
+
+
 def session_reach(corpus, cv, grant: dict, ref: str) -> tuple[dict | None, str]:
     """`reachable` for a hand-started session: `(reason, "")` or `(None,
     why_not)`. NOT BRAIN-WIDE (D3b). What it reaches, in this order:

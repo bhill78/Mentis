@@ -224,6 +224,7 @@ def _listings(corpus, cv, owner, known):
     """More than a page of each paged listing: Participants past `participants`' default page, one
     of them a CLI-session Participant and some in the known Conversation, and decision questions
     past `owner_decisions`' default, answered and open."""
+    from mentis.conversation import versions
     from mentis.session_identity import WRITTEN_BY, describe
     cli = cv.resolve_participant("@Claude-CLI-r1host", about=describe("claude", "r1host"),
                                  written_by=WRITTEN_BY)
@@ -232,6 +233,17 @@ def _listings(corpus, cv, owner, known):
         who = cv.resolve_participant(f"@r1-listed-{n:02d}", about=f"listed participant {n}")
         if n % 3 == 0:
             cv.join(who, known)
+    # Taking part in `known` without a `participates-in` link (`artifacts.participation`): one only
+    # posted, one only addressed, and one whose only post (addressing a fourth) was deleted, so
+    # neither of those two takes part.
+    poster = cv.resolve_participant("@r1-tp-poster", about="only posted")
+    named = cv.resolve_participant("@r1-tp-named", about="only addressed")
+    gone = cv.resolve_participant("@r1-tp-gone", about="its post deleted")
+    away = cv.resolve_participant("@r1-tp-away", about="addressed by a deleted post")
+    cv.say(known, poster, _text("posted without joining"))
+    cv.say(known, owner, _text("for you"), addressed_to=[named])
+    lost = cv.say(known, gone, _text("said, then deleted"), addressed_to=[away])
+    versions.delete(cv, lost, by=owner, because="withdrawn")
     for n in range(13):
         said = cv.say(known, owner, _text(f"decide {n}?"))
         asked = cv.record_act(actor=owner, act="expectation-recorded", conversation=known,
@@ -433,6 +445,8 @@ def wire(brain):
                 answerable("participants", given)
                 page = surface.participants(given.get("conversation"), given.get("q"),
                                             given.get("limit"), given.get("offset"))
+    # Who takes part in each Conversation, by its Turns as they now read (edited, deleted).
+    answerable("participants", *[{"conversation": c, "limit": 200} for c in conversations])
     answerable("participants", {"offset": 0}, {"offset": 10_000}, {"offset": -1},
                {"limit": 0}, {"limit": -3}, {"conversation": ""}, {"conversation": "  "},
                {"conversation": "ent-nothing"}, {"conversation": "it's"},

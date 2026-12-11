@@ -386,7 +386,7 @@
   },
   {
    "name": "participants",
-   "description": "Who can be addressed here: every Participant, in the order they were recorded, with alias, about, kind (owner, cli_session or agent) and the runtime declared for its work, if any. Name `conversation` for only that Conversation's participants; `q` matches within aliases. Paged: `omitted` and `next_offset` say what lies past this page.",
+   "description": "Who can be addressed here: every Participant, in the order they were recorded, with alias, about, kind (owner, cli_session or agent) and the runtime declared for its work, if any. Name `conversation` for only those who take part in it, each with `takes_part` (joined, posted or addressed); `q` matches within aliases. Paged: `omitted` and `next_offset` say what lies past this page.",
    "inputSchema": {
     "type": "object",
     "properties": {
