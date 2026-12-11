@@ -198,7 +198,8 @@ def test_a_job_that_has_not_reported_is_not_evidence(rt, capsys):
 def test_the_real_configuration_names_a_qualification_gate():
     cfg = me.Config(pathlib.Path(me.__file__).parent / "environments.json")
     spec = me.qualification_job_spec(cfg)
-    assert spec["repo"] == "mentis" and spec["steps"][0]["argv"][:2] == ["cargo", "test"]
+    # The workspace's tests, several test targets at a time (verification performance, 2026-12-11).
+    assert spec["repo"] == "mentis" and spec["steps"][0]["argv"][:2] == ["python3", "tools/env/workspace_tests.py"]
     # B7a: the workspace's Brain-data tests (chain_verifier, erasure_differential, writer_stress,
     # door_query_plans, work_status) pass only where R1's Brain fixtures are: a node declares that.
     assert "fixtures:brain-data" in spec["requires"]
