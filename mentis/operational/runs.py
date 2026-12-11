@@ -270,7 +270,7 @@ def _delegated_from_record(cv, expectation) -> dict | None:
     the reading Work itself uses), as who delegated it and under which request.
 
     This is the Mentis-managed relation: an independent execution with its own
-    runtime, authority and consent, linked to the work it came from. It is not
+    runtime and authority, linked to the work it came from. It is not
     the runtime-native relation (`workers`), which lives inside one run. None
     when the request was not delegated, or the record could not be read."""
     if not expectation:
@@ -317,13 +317,6 @@ def asked_with(cv, start) -> dict:
         except Exception:                                 # noqa: BLE001
             name = None
     where = discovery(cv, exp) if exp else {"origin": None, "generation": 0}
-    # WHICH OPERATIONS PROCEED WITHOUT ASKING, separately from Task Gravity
-    # (`operational.consent`): the same read the permission policy answers by.
-    from mentis.operational.consent import of_run
-    try:
-        consent = of_run(cv, start["id"]) if start.get("id") else None
-    except Exception:                                     # noqa: BLE001
-        consent = None
     # WHERE THAT PERSONA CAME FROM, as the request recorded it when it was
     # addressed (`posting.addressed_persona`): only when the run wears the
     # Persona the request recorded, so a later change is not misattributed.
@@ -332,8 +325,7 @@ def asked_with(cv, start) -> dict:
     persona_from = rd.get("persona_from") if persona and rd.get("persona") == persona else None
     return {"persona": persona, "persona_name": name, "persona_from": persona_from,
             "follow_up": follow_up_for(cv, exp) if exp else follow_up_of(cv, None),
-            "generation": where["generation"],
-            "consent": consent}
+            "generation": where["generation"]}
 
 
 def _row(cv, start, end, observation, *, now) -> dict:
@@ -357,7 +349,7 @@ def _row(cv, start, end, observation, *, now) -> dict:
         # independent execution Mentis dispatched for somebody's delegation.
         # `workers`: the runtime-native workers INSIDE this run (a Claude
         # sub-agent), as the run's own feed holds them -- tool calls of this
-        # run, under its identity and consent, and only while held here.
+        # run, under its identity, and only while held here.
         "delegated_from": delegated_from(cv, start.get("caused_by")),
         "workers": list((observation or {}).get("workers") or ()),
     })
@@ -486,8 +478,7 @@ def interrupted_by_restart(cv, *, held=(), server=None) -> list[dict]:
     """AT A SERVER'S START: end, as interrupted, every run the record holds
     open. Returns what it ended, each as {run, act, request}.
 
-    DEFINITE, NOT A GUESS -- the same ground `permissions.retire_unconsumable`
-    stands on. A run is performed by MARS over the stdio of the server that
+    DEFINITE, NOT A GUESS -- the same ground `retire_unconsumable` stands on. A run is performed by MARS over the stdio of the server that
     dispatched it, and its end is written by a waiter thread of that server.
     This runs while this server holds the Brain's one serving lock and before
     it starts any run, so every run open in the record was started by a
@@ -524,3 +515,31 @@ def interrupted_by_restart(cv, *, held=(), server=None) -> list[dict]:
             out.append({"run": start["id"], "act": act,
                         "request": start.get("caused_by")})
     return out
+
+
+#: A run's permission request answered by an earlier release (historical: since
+#: execution simplification, 2026-12-10, nothing writes it).
+ANSWERED = "operation-answered"
+
+
+def answered_permissions(cv, run) -> list[dict]:
+    """Every permission request of this run an earlier release answered, oldest first:
+    `{id, at, operation, answer, by, form?, redacted?}` as recorded. History only."""
+    acts = [a for a in cv._c.operational(caused_by=run) if a["act"] == ANSWERED]
+    order = cv._write_order([a["id"] for a in acts]) if acts else {}
+    acts.sort(key=lambda a: (order.get(a["id"], -1), a["at"]))
+    return [{"id": a["id"], "at": a["at"], **(a.get("detail") or {})} for a in acts]
+
+
+def retire_unconsumable(cv) -> list[str]:
+    """AT A SERVER'S START: close every run permission question earlier releases left open.
+
+    Compatibility for Brains that still hold such questions (asked before execution
+    simplification, 2026-12-10). Only the wait that asked a question could take its
+    answer, and that wait was a thread of a server that is gone, so none can be consumed.
+    Every other decision is left as it is. Returns the `expectation-met` acts written.
+
+    WHO MAY CALL IT: only the server holding the Brain's serving lock, before it starts
+    any run (`web.serve`)."""
+    return [a for a in (cv.retire_permission_question(e, reason="server-restarted")
+                        for e in cv.open_permission_questions()) if a]

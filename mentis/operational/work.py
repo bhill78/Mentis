@@ -746,8 +746,9 @@ def trunk_status(cv, expectation, *, viewer=None, runtime=None, now=None,
     last_end = max(ends, key=pos) if ends else None
     resumed = [a for a in own if a["act"] == "work-resumed"]
     last_resumed = max(resumed, key=pos) if resumed else None
-    # STOPPED FOR A CONSENT CHANGE (`web.compiled_runs`): its last run was
-    # halted because the owner narrowed its consent, and no run started since.
+    # STOPPED FOR A CONSENT CHANGE by an earlier release (historical: since
+    # 2026-12-10 nothing halts a run for this): its last run was halted
+    # because the owner narrowed its consent, and no run started since.
     consent_stopped = consent_stopped_run(cv, last_run, last_end)
     # HELD FOR A DEPLOYMENT, and not started since (graceful draining)
     from mentis.web.dispatch import held_now as _held_now

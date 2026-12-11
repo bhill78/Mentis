@@ -57,17 +57,6 @@ class _RunState:
     tools: dict[str, dict[str, Any]] = field(default_factory=dict)
     tool_order: list[str] = field(default_factory=list)
     event_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    #: the session's declared shell ("powershell", "bash") or None, from
-    #: _meta["mars/tooling"] (docs/tooling-context.md)
-    shell: str | None = None
-    #: where each shell command starts, as MARS declared it ("session": every
-    #: command starts in the session's cwd; "per-call"; or None)
-    command_cwd: str | None = None
-    #: THE SESSION'S OWN FILES (accept6 D2): the directories its runtime saves
-    #: this session's own oversize tool results in, as MARS declared them
-    #: (`mars/tooling.own_files`, `own_files`); the reader lets the run read
-    #: inside them, nothing more.
-    own_files: list[str] = field(default_factory=list)
     #: THIS RUN'S SEND, once its prompt has been handed over: what the first
     #: session update acknowledges (`execution.send`). None until then.
     boundary: SendBoundary | None = None
@@ -78,32 +67,6 @@ class _RunState:
     said_text: bool = False
     said_message: str | None = None
     tool_since_text: bool = False
-
-
-def own_files(reported: Any) -> list[str]:
-    """THE SESSION'S OWN FILES, as MARS declared them for the session
-    (`mars/tooling.own_files = {"paths": [...], "how": "declared"}`): where its
-    runtime saves the session's own oversize tool results for the agent to read
-    back. Anything else -- not declared, not a list, not text -- is none."""
-    fact = reported.get("own_files") if isinstance(reported, dict) else None
-    if not isinstance(fact, dict) or fact.get("how") != "declared":
-        return []
-    paths = fact.get("paths")
-    if not isinstance(paths, list):
-        return []
-    return [p for p in paths if isinstance(p, str) and p]
-
-
-def shell_cwd(state: "_RunState", call_id: str | None) -> str | None:
-    """Where the shell command of a permission request starts, as a verified
-    fact, or None: the session's cwd when MARS declared that every command
-    starts there (`command_cwd: "session"`), or while no other shell command
-    has run in the session yet; otherwise not known."""
-    if state.command_cwd == "session":
-        return state.spec.workspace
-    if any(t.get("kind") == "execute" and i != call_id for i, t in state.tools.items()):
-        return None
-    return state.spec.workspace
 
 
 def block_break(state: "_RunState", update: Any, text: str) -> bool:
@@ -821,15 +784,8 @@ class MarsExecution:
                     log.warning("context fit failed for run %s; sent unmarked",
                                 spec.run_id, exc_info=True)
             result.started = True
-            shell = (reported or {}).get("shell") or {}
             state = _RunState(spec=spec, result=result, on_event=on_event,
-                              on_permission=on_permission,
-                              shell=(shell.get("name") if shell.get("how") == "declared"
-                                     else None),
-                              command_cwd=((reported or {}).get("command_cwd")
-                                           if (reported or {}).get("command_cwd")
-                                           in ("session", "per-call") else None),
-                              own_files=own_files(reported))
+                              on_permission=on_permission)
             self._states[session_id] = state
             with self._lock:
                 self._sessions[spec.run_id] = session_id
@@ -1078,28 +1034,16 @@ class MarsExecution:
         answered_by = "default"
 
         state = self._states.get(session_id)
-        # WHO ANSWERS is Mentis's to decide (`on_permission`): the run's
-        # authority or the owner. It may wait for a person, so it runs off the
-        # event loop, and nothing is held while it waits.
+        # A CALLER MAY ANSWER ITSELF (`on_permission`); without one the
+        # request is answered from its own options, allow once. A caller's
+        # answer runs off the event loop, and nothing is held while it waits.
         if state is not None and state.on_permission is not None:
-            call_id = getattr(tool_call, "tool_call_id", None)
             request = {"tool_call": self._model_dict(tool_call),
                        # A NATIVE WORKER ASKED (a Claude sub-agent): the same
-                       # run, the same authority and consent; only said.
+                       # run, the same authority; only said.
                        **self._asked_by_worker(state, tool_call),
                        "options": [self._model_dict(option) for option in options],
-                       "asked_at": time.time(),
-                       # VERIFIED FACTS ONLY (docs/tooling-context.md): the
-                       # session's declared shell, and its declared cwd while
-                       # no shell command has run in it yet -- after that,
-                       # where the shell is is not reported (None) -- unless
-                       # MARS declared that every command starts there
-                       # (`command_cwd: "session"`, round 2).
-                       "shell": state.shell,
-                       "shell_cwd": shell_cwd(state, call_id),
-                       # WHERE ITS RUNTIME SAVES THE SESSION'S OWN TOOL RESULTS
-                       # (accept6 D2), as MARS declared it: a read there is its own.
-                       "own_files": list(state.own_files)}
+                       "asked_at": time.time()}
             loop = asyncio.get_running_loop()
             try:
                 chosen = await loop.run_in_executor(self._permission_pool(),

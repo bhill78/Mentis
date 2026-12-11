@@ -144,17 +144,13 @@ class _State:
         # needs the repository.
         self.workspace = str(pathlib.Path(workspace or ".").resolve())
         self.writable = tuple(str(pathlib.Path(w).resolve()) for w in writable)
-        # AN AGENT'S PERMISSION REQUESTS are answered under Mentis's
-        # authority: the run's grant for its own reads and workspace edits,
-        # the owner through a decision form for the rest
-        # (`mentis/web/permissions.py`).
-        from mentis.web.permissions import make_policy, mars_consent, runtime_options
-        if hasattr(self.agents, "permission_policy"):
-            self.agents.permission_policy = make_policy(self)
-        # THE SAME CONSENT, TOLD TO MARS, so each runtime's own confinement
-        # covers the task's workspaces (docs/run-consent.md section 5).
-        if hasattr(self.agents, "run_consent"):
-            self.agents.run_consent = lambda run, ws: mars_consent(self.cv, run, ws)
+        # THE SESSION CONFIGURATION SENT TO MARS (`execution.session_config`): fixed, the
+        # same for every run of a runtime. Mentis does not approve a runtime's individual
+        # operations; a permission request that still reaches it is answered from the
+        # runtime's own options.
+        from mentis.execution import session_config as _session
+        if hasattr(self.agents, "run_session"):
+            self.agents.run_session = lambda run, ws, runtime: _session.mars_session(runtime)
         # WHAT THE FRONT HOLDING MARS IS TOLD BESIDE THE RUNS (`live_dispatch`, M1): the live
         # executions, and whether this server drains.
         if hasattr(self.agents, "active_rows"):
@@ -164,8 +160,8 @@ class _State:
             self.agents.drain_state = lambda: _drain_of.peek(self)
         if hasattr(self.agents, "run_options"):
             self.agents.run_options = (lambda run, ws, runtime:
-                                       runtime_options(self.cv, run, ws, runtime,
-                                                       self._contract(runtime)))
+                                       _session.runtime_options(self.cv, run, ws,
+                                                                self._contract(runtime))[0])
         # WHAT THE RUN CAN REACH, told to it once its session is open and
         # recorded on its end (docs/tooling-context.md). It permits nothing.
         if hasattr(self.agents, "run_tooling"):
@@ -3360,98 +3356,26 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
             return {"act": act}
     if path.startswith("/api/runs/"):
         import re as _re
-        m = _re.match(r"^/api/runs/([^/]+)/(feed|stop|consent)$", path)
+        m = _re.match(r"^/api/runs/([^/]+)/(feed|stop|execution)$", path)
         if m:
             run, what = urllib.parse.unquote(m.group(1)), m.group(2)
-            # ---- a run's consent (docs/run-consent.md section 2) -------
-            # GET: what is in force and every permission request answered.
-            # POST (the owner's, from Fluid): change the task's mode or
-            # workspaces for later operations, or allow / revoke a tool
-            # for this run. Each change is a `consent-set` act; nothing is
-            # rewritten and nothing already answered is reopened.
-            if what == "consent":
-                from mentis.conversation.owner import _owner
-                from mentis.operational import consent as _consent
+            # ---- a run's execution (GET): its Execution Mode as decided at its start
+            # and as MARS reported applying it, and the permission questions earlier
+            # releases answered for it (history; nothing new is written there).
+            if what == "execution" and method == "GET":
                 start = cv._act(run)
                 if start is None or start["act"] != "execution-started":
                     raise _BadRequest(f"{run!r} is not a recorded run")
-                try:
-                    ws = st.agents.agents_observe(start.get("execution")).workspace
-                except Exception:                         # noqa: BLE001
-                    ws = None
-                changed = False
-                if method == "POST":
-                    owner = _owner(cv)
-                    if not owner:
-                        raise _BadRequest("this Brain has no owner to consent")
-                    b = body or {}
-                    changed = any(k in b for k in ("allow_tool", "revoke_tool", "research",
-                                                   "mode", "workspaces", "add_workspace",
-                                                   "categories"))
-                    now = _consent.of_run(cv, run, workspace=ws)
-                    why = str(b.get("why") or "").strip() or "changed from Fluid"
-                    if b.get("allow_tool") or b.get("revoke_tool"):
-                        _consent.set_run_tools(
-                            cv, run, owner=owner,
-                            allow=[b["allow_tool"]] if b.get("allow_tool") else [],
-                            revoke=[b["revoke_tool"]] if b.get("revoke_tool") else [],
-                            because=why)
-                    if isinstance(b.get("research"), bool):
-                        _consent.set_research(cv, run, owner=owner, on=b["research"],
-                                              because=why)
-                    if any(k in b for k in ("mode", "workspaces", "add_workspace",
-                                            "categories")):
-                        task_ws = [w for w in now["workspaces"]]
-                        if "workspaces" in b:
-                            task_ws = b["workspaces"]
-                        if b.get("add_workspace"):
-                            task_ws = [*task_ws, b["add_workspace"]]
-                        try:
-                            value = _consent.consent_value({
-                                "mode": b.get("mode", now["mode"]),
-                                "workspaces": task_ws,
-                                "categories": b.get("categories", now["categories"])})
-                        except ValueError as exc:
-                            raise _BadRequest(str(exc))
-                        _consent.set_task(
-                            cv, run, owner=owner, because=why,
-                            consent=value or {"mode": "ask", "workspaces": [],
-                                              "categories": now["categories"]})
-                from mentis.web import permissions as _perm
-                from mentis.web import compiled_runs as _compiled
-                # A QUESTION THE RUN WAS WAITING ON is decided again under the
-                # change, by its own wait (`permissions._wake_waits`); the
-                # answer says what became of it, read from the record.
-                waited = _perm.rechecked(cv, run) if changed else []
-                got = _consent.of_run(cv, run, workspace=ws)
                 held = (st.agents.agents_runs().get(run) or {}) \
                     if hasattr(st.agents, "agents_runs") else {}
                 end = cv.run_end(run)
                 applied = held.get("consent_applied") or (
                     ((end or {}).get("detail") or {}).get("runtime_evidence")
                     or {}).get("consent_applied")
-                from mentis.web.permissions import enforcement as _enforcement
                 from mentis.execution import mode as _mode
-                operations = _consent.answered(cv, run)
-                answered_now = [{"form": o.get("form"), "answer": o.get("answer"),
-                                 "by": o.get("by"),
-                                 "summary": (o.get("operation") or {}).get("summary")}
-                                for o in operations if waited and o.get("form") in waited
-                                and o.get("by") != "owner"]
-                # HOW THE MODE IN FORCE REACHES THIS RUN: applied, pending
-                # (and when), unsupported, or unknown -- from what MARS said
-                # it applied, never from the choice alone (item 5.7).
-                effect = _perm.change_effect(
-                    applied, held=bool(held) and not held.get("ended_at"),
-                    ended=bool(end) or bool(held.get("ended_at")),
-                    halting=_compiled.halting(cv, run), answered_now=answered_now)
-                return {"run": run, "consent": {**got, "applied": applied,
-                                                "enforcement": _enforcement(applied)},
-                        "effect": effect,
-                        "operations": operations,
-                        # THE RUN'S EXECUTION MODE (`execution.mode`): decided at its
-                        # start, and what MARS reported applying.
-                        "execution": _mode.report(cv, run, applied)}
+                from mentis.operational.runs import answered_permissions
+                return {"run": run, "execution": _mode.report(cv, run, applied),
+                        "history": answered_permissions(cv, run)}
             if what == "feed" and method == "GET":
                 try:
                     after = max(0, int(one("after") or 0))
@@ -5215,7 +5139,6 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         # a change from that, not from a blank default.
         from mentis.conversation.owner import _owner
         from mentis.operational import follow_up_for, follow_up_label
-        from mentis.operational.consent import of_request
         replying_to, who = one("replies_to"), one("participant")
         owner = _owner(cv)
         if not replying_to or not who or not owner:
@@ -5238,15 +5161,11 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         for c in found:
             exp = c["expectation"]
             auth = cv.authority_in_force(exp)
-            consent = of_request(cv, exp)
             follow = follow_up_for(cv, exp)
             out.append({
                 "expectation": exp, "number": c["number"],
                 "coordinate": "coordinate" in auth["operations"],
                 "authority": auth["operations"],
-                "consent": {k: consent.get(k) for k in
-                            ("mode", "workspaces", "categories", "source",
-                             "granted_at", "label")},
                 "follow_up": follow, "follow_up_label": follow_up_label(follow),
                 "live": bool(cv.expectation_state(exp).get("live_execution"))})
         return {"candidates": out}
@@ -8958,9 +8877,9 @@ def serve(corpus_path, *, host="127.0.0.1", port=8790, demo_activity=False,
         lock.release()
         raise
     _Handler.serve_lock = lock
-    # PERMISSION QUESTIONS LEFT BY A SERVER THAT IS GONE: no wait of this
-    # one exists yet, so none can be consumed (`permissions.retire_unconsumable`).
-    from mentis.web.permissions import retire_unconsumable
+    # PERMISSION QUESTIONS EARLIER RELEASES LEFT OPEN: no wait of this one
+    # exists, so none can be consumed (`runs.retire_unconsumable`).
+    from mentis.operational.runs import retire_unconsumable
     try:
         retired = retire_unconsumable(_Handler.state.cv)
     except Exception as e:      # a bad record must not keep the Brain unserved

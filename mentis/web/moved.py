@@ -44,7 +44,8 @@ PEOPLE = frozenset({"participant", "persona", "participates-in",
                     "designated-as"})
 
 #: ACTS ABOUT A RUN, NOT ABOUT ITS CONVERSATION: how a run's permission
-#: request was answered, and the owner's consent changes. They are written as
+#: request was answered, and the owner's consent changes (both historical: no
+#: release since 2026-12-10 writes them, Brains still hold them). They were written as
 #: fast as an agent works -- 124 of one run's 153 acts in 21 minutes
 #: (profiling, 2026-10-29) -- and nothing a Conversation shows reads them; the
 #: run panel does, through the run's execution. Placing them in the
