@@ -638,7 +638,7 @@ def test_a_run_ending_opens_and_actually_dispatches_the_evaluation(server,
     made = shipped_then_grown(op)
     trunk, grew = made["trunk"], made["grew"]
     started: list[dict] = []
-    got = L.after_run(server.st, trunk, restarted=False,
+    got = L.after_run(server.st, trunk,
                       start=lambda st, **kw: started.append(kw))
     assert got["considered"] is True and got["evaluated"] is True, got
     (one,) = got["opened"]
@@ -672,28 +672,9 @@ def test_dispatch_attributes_opened_evaluation_to_its_own_execution(server,
     assert opened["execution"] == execution
 
 
-def test_a_restarted_run_is_passed_over(server):
-    """A run restarted because its permission rules went stale has not ended:
-    nothing is read, nothing is written, and the signal keeps its key for the
-    ending that is one."""
-    grant, op = server.session()
-    cv = server.st.cv
-    trunk = shipped_then_grown(op)["trunk"]
-    held = L.after_run(server.st, trunk, restarted=True,
-                       start=lambda st, **kw: pytest.fail("dispatched"))
-    assert held["considered"] is False
-    assert "has not ended" in held["why"]
-    assert opened_acts(cv) == []
-    # and the real ending still opens it, so nothing was lost
-    done = L.after_run(server.st, trunk, restarted=False,
-                       start=lambda st, **kw: None)
-    assert done["evaluated"] is True
-    assert len(opened_acts(cv)) == 1
-
-
 def test_a_run_with_no_request_is_passed_over(server):
     """Nothing to read work history for, said rather than crashed."""
-    got = L.after_run(server.st, None, restarted=False,
+    got = L.after_run(server.st, None,
                       start=lambda st, **kw: pytest.fail("dispatched"))
     assert got["considered"] is True and got["evaluated"] is False
     assert "no request" in got["why"]
@@ -706,7 +687,7 @@ def test_the_chokepoint_is_in_dispatch_and_survives_its_own_failure(server,
     seen: list[tuple] = []
 
     def boom(st, expectation, **kw):
-        seen.append((expectation, kw.get("restarted")))
+        seen.append(expectation)
         raise RuntimeError("the evaluation could not be made")
 
     monkeypatch.setattr(L, "after_run", boom)
@@ -716,7 +697,7 @@ def test_the_chokepoint_is_in_dispatch_and_survives_its_own_failure(server,
     out = D.dispatch(server.st, conversation=None, turn=None,
                      participant=None, work="x", expectation=None)
     assert out == {"ok": False, "why": "no runtime"}
-    assert seen == [(None, False)]
+    assert seen == [None]
 
 
 # -- what a signal could not read ---------------------------------------------

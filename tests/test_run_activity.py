@@ -1,9 +1,9 @@
-"""A run's live feed, what it is doing now, Stop and its permission policy.
+"""A run's live feed, what it is doing now, Stop and its execution.
 
-`mentis.core.run_feed` (the bounded feed Fluid's run panel reads),
-`mentis.web.permissions.standing_answer` (what a run's own grant answers),
-and the `/api/runs/<run>/feed|stop` routes for a run this server does not
-hold. The MARS side of permissions is in test_execution_mars.py.
+`mentis.core.run_feed` (the bounded feed Fluid's run panel reads), the
+`/api/runs/<run>/feed|stop` routes for a run this server does not hold, and
+`/api/runs/<run>/execution` (its Execution Mode and permission history). The
+MARS side of permissions is in test_execution_mars.py.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import urllib.request
 from mentis.core import run_feed
 from mentis.core.run_feed import RunFeed
 from mentis.conversation.owner import _owner
-from mentis.web.permissions import standing_answer
 from tests._loop import world  # noqa: F401
 
 
@@ -60,23 +59,6 @@ def test_feed_is_bounded():
     assert len(got) == run_feed.KEPT and got[0]["id"] == "tool-50"
 
 
-OPTS = [{"option_id": "once", "kind": "allow_once", "name": "Allow once"},
-        {"option_id": "no", "kind": "reject_once", "name": "Reject"}]
-
-
-def test_the_runs_grant_answers_reads_and_workspace_edits(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    ask = lambda tool: standing_answer({"tool_call": tool, "options": OPTS}, str(ws))  # noqa: E731
-    assert ask({"kind": "read", "title": "Read C:/anything"}) == "once"
-    assert ask({"kind": "edit", "locations": [{"path": str(ws / "a.py")}]}) == "once"
-    # everything else is the owner's
-    assert ask({"kind": "edit", "locations": [{"path": str(tmp_path / "out.py")}]}) is None
-    assert ask({"kind": "edit"}) is None
-    assert ask({"kind": "execute", "title": "npm test"}) is None
-    assert ask({"kind": "delete", "locations": [{"path": str(ws / "a.py")}]}) is None
-
-
 def _get(world, path):
     req = urllib.request.Request(world["base"] + path, headers={"X-Mentis-Client": "1"})
     with urllib.request.urlopen(req) as r:
@@ -88,6 +70,46 @@ def test_a_run_not_held_here_has_no_feed(world):
     assert got["held_here"] is False and got["events"] == [] and got["next"] == 3
 
 
+def _post(world, path, body):
+    req = urllib.request.Request(world["base"] + path, data=json.dumps(body).encode(),
+                                 method="POST", headers={"X-Mentis-Client": "1",
+                                                         "Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+def test_a_runs_execution_is_its_mode_and_its_permission_history(world):
+    """`GET /api/runs/<run>/execution`: the Execution Mode report and the permission
+    questions an earlier release answered (history), nothing about consent. The retired
+    consent route is gone."""
+    cv = world["cv"]
+    who = world["steward"]
+    cid = cv.open_conversation("Execution read")
+    run = cv.record_act(actor=who, act="execution-started", conversation=cid, turn=None,
+                        execution="inst-x", runtime="claude", because="test run",
+                        detail={"workspace": "C:/repo"})
+    cv.record_act(actor=who, act="operation-answered", conversation=cid, execution="inst-x",
+                  caused_by=run, because="allowed by task: Run npm test",
+                  detail={"operation": {"summary": "Run npm test"}, "answer": "allowed",
+                          "by": "task"})
+    got = _get(world, f"/api/runs/{run}/execution")
+    assert set(got) == {"run", "execution", "history"} and got["run"] == run
+    assert set(got["execution"]) >= {"mode", "source", "applied_by_mars"}
+    (row,) = got["history"]
+    assert (row["answer"], row["by"], row["operation"]["summary"]) == (
+        "allowed", "task", "Run npm test")
+    for method in ("GET", "POST"):
+        req = urllib.request.Request(world["base"] + f"/api/runs/{run}/consent",
+                                     data=b"{}" if method == "POST" else None, method=method,
+                                     headers={"X-Mentis-Client": "1",
+                                              "Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req)
+            raise AssertionError(f"{method} /consent still answers")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 404, (method, exc.code)
+
+
 def test_stop_needs_a_recorded_run(world):
     req = urllib.request.Request(world["base"] + "/api/runs/nope/stop", data=b"{}",
                                  method="POST", headers={"X-Mentis-Client": "1",
@@ -97,23 +119,6 @@ def test_stop_needs_a_recorded_run(world):
         raise AssertionError("stopped an unrecorded run")
     except urllib.error.HTTPError as exc:
         assert exc.code == 400
-
-
-def test_workspace_edits_that_become_commands_are_the_owners(tmp_path):
-    """Git hooks and config, agent and editor settings: inside the workspace,
-    still the owner's (they would run code, or widen the agent's authority,
-    later). A relative path is resolved against nothing the run names."""
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    ask = lambda path: standing_answer(  # noqa: E731
-        {"tool_call": {"kind": "edit", "locations": [{"path": path}]}, "options": OPTS},
-        str(ws))
-    for guarded in (".git/hooks/pre-commit", ".git/config", ".claude/settings.json",
-                    ".mcp.json", ".vscode/tasks.json", "sub/.git/config",
-                    ".GitHub/workflows/x.yml"):
-        assert ask(str(ws / guarded)) is None, guarded
-    assert ask(str(ws / "src" / "app.py")) == "once"
-    assert ask("src/app.py") is None
 
 
 def test_feed_read_is_one_moment():

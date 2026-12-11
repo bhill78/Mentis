@@ -9,8 +9,7 @@ import pytest
 
 from tests.conformance_runtime.profiles import PROFILES, RUNTIMES
 from tests.conformance_runtime.rig import (MARS_ENV, ROOT_ENV, Rig, find_front,
-                                          fresh_root, live_selection,
-                                          protocol_consent)
+                                          fresh_root, live_selection)
 
 
 def pytest_report_header(config):
@@ -39,10 +38,8 @@ def rig(runtime, tmp_path):
         if not mars:
             pytest.skip(f"{MARS_ENV} names no MARS command for the live mode")
         made = Rig(runtime, root=fresh_root(os.environ.get(ROOT_ENV), runtime),
-                   model=live[1], mars=shlex.split(mars, posix=False),
-                   consent=protocol_consent(runtime))
+                   model=live[1], mars=shlex.split(mars, posix=False))
     else:
-        made = Rig(runtime, root=tmp_path, profile=PROFILES[runtime],
-                   consent=protocol_consent(runtime))
+        made = Rig(runtime, root=tmp_path, profile=PROFILES[runtime])
     yield made
     made.close()

@@ -16,7 +16,7 @@ import time
 from tests.front import test_sqlite as pair
 from tools.r1 import common, copy_brain
 
-#: What `retire_unconsumable` writes, `web/permissions.py:399`.
+#: What `retire_unconsumable` writes (`mentis/operational/runs.py`).
 RETIRED_ACT = "expectation-met"
 #: What `runs.interrupted_by_restart` writes for a run the killed server left open.
 INTERRUPTED_ACT = "delivery-failed"

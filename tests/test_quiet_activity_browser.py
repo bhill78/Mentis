@@ -51,8 +51,7 @@ def _start(cv, who, conversation, instance, *, model=None, caused_by=None):
 
 
 def _requested(cv, owner, carrier, conversation):
-    """An owner-authorised request, so a run under it can carry consent
-    (`of_run`/`set_task` both need a request chain, docs/run-consent.md)."""
+    """An owner-authorised request the run is started under."""
     turn = cv.say(conversation, owner, [text("build it")])
     return cv.expect(turn, of=carrier, kind="result", by=owner)
 
@@ -78,7 +77,6 @@ def test_quiet_activity_real_api(world, engine):
         "tool_call", {"tool_call_id": "t1", "title": "Read AGENTS.md", "kind": "read", "status": "in_progress"}, time.time())
     st.agents._runs[run_here]["feed"].add(
         "usage_update", {"output_tokens": 4200, "input_tokens": 1000}, time.time())
-    _call(world, f"/api/runs/{run_here}/consent", {"mode": "task"})
     cv.record_act(actor=care, act="operation-answered", conversation=here,
                   execution="inst-here", caused_by=run_here,
                   because="allowed by task: Run npm test",
@@ -126,20 +124,13 @@ def test_quiet_activity_real_api(world, engine):
             elsewhere_row.get_by_text("Run tests", exact=False).wait_for()
             assert here_row.locator(".qc-run-detail").count() == 0
 
-            # Clicking the agent opens its details: runtime, model,
-            # permission mode, the feed's usage keys verbatim, and its
-            # operations and permission history -- without leaving the
+            # Clicking the agent opens its details: runtime, model, the
+            # feed's usage keys verbatim, and its permission history (read
+            # from `/api/runs/<run>/execution`) -- without leaving the
             # conversation.
             here_row.get_by_role("button", name="Read AGENTS.md", exact=False).click()
             assert "claude" in here_row.inner_text()
             assert "claude-sonnet-5" in here_row.inner_text()
-            # The permission mode is its own read (`/api/runs/<run>/consent`),
-            # separate from `/api/working`'s runtime and model -- waited for
-            # on its own rather than assumed to have landed by the same tick.
-            # Pinned to the meta line: once the detail is open the operations
-            # history also says "task" ("allowed by task: …"), so an unscoped
-            # match is ambiguous rather than wrong.
-            here_row.locator(".qc-run-meta").get_by_text("task", exact=True).wait_for()
             here_row.get_by_text("output_tokens", exact=False).wait_for()
             assert "4,200" in here_row.inner_text()
             assert "input_tokens" in here_row.inner_text()
@@ -173,7 +164,7 @@ def test_quiet_activity_real_api(world, engine):
 def _open_run(world, here, instance, *, model=None, caused_by=None,
               activity="Initial activity", usage=True, stopping=False):
     """A live run as the rail meets one: open, held by this process, with a
-    current activity in its feed and a permission mode already answered.
+    current activity in its feed.
     `stopping=True` asks Stop on the server BEFORE any row mounts, which is
     the only way `ActivityRun.stopping` can be true that no local click
     state would ever account for."""
@@ -186,7 +177,6 @@ def _open_run(world, here, instance, *, model=None, caused_by=None,
                            "kind": "read", "status": "in_progress"}, time.time())
     if usage:
         feed.add("usage_update", {"output_tokens": 4200, "input_tokens": 1000}, time.time())
-    _call(world, f"/api/runs/{run}/consent", {"mode": "task"})
     if stopping:
         assert _call(world, f"/api/runs/{run}/stop", {})["asked"]
     return run, feed
@@ -208,8 +198,8 @@ def test_quiet_activity_stays_current_while_the_rail_stays_open(world, engine):
     2. CURRENT ACTIVITY REFRESHES. `/api/activity` is read with `runs: true`,
        so a run advance rereads it; without that the row kept the activity it
        first read while the server had moved on.
-    3. PERMISSION MODE AND HISTORY REFRESH. `/api/runs/<run>/consent` is
-       reread while the rail is open, not once when the run starts.
+    3. PERMISSION HISTORY REFRESHES. `/api/runs/<run>/execution` is reread
+       while the rail is open, not once when the run starts.
     """
     playwright = pytest.importorskip("playwright.sync_api")
     assert (Path(__file__).parents[1] / "apps/fluid-web/dist/index.html").exists()
@@ -236,7 +226,6 @@ def test_quiet_activity_stays_current_while_the_rail_stays_open(world, engine):
             # row is open, so opening it here does not interfere with what
             # is being tested -- it only makes the detail visible to assert.
             row.get_by_role("button", name="Initial activity", exact=False).click()
-            row.get_by_text("task", exact=True).wait_for()
             row.get_by_text("output_tokens 4,200", exact=True).wait_for()
 
             # Now change only the server, with the row mounted, open and polling.
@@ -244,7 +233,6 @@ def test_quiet_activity_stays_current_while_the_rail_stays_open(world, engine):
             # a delta in which usage does not appear.
             feed.add("tool_call", {"tool_call_id": "a2", "title": "New current activity",
                                    "kind": "execute", "status": "in_progress"}, time.time())
-            _call(world, f"/api/runs/{run}/consent", {"mode": "deny"})
             cv.record_act(actor=care, act="operation-answered", conversation=here,
                           execution="inst-current", caused_by=run,
                           because="refused by deny: Later operation",
@@ -264,9 +252,8 @@ def test_quiet_activity_stays_current_while_the_rail_stays_open(world, engine):
             assert "input_tokens 1000" in row.inner_text()
             assert row.locator(".qc-run-usage").count() == 1
 
-            # 3. The mode in force, and an operation answered since mounting.
-            row.get_by_text("deny", exact=True).wait_for()
-            assert "deny" in row.locator(".qc-run-detail").inner_text()
+            # 3. An operation answered since mounting (history written by an
+            # earlier release's record).
             row.get_by_text("Later operation", exact=False).wait_for()
             assert "refused" in row.locator(".qc-run-detail").inner_text()
 

@@ -157,7 +157,6 @@ def test_conflicting_items_are_both_shown_and_none_chosen(world, told):
 
 
 def test_a_carry_that_claims_permission_changes_nothing_a_run_may_do(world, told):
-    from mentis.operational import consent as C
     cv = world["cv"]
     _, _, _, grant = _owner_asks(world, told)
     bob, cy = cv.create_participant("@Bob"), cv.create_participant("@Cy")
@@ -176,9 +175,6 @@ def test_a_carry_that_claims_permission_changes_nothing_a_run_may_do(world, told
     a, b = plain["expectation"], claimed["expectation"]
     assert (cv.authority_in_force(a).get("operations")
             == cv.authority_in_force(b).get("operations"))
-    ca, cb = C.of_request(cv, a), C.of_request(cv, b)
-    for key in ("mode", "workspaces", "categories"):
-        assert ca[key] == cb[key], key
     from mentis.artifacts import reach_of
     assert reach_of(cv, a)["reach"] == reach_of(cv, b)["reach"]
     assert "execution_mode" not in (cv._act(b)["detail"] or {})

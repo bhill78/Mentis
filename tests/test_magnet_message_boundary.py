@@ -459,8 +459,7 @@ def test_delayed_intake_retains_permissions_and_refuses_material_edit(world, mon
     cv = world["cv"]
     mid = a_magnet(world)
     b = request(world, mid, action="ask-mentis", ask_mentis={
-        "reach": "work", "coordinate": False, "follow_up": {"depth": 1},
-        "consent": {"mode": "ask", "workspaces": []}})
+        "reach": "work", "coordinate": False, "follow_up": {"depth": 1}})
     with monkeypatch.context() as patch:
         patch.setattr(cv, "intake_carrier", lambda: {
             "resolved": False, "reason": "none", "detail": "fixture outage"})

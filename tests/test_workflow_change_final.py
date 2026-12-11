@@ -54,7 +54,8 @@ def test_a_change_records_what_the_work_could_do_and_the_run_is_told(world, door
     said = _change_as_carrier(world, door, cid, exp, new)
     act = cv._act(said["act"])["detail"]["workflow_change"]
     assert act["authority"] == before
-    assert act["authority"]["consent"]["mode"] == "ask"
+    # D5: what the work could do is its operations and Task Gravity; never run consent
+    assert set(act["authority"]) == {"operations", "follow_up"}
     first_grant = door["ran"][-1]["grant"]
     _again(world, cid, exp)
     _run_sent(world, exp)
@@ -85,30 +86,34 @@ def test_dispatch_refuses_a_run_wider_than_the_work_was_when_it_changed(
     real = wc.authority_snapshot
 
     def wider(cv_, e):
-        got = real(cv_, e)
-        return {**got, "consent": {**got["consent"], "mode": "all"},
-                "follow_up": "unrestricted"}
+        return {**real(cv_, e), "follow_up": "unrestricted"}
     monkeypatch.setattr(wc, "authority_snapshot", wider)
     runs = len(door["ran"])
     _again(world, cid, exp)
     _, out = _run_sent(world, exp)
     assert out["ok"] is False and out["before_execution_started"] is True
-    assert "consent ask -> all" in out["why"] and "follow-up" in out["why"]
+    assert "follow-up" in out["why"] and "consent" not in out["why"]
     assert len(door["ran"]) == runs                  # nothing started
     failed = cv._act(out["failed_act"])
     assert failed["detail"]["stage"] == "workflow-authority"
-    # the owner widening it is the owner's to do
+    # an owner's historical `consent-set` (retired 2026-12-10) is not read
     cv.record_act(actor=world["who"]["@brian"], act="consent-set",
                   conversation=cid, caused_by=exp, because="approve all",
                   detail={"scope": "task", "consent": {"mode": "all"}})
+    _again(world, cid, exp)
+    _, out = _run_sent(world, exp)
+    assert out["ok"] is False and len(door["ran"]) == runs
+    # the owner granting authority is the owner's to do
+    cv.grant_authority(exp, list(cv.authority_of(exp).get("operations") or ()),
+                       by=world["who"]["@brian"], source="explicit", because="go ahead")
     _again(world, cid, exp)
     _, out = _run_sent(world, exp)
     assert out.get("ok") is not False, out
     assert len(door["ran"]) == runs + 1
 
 
-def test_a_carriers_own_consent_act_does_not_count_as_the_owners(world, door,
-                                                                  monkeypatch):
+def test_a_carriers_own_authority_act_does_not_count_as_the_owners(world, door,
+                                                                    monkeypatch):
     from mentis.conversation import workflow_change as wc
     cv = world["cv"]
     old = _workflow(world, "Research", OLD_TEXT)
@@ -117,15 +122,15 @@ def test_a_carriers_own_consent_act_does_not_count_as_the_owners(world, door,
     exp = _ask(world, cid, "look into it", work="[[switch]]", governed=[old],
                coordinate=True)["expectations"][0]
     _change_as_carrier(world, door, cid, exp, new)
-    cv.record_act(actor=world["steward"], act="consent-set", conversation=cid,
+    cv.record_act(actor=world["steward"], act="authority-granted", conversation=cid,
                   caused_by=exp, because="I allow myself",
-                  detail={"scope": "task", "consent": {"mode": "all"}})
+                  detail={"operations": ["coordinate"]})
     real = wc.authority_snapshot
     monkeypatch.setattr(wc, "authority_snapshot", lambda c, e: {
-        **real(c, e), "consent": {**real(c, e)["consent"], "mode": "all"}})
+        **real(c, e), "follow_up": "unrestricted"})
     _again(world, cid, exp)
     _, out = _run_sent(world, exp)
-    assert out["ok"] is False and "consent ask -> all" in out["why"]
+    assert out["ok"] is False and "follow-up" in out["why"]
 
 
 # -- continuation and delegation after a change --------------------------------
@@ -292,56 +297,18 @@ def test_can_change_says_where_the_owners_change_can_succeed(world):
     assert wc.changeable(cv, exp) == {"owner": False, "why": "the work is met"}
 
 
-# -- 2-3 in substance: the permission policy, where each operation is decided --
+# -- 2-3: a carrier's change is pending until the owner acts ------------------------------
 
-OPTS = [{"option_id": "once", "kind": "allow_once", "name": "Yes"},
-        {"option_id": "no", "kind": "reject_once", "name": "No"}]
-
-
-@pytest.fixture()
-def repo(tmp_path):
-    root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
-    (root / "src").mkdir()
-    (root / "src" / "app.py").write_text("x = 1\n")
-    return str(root)
-
-
-def _edit(path):
-    return {"tool_call": {"kind": "edit", "title": f"Edit {path}",
-                          "locations": [{"path": path}]}, "options": OPTS}
-
-
-def _read(path):
-    return {"tool_call": {"kind": "read", "title": f"Read {path}",
-                          "locations": [{"path": path}]}, "options": OPTS}
-
-
-def _policy_on(world, repo, monkeypatch, consent=None):
-    """A request governed by Research, a run of it in `repo`, and the real
-    permission policy; asking the owner is recorded instead of waited on."""
-    from mentis.operational import consent as C
-    from mentis.web import permissions as P
+def _changed_on(world):
+    """A request governed by Research and a run of it."""
     cv = world["cv"]
     old = _workflow(world, "Research", OLD_TEXT)
     new = _workflow(world, "Software change", NEW_TEXT)
     cid = a_conversation(world, "Policy")
     turn = say(world, cid, "investigate it; build nothing")["turn"]
     exp = cv.expect(turn, of=world["steward"], kind="result",
-                    by=world["who"]["@brian"],
-                    detail={"governed": [old],
-                            **({"consent": C.consent_value(consent)}
-                               if consent else {})})
-    run = cv.record_act(actor=world["steward"], act="execution-started",
-                        conversation=cid, turn=turn, execution="inst-p",
-                        runtime="claude", caused_by=exp, because="test",
-                        detail={"workspace": repo})
-    asked = []
-    monkeypatch.setattr(P, "_ask_owner", lambda st, cv_, run_, request, obs,
-                        op, consent, start, *, workspace=None, pending=None:
-                        asked.append(op) or "asked")
-    return {"cv": cv, "cid": cid, "exp": exp, "run": run, "old": old,
-            "new": new, "asked": asked, "policy": P.make_policy(world["state"])}
+                    by=world["who"]["@brian"], detail={"governed": [old]})
+    return {"cv": cv, "cid": cid, "exp": exp, "old": old, "new": new}
 
 
 def _carrier_changes(world, w):
@@ -351,75 +318,35 @@ def _carrier_changes(world, w):
     return wc.record(w["cv"], change, by=world["steward"])
 
 
-def test_a_carriers_change_withdraws_the_implicit_edit_allowance(world, repo,
-                                                                 monkeypatch):
-    w = _policy_on(world, repo, monkeypatch)              # consent: ask
-    edit = f"{repo}\\src\\app.py"
-    # before: an edit in the run's own workspace proceeds on its own grant
-    assert w["policy"](w["run"], "inst-p", _edit(edit), {}) == "once"
-    _carrier_changes(world, w)
-    # after: the same edit is the owner's to answer; reading is untouched
-    assert w["policy"](w["run"], "inst-p", _edit(edit), {}) == "asked"
-    assert "Workflow was changed by its carrier" in w["asked"][-1].why
-    assert w["policy"](w["run"], "inst-p", _read(edit), {}) == "once"
-
-
-def test_edits_after_a_change_follow_only_the_owners_consent(world, repo,
-                                                            monkeypatch):
-    edit = f"{repo}\\src\\app.py"
-    # the owner consented to routine work, edits included, in this workspace:
-    # that implementation was already authorised, and proceeds
-    w = _policy_on(world, repo, monkeypatch,
-                   consent={"mode": "deny", "workspaces": [repo]})
-    _carrier_changes(world, w)
-    assert w["policy"](w["run"], "inst-p", _edit(edit), {}) == "once"
-    # the owner's consent did not include edits: refused, never waiting
-    w2 = _policy_on(world, repo, monkeypatch,
-                    consent={"mode": "deny", "workspaces": [repo],
-                             "categories": ["read", "test"]})
-    assert w2["policy"](w2["run"], "inst-p", _edit(edit), {}) == "once"
-    _carrier_changes(world, w2)
-    assert w2["policy"](w2["run"], "inst-p", _edit(edit), {}) is None
-    assert w2["asked"] == []
-
-
-def test_the_owner_authorising_ends_the_restriction_and_a_post_does_not(
-        world, repo, monkeypatch):
+def test_the_owner_authorising_ends_the_restriction_and_a_post_does_not(world):
     from mentis.conversation import workflow_change as wc
-    w = _policy_on(world, repo, monkeypatch)
-    edit = f"{repo}\\src\\app.py"
+    w = _changed_on(world)
     _carrier_changes(world, w)
-    # the owner posting, or answering something, says nothing about edits
+    # the owner posting, or answering something, says nothing about what it may do
     say(world, w["cid"], "interesting, keep going")
     w["cv"].record_act(actor=world["who"]["@brian"], act="expectation-met",
                        conversation=w["cid"], caused_by=w["exp"],
                        about=[w["exp"]], because="answered a question",
                        detail={"decision": True})
     assert wc.pending_carrier_change(w["cv"], w["exp"]) is not None
-    # the owner setting the task's consent is them saying what it may do
-    w["cv"].record_act(actor=world["who"]["@brian"], act="consent-set",
-                       conversation=w["cid"], caused_by=w["exp"],
-                       because="go ahead", detail={"scope": "task",
-                                                   "consent": {"mode": "ask"}})
+    # granting the work authority is the owner saying what it may do
+    w["cv"].grant_authority(w["exp"], [], by=world["who"]["@brian"], source="explicit",
+                            because="go ahead")
     assert wc.pending_carrier_change(w["cv"], w["exp"]) is None
-    assert w["policy"](w["run"], "inst-p", _edit(edit), {}) == "once"
 
 
-def test_the_owners_own_change_restricts_nothing(world, repo, monkeypatch):
+def test_the_owners_own_change_restricts_nothing(world):
     from mentis.conversation import workflow_change as wc
-    w = _policy_on(world, repo, monkeypatch)
+    w = _changed_on(world)
     change = wc.check(w["cv"], w["exp"], w["new"], because="approved: build it",
                       evidence=[w["cv"]._act(w["exp"])["turn"]], role=wc.OWNER)
     wc.record(w["cv"], change, by=world["who"]["@brian"])
     assert wc.pending_carrier_change(w["cv"], w["exp"]) is None
-    assert w["policy"](w["run"], "inst-p",
-                       _edit(f"{repo}\\src\\app.py"), {}) == "once"
 
 
-def test_a_delegated_child_of_a_changed_request_is_held_too(world, repo,
-                                                            monkeypatch):
+def test_a_delegated_child_of_a_changed_request_is_held_too(world):
     from mentis.conversation import workflow_change as wc
-    w = _policy_on(world, repo, monkeypatch)
+    w = _changed_on(world)
     _carrier_changes(world, w)
     cv = w["cv"]
     turn = say(world, w["cid"], "a part of it")["turn"]
@@ -442,12 +369,12 @@ def test_a_second_change_cannot_carry_a_widening_forward(world, door,
     _change_as_carrier(world, door, cid, exp, new)
     real = wc.authority_snapshot
     monkeypatch.setattr(wc, "authority_snapshot", lambda c, e: {
-        **real(c, e), "consent": {**real(c, e)["consent"], "mode": "all"}})
+        **real(c, e), "follow_up": "unrestricted"})
     # a second carrier change, made while the work could (somehow) do more
     change = wc.check(cv, exp, old, because="back again",
                       evidence=[_finding(world, cid)], role=wc.CARRIER)
     wc.record(cv, change, by=world["steward"])
-    assert "consent ask -> all" in (wc.authority_widened(cv, exp) or "")
+    assert "follow-up" in (wc.authority_widened(cv, exp) or "")
 
 
 def test_can_change_agrees_with_check_for_several_workflows(world):

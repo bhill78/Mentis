@@ -364,24 +364,3 @@ def test_a_recovered_child_claims_for_itself_never_for_its_parent(held):
     assert cv.expectation_state(held["child"])["satisfied_by"]
     assert not cv.expectation_state(held["parent"])["satisfied_by"]
     assert C.claims_of(cv, held["parent"]) == []
-
-
-def test_consent_is_the_records_when_the_recovered_run_starts(held):
-    """The pass grants nothing: the consent the child's request reads
-    (`consent.of_request`) is whatever the owner last set on the work, before or after
-    the delegation, and the pass changes none of it."""
-    from mentis.operational import consent as K
-    cv = held["cv"]
-
-    def owner_sets(mode):
-        cv.record_act(actor=held["owner"], act=K.SET, caused_by=held["parent"],
-                      because=mode, detail={"scope": "task", "consent": {
-                          "mode": mode, "workspaces": [],
-                          "categories": list(K.DEFAULT_CATEGORIES)}})
-    owner_sets(K.TASK)
-    assert K.of_request(cv, held["child"])["mode"] == K.TASK
-    owner_sets(K.DENY)
-    before = K.of_request(cv, held["child"])
-    assert before["mode"] == K.DENY
-    recover_delegations(held["state"], start=_sent(held))
-    assert K.of_request(cv, held["child"])["mode"] == K.DENY

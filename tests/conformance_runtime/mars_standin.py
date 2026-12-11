@@ -319,14 +319,9 @@ class ConformanceMarsAgent:
                 {"mars": {"kind": "backend_exited", "exit_code": 1}},
             )
 
-        asked = ""
-        if "[[ask-permissions]]" in sent and not resuming:
-            asked = await self._ask_permissions(session_id)
-
         text = await asyncio.to_thread(
             self._run_agent_steps, sent, remembered, resuming, mcp_info, run_id
         )
-        text = asked + text
 
         if cancelled.is_set():
             if text:
@@ -346,30 +341,6 @@ class ConformanceMarsAgent:
         if pending is not None:
             prompt_meta = {"mars/resume": pending}
         return PromptResponse(stop_reason="end_turn", field_meta=prompt_meta)
-
-    async def _ask_permissions(self, session_id: str) -> str:
-        """Ask the client (Mentis) approval for each of this profile's MCP-call shapes, sent
-        exactly as the runtime sends them through MARS (`profiles.PERMISSION_SHAPES`), one after
-        another; say what each got (`permission <case>: <optionId or outcome>`)."""
-        from tests.conformance_runtime.profiles import PERMISSION_SHAPES
-
-        options = [{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
-                   {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"}]
-        said = []
-        for case, _expected, tool_call, meta in PERMISSION_SHAPES.get(self.runtime, []):
-            params: dict[str, Any] = {"sessionId": session_id, "toolCall": tool_call,
-                                      "options": options}
-            if meta:
-                params["_meta"] = meta
-            try:
-                got = await self.conn._conn.send_request("session/request_permission", params)
-                outcome = (got or {}).get("outcome") or {}
-                answer = outcome.get("optionId") or outcome.get("outcome") or "none"
-            except Exception as exc:  # noqa: BLE001
-                answer = f"error-{type(exc).__name__}"
-            self._log(event="permission", session_id=session_id, case=case, answer=answer)
-            said.append(f"permission {case}: {answer}\n")
-        return "".join(said)
 
     def _run_agent_steps(
         self, sent: str, remembered: str, resuming: bool, mcp_info: dict[str, Any],

@@ -324,7 +324,7 @@ def test_a_run_without_coordinate_gains_no_organising_operation(world, crew):
 def test_the_resumed_brief_says_delegation_and_re_review_remain_open():
     from mentis.web.continuity import continuation_prompt
     text = continuation_prompt(task="Resuming.", authority={"scope": "worker", "organising": []},
-                               governance="", consent_text="", closing="Reply.",
+                               governance="", situation_text="", closing="Reply.",
                                split="\n\n---\n\n")
     assert "no organising operations" in text
     for words in ("`delegate`", "re-review", "`attach_follow_up`", "`coordinate`"):

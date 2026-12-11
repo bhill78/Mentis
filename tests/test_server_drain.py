@@ -573,35 +573,6 @@ def test_a_resumption_is_necessary_child_work_and_starts_while_draining(world, s
     assert len(soon) == 1 and len(started()) == 1
 
 
-def test_a_consent_restart_after_its_run_ended_is_held_and_not_tried_again(world, soon, monkeypatch):
-    """A run halted because its consent was narrowed is restarted once, as a new start. Asked
-    once its run is no longer carried here, while draining, that start is held; nothing asks
-    again."""
-    from mentis.operational import consent as C
-    from mentis.web import compiled_runs
-    from tests.test_permission_compiled import _Agents, _tracked_run
-    st = world["state"]
-    cv, run, repo, _told = _tracked_run(world, {"mode": "all"})
-    monkeypatch.setattr(cv, "_compiled_st", type("S", (), {"agents": _Agents()})(),
-                        raising=False)
-    C.set_task(cv, run, owner=world["who"]["@brian"],
-               consent={"mode": "deny", "workspaces": [repo]}, because="narrowed")
-    begun = cv._act(run)
-    exp = begun["caused_by"]
-    cv.record_act(actor=world["steward"], act="result-returned",
-                  conversation=begun["conversation"], turn=begun["turn"], execution="inst-t",
-                  runtime="claude", caused_by=run, because="halted",
-                  detail={"terminal": "cancelled"})
-    drain.request(st, on=True, by="owner", reason="deploying r2")
-    soon.live()
-    assert compiled_runs.restart_if_asked(st, run)
-    assert [k["expectation"] for k in soon] == [exp]
-    assert len(_starts(cv, exp)) == 1, "only the halted run's own start: no new one"
-    assert len(_holds(cv, exp)) == 1
-    assert compiled_runs.restart_if_asked(st, run) == compiled_runs.HELD
-    assert len(soon) == 1 and drain.read(st)["draining"]["refused"] == 1
-
-
 def test_a_continuation_is_held_and_does_not_loop(world, soon):
     """The owner replies in the thread and continues with the carrier: the Turn and its
     request are recorded -- the owner can still post -- and the start is held, once."""
