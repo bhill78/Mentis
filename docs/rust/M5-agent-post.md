@@ -28,12 +28,12 @@ Parts that are text or inline references by id (`topic`, `turn`, `conversation`,
 or `text` alone; `replies_to` a Turn that stands; `addressed_to`; `topics` of this
 Conversation; `because`; `op`; and one or more `dispatch` specs, each naming a current Participant
 with optional `runtime`, `model`, `effort`, `persona` (an id or `none`), `new_instance`,
-`coordinate`, `authority`, `follow_up`, `consent` and `governed` (the composer's permission and
-Workflow selections).
+`coordinate`, `authority`, `follow_up` and `governed` (the composer's authority, follow-up and
+Workflow selections). A spec carrying `consent` is refused with 422: run consent was retired on
+2026-12-10 (`docs/execution.md`).
 
 Still forwarded: top-level `governed` and `requires`, a spec's `requires`,
-`execution_mode`, `continues`, `repository`, `reach`, a consent Python refuses in words (unknown
-mode or category, a workspace that is missing or protected), `governed` material that isn't standing directive material, the stated requirement fields (`solution`,
+`execution_mode`, `continues`, `repository`, `reach`, `governed` material that isn't standing directive material, the stated requirement fields (`solution`,
 `reasoning`, `relation`, `difficulty`, …), artifact/reference/anchor parts, a reply to deleted
 material or to something that isn't a Turn, a later version of a Conversation, an author or
 addressee who is not a current Participant, a Topic of another Conversation, conflicting Magnet
@@ -58,9 +58,8 @@ returns to, once, through the native claim (`resume_closed_form`, with the quest
 could not act on as asked), dispatched natively after the commit; and the held claims are
 reconciled. Needs native dispatch. An answer to a lapsed question is refused in Python's words.
 
-**A run's permission question** is answered as any form question: `decision-answered` is written
-and the waiting run (native or Python) reads it from the record; the run is live, so nothing is
-resumed.
+**A run's permission question** is no longer opened (Mentis approves no runtime operation since
+2026-12-10); questions earlier releases left open are closed at startup (`docs/execution.md`).
 
 **A choice about findings** (`crates/mentis-server/src/agent_post_decided.rs`,
 `reconsideration_choices`, `resolve_reconsideration_decision`, `pursue_chosen`): by the person
@@ -80,8 +79,8 @@ managed request that may no longer be carried, or by a carrier the request no lo
 
 ## A request addressed to nobody
 
-`ask-mentis` with no `dispatch` spec: `ask_mentis` (the owner's `reach`, `coordinate`, `consent`,
-`follow_up`, refused in Python's words) and `governed`. As `posting.ask_mentis`: the request is
+`ask-mentis` with no `dispatch` spec: `ask_mentis` (the owner's `reach`, `coordinate`,
+`follow_up`, refused in Python's words; a `consent` is refused with 422) and `governed`. As `posting.ask_mentis`: the request is
 recorded first, unassigned, requiring `call_mentis_tools`; then the designated intake carrier joins
 the Conversation if needed, is assigned and is granted the organising set (none where the owner
 declined coordination), and the request is handed to dispatch. With no designation in force,
@@ -113,33 +112,8 @@ All read from the record, before anything is written where Python decides it the
 As `posting.post` and `owe` do them, in Python's order: `governed` that names nothing held is
 refused; `authority` is the author's explicit list (`delegate` and unknown names refused in
 Python's words); `follow_up` is validated and recorded ("ask" only where it narrows a
-continuation); `consent` is judged by `mentis_ops::consent::stated` with the protected locations,
-and "ask" is recorded as said; `governed` is recorded as named, `[]` included, and only silence
+continuation); `consent` is refused (retired 2026-12-10); `governed` is recorded as named, `[]` included, and only silence
 carries the continued Workflow.
-
-## Live-run recheck (`consent._after_set`)
-
-Python rechecks the live runs of work after a continuation, or a follow-up handed to open work,
-states a Permission Mode. Natively two things answer for it, and nothing widens a run beyond what
-the consent says:
-
-- A run holding compiled permission rules (`mars/stale.rs`) reads its consent after every commit,
-  whoever wrote it, and is stopped and restarted fresh when what its rules allowed is no longer
-  allowed.
-- A question waiting for the owner (`mars/permissions.rs`, `LivePolicy::wait_deciding`) decides
-  its request again when `consent_changed()` moves (called inside the writer job of a post that
-  states a consent, and of a follow-up whose request carries one, so the commit wakes the wait):
-  under the consent then in force, as a new request would be (`decide_under`). Allowed or refused,
-  the question is closed as `consent-changed` in the same writer job that read the consent (an
-  owner's answer or a further change that landed first stands), and the run is answered with that
-  authority (`operation-answered`, `by: all|task|tool|deny|...`). Still to be asked, it keeps
-  waiting. `tests/native_permissions.rs`: Approve all allows, Never wait refuses, a mode that
-  still asks leaves the owner's own answer the one the run gets; `tests/agent_post.rs` holds the
-  posts themselves against Python (`p25`, `p26`, `a26`).
-
-Not native: the owner's own route, `POST /api/runs/<id>/consent` (Python's; it would call the
-same `consent_changed()` after its `consent-set`), and a wait whose run is stopped or ended
-retires only at its timeout (Python also retires on `run-stopped`/`run-ended`).
 
 The authority a post grants is read from the record on every operation.
 

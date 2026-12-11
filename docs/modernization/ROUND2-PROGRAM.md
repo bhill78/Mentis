@@ -1,5 +1,10 @@
 # Round 2 — the owner's program (verbatim, 2026-11-10)
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Source: the owner's pasted task "Mentis Mark IV / MARS — Final Modernization Integration,
 Runtime Parity, and Release Preparation". Kept here so every builder and reviewer works from
 the owner's own words. Plan and ownership: `ROUND2.md`.
@@ -34,10 +39,10 @@ Preserve: completion claims for all agent scopes; completion reconciliation; his
 ## 3. O1 — Release lineage and deployment preparation
 Verify: existing production functionality preserved; Mentis and MARS use compatible commits; frontend and backend release identities match; existing rollback path remains available; the release does not recreate the unbounded Brain-copy accumulation defect. Use a bounded backup and rollback arrangement. Do not create another series of full disposable Brain copies.
 
-## 4. O2 — Consent narrowing and automatic restart
+## 4. O2 — Consent narrowing and automatic restart (retired 2026-12-10; history)
 Approved when the work remains authorized. Requirements: narrowing takes effect against the active execution; the old execution is halted before replacement work proceeds; the replacement receives the new consent and current authority; new owner instructions and Workflow changes are preserved; explicit owner Stop or withdrawal is never overridden; restart limits prevent loops; unrestartable work appears in Needs You with its actual reason; parent work does not incorrectly complete while a required child is interrupted. Do not restart merely because a runtime ended normally. Preserve the distinction between interruption, cancellation, failure, and completion. Investigate and verify the remaining consent-narrowing window identified in the candidate report.
 
-## 5. O3 — Compiled permission rules
+## 5. O3 — Compiled permission rules (retired 2026-12-10; history)
 Approved for Claude: Approve All; Mentis's own tools under existing authorization. All other operations continue through existing enforcement unless equivalent enforcement has been demonstrated. Requirements: no unauthorized permission widening; protected and secret paths remain protected; owner escalations remain synchronous; consent narrowing invalidates outdated execution authority; automatic permission auditing remains durable and ordered; refusals remain explainable; runtime-specific permission behavior is explicitly tested. Do not extend compiled permissions to filesystem edits, shell commands, or additional runtime operations without equivalence evidence. Resolve the observed Claude `sleep`/`echo` behavior sufficiently to establish what is controlled by Claude itself and what Mentis can enforce. Do not claim that Mentis controls a command category that the runtime can execute without consulting it.
 
 ## 6. O4 — CLI authority and legitimate independent work

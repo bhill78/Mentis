@@ -1,5 +1,10 @@
 # R4-R6 live-state gate
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 This is the section 3.3 gate for R4-R6, traced originally at `5f5170b` and rechecked against merged main `c994047`. It changes neither the migration architecture nor the rule in [`contracts/live-snapshot.md`](contracts/live-snapshot.md): a Rust read uses a named field only while the snapshot is fresh and coherent with its durable read, forwards while stale, incoherent, or when the optional field is absent, and returns the Python-unavailable answer when Python is unavailable. A snapshot is never authority and never supplies a write decision.
 
 ## Gate result

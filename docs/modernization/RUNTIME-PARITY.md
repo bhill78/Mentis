@@ -1,5 +1,10 @@
 # Runtime parity matrix (round 2, 2026-11-10)
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Every cell is a check result from `tests/conformance_runtime` (offline: scripted profile;
 live: `tools/runtime_conformance.py` against MARS `r2-parity` release build, fixture Brain,
 fixture server on 8841-8847) or is marked not-run / capacity-blocked. Evidence files (text,

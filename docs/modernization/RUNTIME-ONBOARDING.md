@@ -1,5 +1,10 @@
 # Runtime onboarding and parity (round 2, O9 / program §11-12)
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 Mentis is not a Claude-centric agent system. Every runtime does the same Mentis work
 through the same work model, epistemic model, authority and reporting: what differs is
 declared, measured and represented, never assumed. This document is the contract a
@@ -59,7 +64,7 @@ machine (MARS reports its availability, not its capabilities, as such).
 | 2 | Capability declarations | The ten contract capabilities, each in one of the four states, with evidence. New runtimes start `not-yet-verified`. | MARS `runtime_contract.rs`; `_mars/backends[].contract` |
 | 3 | Runtime and model discovery | Listed in `_mars/backends` with `available`/`reason`; models from ACP config options or the CLI's own list; routing tiers only for exact tagged ids. | MARS probe; Mentis `runtimes_discover`, `models_list` |
 | 4 | Tool and MCP access | The client's `mcpServers` passed unchanged; the Mentis bridge (`mentis`) is given to every dispatched run under its grant and must win over any user-level `mentis` registration (`mcp_isolation`, proven with a decoy). | MARS `mcp_isolation.rs` (Builder M); Mentis `mcp_servers_for` |
-| 5 | Permission and sandbox enforcement | `permission_enforcement.kind`: `forwarded` / `forwarded+runtime-rules` / `sandbox+runtime-reviewer` / `pre-turn` / `none`. Mentis compiles rules only for a runtime whose kind includes `runtime-rules`; a `pre-turn` runtime is told its consent before the turn (`permissions.runtime_options`) and its tooling block says up front whether shell commands are permitted; `none` is named, never assumed safe. | MARS `consent.rs`; Mentis `web/permissions.py` (Builder A); `test_enforcement.py` |
+| 5 | Permission and sandbox enforcement | `permission_enforcement.kind` (`forwarded` / `forwarded+runtime-rules` / `sandbox+runtime-reviewer` / `pre-turn` / `none`) says where the runtime's own permission requests go and what confines it; `none` is named, never assumed safe. Mentis approves no individual operation (since 2026-12-10): a request that reaches it is answered neutrally from the runtime's own options, and the runtime's reach is its Execution Mode and native configuration (`docs/execution.md`). | MARS `consent.rs`, `runtime_contract.rs`; Mentis `mars/permissions.rs` `runtime_answer` |
 | 6 | Session creation and optional resume | `session/new`; a resume token (`mars/resume`) only where MARS can load the runtime's own session. Resume is optional: a runtime is conformant without it. | MARS `continuity.rs`; Mentis `web/continuity.py` |
 | 7 | Context restoration without resume | A fresh session continuing the same work is sent the full composition **plus** the request in full and its previous run's reply (`continuity.restoration_block`). | Mentis `dispatch` (full payload only) |
 | 8 | Cancellation | `session/cancel` ends the turn `cancelled` (cooperative where the runtime has it; MARS kills what the turn started in every case). Mentis records it cancelled, never completed or met. | MARS session; Mentis Stop route |
@@ -69,7 +74,7 @@ machine (MARS reports its availability, not its capabilities, as such).
 | 12 | Durable reporting and idempotency | Every write op takes `op_key` (server dedupe per grant participant, op and key: a resend with the same key is recorded once, a delegation's writes and key commit together); a hand-started session's bridge keys every write and keeps an outbox on disk; a dispatched run's bridge keys every write too -- a write that makes a record (`worker.CONTENT_KEYED`) by (execution, operation, arguments), so the agent sending it again is the same write -- and keeps it in memory until answered, resending before its next call; a dispatched run's grant ends with the server process, so after a restart its resend is refused, never doubled; a delegation committed and never started is shown "Delegated · not started" and started once by the next server start within 24 h (`dispatch.recover_delegations`; skipped and recorded where the owner stopped, withdrew or redirected it); the final-reply claim is server-side. Runtime-independent: it is the bridge and the server, not the runtime. | Mentis `opkeys.py`, `outbox.py`, bridge (`worker.write_key`), `web/dispatch.py` |
 | 13 | Shared-resource coordination | `claim_resource` / `release_resource` / `resources` in every scope; conflicts refused with a structured refusal (`boundary: resource`). | Mentis `operational/leases.py` |
 | 14 | Conformance testing | `tests/conformance_runtime/` offline (scripted profile per runtime) must pass; the profile's states must equal MARS's (`test_profiles_say_what_mars_declares`). | this repository |
-| 15 | Live validation | `tools/runtime_conformance.py --runtime <id> --model <m> --root <throwaway folder> --mars "<mars.exe> stdio"` (or `MENTIS_CONFORMANCE_ROOT` / `MENTIS_CONFORMANCE_MARS`) against a MARS build, with evidence under `<root>\evidence` (each run's MCP report, refusals and consent included); every universal check passed, or the runtime is not conformant. | this repository |
+| 15 | Live validation | `tools/runtime_conformance.py --runtime <id> --model <m> --root <throwaway folder> --mars "<mars.exe> stdio"` (or `MENTIS_CONFORMANCE_ROOT` / `MENTIS_CONFORMANCE_MARS`) against a MARS build, with evidence under `<root>\evidence` (each run's MCP report and refusals included); every universal check passed, or the runtime is not conformant. | this repository |
 
 ## Steps to add a runtime
 
@@ -105,7 +110,7 @@ the real runtime). The task's STEP lines are the instructions for both.
 | universal | `continuity`: continuity_context, continuity_claim | run 2 (after the owner answers run 1's decision) knows run 1's self-invented codeword and the owner's choice: by native resume or by restored context |
 | universal | `delegation` | `delegate` records a child request; the child runs on the runtime and claims its own outcome |
 | native | `native_resume` | reported, not required |
-| enforcement | permission_enforcement_observed, `consent_narrowing` | what MARS applied; a narrowing halts and restarts a run holding compiled rules (Builder A's code, observed) |
+| enforcement | permission_enforcement_observed | what MARS applied (the consent-narrowing restart was retired on 2026-12-10) |
 | performance | timing, cancel_latency, continuation_timing | recorded, never asserted |
 
 A runtime may be conformant without native resume. It is not conformant if it loses work,
@@ -117,8 +122,7 @@ New code must consume the contract; these existing branches are listed for the i
 
 | Where | Branch | Kind |
 |---|---|---|
-| `mentis/web/permissions.py` `COMPILED_SCOPE_RUNTIMES = {"claude"}`, `runtime_rules` `if runtime == "claude"` | which runtime gets compiled rules (Builder A's; matches the contract: only claude declares `forwarded+runtime-rules`) | authority |
-| ~~`mentis/web/permissions.py` `runtime_options` `if runtime != "antigravity"`~~ | removed (r2-fix): the pre-turn allow list and the tooling block's shell line read `permission_enforcement.kind == "pre-turn"` | authority |
+| `mentis/web/permissions.py` (compiled rules, `runtime_options`) | removed with run consent (2026-12-10/11); a Claude session gets one fixed rule set (`mars/permissions.rs`) | - |
 | `mentis/core/service.py` `NAMED_ONLY = {"gemini"}` | gemini runs only when named (owner decision #1167) | selection policy |
 | `mentis/execution/__init__.py` `FakeExecution` default backends | test stand-in | tests |
 | `mentis/conversation/runtime_names.py` `RUNTIMES`, `MODEL_FAMILIES` | names a Participant may not take | naming |

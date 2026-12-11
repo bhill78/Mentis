@@ -1,5 +1,10 @@
 # Round 2 — plan, ownership and working rules
 
+> **Note (2026-12-11).** Run consent, Permission Mode, compiled permission rules and Mentis's
+> answering of runtime permission requests, where this record describes them, were retired on
+> 2026-12-10 and removed from the code on 2026-12-11. Those parts are history, not current
+> architecture or implementation guidance. Current: [`docs/execution.md`](../execution.md).
+
 The owner's words: `ROUND2-PROGRAM.md` (read it first). Round 1 contract: `CONTRACT.md`.
 
 ## Base

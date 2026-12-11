@@ -140,7 +140,7 @@ The first five rows are what R2 owns (`route-table.default.json`, `handlers/wind
 |---|---|---|---|---|
 | GET | `/api/execution` | machine: discovers runtimes, asks MARS | no | P1.0 R7, dispatch and runs |
 | GET | `/api/capacity` | **GET-write** | no (census section 5 notes the write) | P1.0 R7, dispatch and runs |
-| GET | `/api/runs/<run>/feed`, `/api/runs/<run>/consent` | live | yes | r3 R7, dispatch and runs |
+| GET | `/api/runs/<run>/feed`, `/api/runs/<run>/execution` (was `/consent`; run consent retired 2026-12-10, `docs/execution.md`) | live | yes | r3 R7, dispatch and runs |
 | GET | `/api/who/<id>` | machine, live | no | P1.0 R7, dispatch and runs |
 | GET | `/api/work/<id>` | machine, live | yes | r3 R7, waits on stage/git/`_FAILED` |
 | GET | `/api/sources`, `/api/sources/<c>`, `/api/sources/<c>/run`, `/api/sources/folders`, `/api/sources/compare` | machine, live, derived | no | M6: Rust answers `/<c>/run` for native existing-folder work; the other cases remain with Python until the Sources family is complete |
@@ -158,7 +158,7 @@ Order and whether families can move apart are W0's. Every row is `write`. **The 
 | **Ladder and governance** | `POST /api/entries`, `/api/entries/<id>/{edit,delete,revise,establish,establish-replacement,supersede,propose-supersession,request-adoption,adopt,decline,withdraw-challenge,dispute,support,derive-from,draw-on,place,unplace,set-aside,activities}`, `/api/governance/arrive`, `/api/ladder/vocabulary`, `/api/personas`, `/api/participants`, `/api/participants/<id>/{rename,runtime-default,designated-persona,avatar}`. `/api/ladder/vocabulary` imports from `tools/`, so `tools/ladder_vocabulary.py` is a runtime dependency |
 | **Sources** | M6 Rust owns new-folder draft `plan` + `sweep`, and `plan`, `sweep`, `revise-scope` when it confirms a matching preview, and `/<c>/run/cancel` for already-declared, bound filesystem collections with the whole-scope asynchronous shape. A new declaration and first sweep share one writer transaction; likewise a revision and its sweep. `within`, synchronous waits, other connectors, and `bind`, `unbind`, a standalone `declare` or plain revision, `pick`, `sqlite/*`, and `reveal` still forward unchanged. `pick` opens a Windows dialog and `reveal` runs `explorer.exe`, each needing the true peer. |
 | **Artifacts and exchange** | `POST /api/artifacts` (needs `X-Mentis-Upload`), `GET /api/artifacts/<ref>`, `?describe=1`, `POST /api/presentation/pictures`, `GET /api/presentation/pictures/<sha>`, `GET /api/conversations/<id>/export`, `GET /api/turns/<id>/export` (streaming ZIP, own checks), `POST /api/exchange/import/{preview,stage}` |
-| **Dispatch and runs, last and together** | `POST /api/worker` (every operation not in `READ_ONLY`), `/api/worker/session`, `/api/worker/session/end`, `/api/intake/resume`, `/api/runs/<run>/{stop,consent}`, `/api/entries/<id>/...` where dispatch is requested, `/fluid/api/work/<id>/workflow` |
+| **Dispatch and runs, last and together** | `POST /api/worker` (every operation not in `READ_ONLY`), `/api/worker/session`, `/api/worker/session/end`, `/api/intake/resume`, `/api/runs/<run>/stop` (`POST /api/runs/<run>/consent` retired 2026-12-11), `/api/entries/<id>/...` where dispatch is requested, `/fluid/api/work/<id>/workflow` |
 
 ## Not routes, though they look like it
 
