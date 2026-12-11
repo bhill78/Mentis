@@ -852,6 +852,35 @@ def _batch_asked(one, units, st=None):
     return {"lo": max(0, hi - n), "hi": hi, "mode": "around", "size": n}, None
 
 
+#: How the whole read of a Conversation says what `turns` leaves out.
+WHOLE_OMITTED_WORDS = (
+    "`turns` holds this batch's units only: each thread's first post (or, "
+    "with a Topic, its posts). Replies, results included, are nested: each "
+    "unit's `thread_replies` counts them, GET /api/conversations/<id>/thread/"
+    "<root> reads them, and a result is also named under the asking post's "
+    "`expectations[].answered_by`. Older units are read with "
+    "?batch=<n>&before=<before>, newer with ?batch=<n>&after=<after>, every "
+    "unit with ?batch=all.")
+
+
+def _whole_omitted(chosen, under, *, older, newer, size):
+    """`omitted` of the whole read: the Turns under the batch's units that are
+    not units themselves, and the units outside the batch, each with the
+    query that reads it."""
+    shown = {r["turn"] for r in chosen}
+    nested = {k["turn"] for r in chosen for k in under.get(r["turn"], ())
+              if k["turn"] not in shown}
+    return {
+        "nested_replies": len(nested),
+        "older_units": older,
+        "newer_units": newer,
+        "before": chosen[0]["number"] if chosen and older else None,
+        "after": chosen[-1]["number"] if chosen and newer else None,
+        "batch": size,
+        "how": WHOLE_OMITTED_WORDS,
+    }
+
+
 def _placed(view, tid, *, root_of, chain, under, in_scope, numbers):
     """The read-relative facts a bounded reader needs, stated rather than
     inferred.
@@ -4707,6 +4736,16 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                     "size": asked["size"],
                     "mode": asked["mode"],
                 },
+                # WHAT `turns` DOES NOT HOLD, SAID RATHER THAN LEFT TO
+                # `turns_total`. `turns` is the batch's units -- each thread's
+                # first post, or a Topic's posts -- so a reply, a result
+                # included, is nested under its unit (`thread_replies`; a
+                # result also under the asking post's
+                # `expectations[].answered_by`), and units outside the batch
+                # are older or newer. Each says how it is read.
+                "omitted": _whole_omitted(
+                    chosen, under, older=asked["lo"],
+                    newer=len(units) - asked["hi"], size=asked["size"]),
             }
 
     # ---- anchored interaction ---------------------------------------------
