@@ -110,32 +110,52 @@ builds the render-check bundle alone for a headless server.
 
 ### Connect an agent CLI
 
-Every CLI starts the same bridge: `python -I tools/mcp_bridge.py --session <runtime>
---server http://127.0.0.1:8790`. It asks the server where its code is and serves from
-exactly that code, so nothing needs updating when Mentis changes. The session gets a
-hand-started grant (`manual-session` scope); every call is checked at `/api/worker`.
+Every CLI registers the same MCP server, named `mentis`: the launcher installed once outside
+every release, `%LOCALAPPDATA%\Mentis\Mark-IV\mcp_bridge.py`, with
+`--session <runtime> --server <url> [--brain <corpus path>]`. On each start it asks the server
+(`GET /api/server`) which release it runs and hands over to that release's own
+`tools/mcp_bridge.py`, which starts the release's native bridge (`bin/mentis-mcp`) when it
+ships one and the Python bridge (`mentis.worker.serve`) otherwise (`MENTIS_MCP_BRIDGE=python`
+keeps Python). Nothing needs updating when Mentis changes. The session gets a hand-started
+grant (`manual-session` scope); every call is checked at `/api/worker`.
 
-At the start of a piece of work, use `orient` and `recall` for the work description,
-then `record_request` in the Conversation carrying it. At the end, use
-`record_outcome`; when the work taught something durable, record that separately with
-`record_material`, using the outcome Turn as its basis. This records the request,
-result and remaining work without making every commit a Mentis entry. Claude Code
-memory can remain a personal cache; durable cross-runtime lessons and owner decisions
-belong in Mentis.
+- `--server`: `http://127.0.0.1:8760` is the default local server.
+- `--brain`: the bridge refuses a server holding any other Brain. Name it by path: a copy keeps
+  its original's id, so an id accepts every copy of that Brain and a path only that copy.
+- From a source checkout the launcher is `<repo>\tools\mcp_bridge.py` with the same
+  arguments (`--home` names the install holding `releases/`). The native bridge can also be
+  started directly: `mentis-mcp --record <corpus path> --via <url> --session <runtime>`.
 
-For approval presentations, partial-work continuations and detached helpers that
-report their verdict back, see [actionable follow-ups](docs/actionable-followups.md).
+Per CLI, with `<launcher>` = `<python> -I %LOCALAPPDATA%\Mentis\Mark-IV\mcp_bridge.py` and
+`<args>` = `--session <runtime> --server http://127.0.0.1:8760 [--brain <corpus path>]`:
 
-- **Claude Code**: an `--mcp-config` file, or `claude mcp add mentis -s user -- <python> -I <repo>\tools\mcp_bridge.py --session claude --server <url>`.
-- **Codex**: `codex mcp add mentis -- <python> -I <repo>\tools\mcp_bridge.py --session codex --server <url>`. Non-interactive `codex exec` refuses MCP tools that need approval, so also set `mcp_servers.mentis.default_tools_approval_mode = "approve"` (Mark IV did the same).
-- **Antigravity**: `agy mcp add mentis <python> -I <repo>\tools\mcp_bridge.py --session antigravity --server <url>`.
-- **Kimi Code**: `~/.kimi-code/mcp.json` with the same command and `--session kimi`.
+- **Claude Code**: `claude mcp add mentis -s user -- <launcher> <args>` (or an `--mcp-config`
+  file).
+- **Codex**: `codex mcp add mentis -- <launcher> <args>`. Non-interactive `codex exec` refuses
+  MCP tools that need approval, so also set
+  `mcp_servers.mentis.default_tools_approval_mode = "approve"` in `~/.codex/config.toml`.
+- **Antigravity**: `agy mcp add mentis <launcher> <args>`.
+- **Kimi Code**: a `mentis` entry in `~/.kimi-code/mcp.json` with that command and arguments.
+- **Gemini CLI**: a `mentis` entry under `mcpServers` in `~/.gemini/settings.json`
+  (`"command"` the Python, `"args"` the launcher path and `<args>`).
 - **Agents started by Mentis** get the bridge automatically: each run's MARS session is
   given one MCP server named `mentis` carrying that run's grant.
 - **Agents started directly through MARS** can use the same hand-started bridge. Put a
-  `mentis` entry in that ACP session's `mcpServers`, with the bridge's Python command
-  and `-I tools/mcp_bridge.py --session <runtime> --server <url>` arguments. This is
-  per session; it does not require or change a machine-wide MCP registration.
+  `mentis` entry in that ACP session's `mcpServers` with the launcher command and arguments.
+  This is per session; it does not require or change a machine-wide MCP registration.
+
+What a connected agent can use, and when, is said by the server's MCP `instructions` at
+`initialize`. In short, and conditional rather than a sequence: `recall(work=...)` when
+applicable governance or prior knowledge may matter; `brief` / `history` when joining a
+Conversation or Work; `record_request` when the Work should be durable, coordinated, resumed or
+published, then `record_outcome` with the result, and `record_material` for a durable lesson
+(its basis the outcome Turn). Native tools stay how the work is done. Applicable governance
+binds either way; where it is missing, do not invent it. This records requests, results and
+remaining work without making every commit a Mentis entry. Claude Code memory can remain a
+personal cache; durable cross-runtime lessons and owner decisions belong in Mentis.
+
+For approval presentations, partial-work continuations and detached helpers that
+report their verdict back, see [actionable follow-ups](docs/actionable-followups.md).
 
 ## Test
 

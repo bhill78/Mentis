@@ -14,23 +14,28 @@ own.
 
 ## Reaching Mentis
 
-- Attach the MCP bridge to your CLI: `python -I tools/mcp_bridge.py --session <runtime> --server <url>`
-  (per-runtime commands in `README.md`, "Connect an agent CLI"). An agent started by Mentis gets
-  it automatically. For an agent started directly through MARS, supply that command as the
-  `mentis` MCP server in the ACP session's `mcpServers`; keep it session-local rather than
-  changing machine-wide configuration.
-  Optional `--brain <corpus id or path>`: the bridge refuses a server holding any other Brain.
-- At the start of a piece of work call `orient` and `recall`, then `record_request` in the
-  Conversation carrying it (any Conversation id, including one the owner uses from Quiet Chat; or
-  carry the owner's request once the owner grants it to your session). `brief(conversation,
-  expectation=<request>)` gives what a dispatched run of that request is given: Persona, Workflow,
-  governance, Conversation instructions and what the Brain knows about it. Coordinating acts
-  (`delegate`, `summon_participant`, `record_discovered_work`, `take_up`, ...) take
-  `under=<that request>` and act in its Conversation.
-- At the end call `record_outcome`, and `record_material` for a durable finding or lesson; a
-  finding outside your request goes through `contribute`. To ask the owner (Needs You), end with
-  `record_outcome(result=partial|blocked, approval={mode:"create", questions:[...]},
-  owner_wait=...)`; a hand-started session is not offered `request_input`/`request_decision`.
+- **Connection.** Each agent CLI registers one MCP server named `mentis`: the installed launcher
+  `%LOCALAPPDATA%\Mentis\Mark-IV\mcp_bridge.py --session <runtime> --server <url>
+  [--brain <corpus path>]`. The launcher asks the server which release it runs and hands over to
+  that release's own launcher, so a registration never goes stale. `http://127.0.0.1:8760` is the
+  default local server. `--brain` makes the bridge refuse a server holding any other Brain; name
+  it by path, because a copy keeps its original's id. Per-CLI commands, the Python launcher route
+  and the native `mentis-mcp`: `README.md`, "Connect an agent CLI". An agent started by Mentis is
+  given its own `mentis` server automatically; for an agent started directly through MARS, put
+  the same command in that ACP session's `mcpServers` (session-local, no machine-wide change).
+- **What it offers.** The server's MCP `instructions` say what Mentis is and when each part
+  helps. Native tools remain how the work is done; Mentis adds what one session cannot hold
+  alone. Use it as the work needs, not as a ceremony:
+  - `recall(work=<the task in plain words>)` when applicable governance or prior knowledge may
+    matter. Applicable governance binds the work whether or not it was looked up; where it is
+    missing, do not invent it.
+  - `brief(conversation)` / `history(conversation)` when joining a Conversation or picking up
+    Work.
+  - `record_request` when the Work should be durable, coordinated, resumable or visible to
+    others; coordinating acts then take `under=<that request>`, and `record_outcome` closes it.
+    `record_material` keeps a durable lesson; `contribute` a finding outside any request.
+- Seeing something in Mentis does not authorize acting on it: authority comes from the owner,
+  applicable governance and the Work carried, and every call is checked at the door.
 
 ## Technical controls the code enforces
 
