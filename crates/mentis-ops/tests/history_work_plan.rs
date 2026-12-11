@@ -44,3 +44,26 @@ fn work_plan_is_scoped_by_the_work() {
         assert!(steps.iter().any(|s| s.contains(index)), "{index}: {steps:#?}");
     }
 }
+
+#[test]
+fn launches_plan_is_scoped_by_the_page_s_executions() {
+    // `provenance` (D2): how each execution on the page was started, read by execution only.
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "launches-plan");
+    let brain = Brain::open(&dir).unwrap();
+    let steps = plan(
+        &brain,
+        mentis_ops::history::LAUNCHES,
+        &[Param::Text("[\"exe-1\", \"exe-2\"]")],
+    );
+    for step in &steps {
+        println!("{step}");
+    }
+    for step in &steps {
+        assert!(!step.starts_with("SCAN operational"), "{steps:#?}");
+        assert!(!step.contains("idx_operational_act"), "{steps:#?}");
+    }
+    assert!(
+        steps.iter().any(|s| s.contains("idx_operational_execution (execution=?)")),
+        "{steps:#?}"
+    );
+}

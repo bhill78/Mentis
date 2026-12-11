@@ -290,6 +290,11 @@ def change(brain):
     corpus.write(body={"reason": "made"}, attributed_to=agent,
                  link={"from": returned, "to": file_two, "relation": "produced"})
     versions.delete(cv, asking, by=owner)
+    # A hand-started session's acts, for `history`'s provenance (D2): its start, and an act of it.
+    cv.record_act(actor=agent, act="manual-session-started", execution="session-one",
+                  runtime="claude", detail={"scope": "manual-session", "host_claimed": "hostA"})
+    cv.record_act(actor=agent, act="turn-said", conversation=known, execution="session-one",
+                  runtime="claude")
     # A held artifact, whose file `resolve` looks for, written by hand as the bytes aren't here.
     corpus.close()
     db = sqlite3.connect(f"{brain}/corpus.db")

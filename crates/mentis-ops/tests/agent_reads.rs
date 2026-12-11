@@ -149,6 +149,7 @@ fn history_answers_as_python_s_at_every_filter_and_limit() {
     let cases = answers["history"].as_array().unwrap();
     assert!(cases.len() >= 80, "{}", cases.len());
     let (mut with_acts, mut marked) = (0, 0);
+    let (mut dispatched, mut native) = (0, 0);
     for case in cases {
         let text = |key: &str| case["args"][key].as_str().map(str::to_owned);
         let args = HistoryArgs {
@@ -172,9 +173,19 @@ fn history_answers_as_python_s_at_every_filter_and_limit() {
         let acts = want["acts"].as_array().unwrap();
         with_acts += usize::from(!acts.is_empty());
         marked += acts.iter().filter(|a| a.get("deleted").is_some()).count();
+        // Recorded provenance (D2): a run's acts and a session's, each said as such.
+        dispatched += acts
+            .iter()
+            .filter(|a| a["provenance"]["launch"] == "mentis")
+            .count();
+        native += acts
+            .iter()
+            .filter(|a| a["provenance"]["runtime_source"] == "session-claimed")
+            .count();
     }
     assert!(with_acts >= 40, "{with_acts}");
     assert!(marked >= 1, "no act was marked as deleted material");
+    assert!(dispatched >= 1 && native >= 1, "{dispatched} {native}");
 }
 
 #[test]

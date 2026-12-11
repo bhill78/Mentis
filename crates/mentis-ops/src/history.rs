@@ -14,6 +14,13 @@
 //! claims and permissions), and every act of each run started in it; `execution` reads one run's
 //! acts. The other filters then narrow either, and both together read that run's acts within the
 //! work.
+//!
+//! RECORDED PROVENANCE, AND HOW FAR IT GOES (D2 f, 2026-12-11): an act of an execution whose start
+//! the record holds says, in `provenance`, how its runtime and host were recorded -- a run Mentis
+//! dispatched (`execution-started`): `launch` mentis, `runtime_source` server-bound,
+//! `host_source` node-bound; a hand-started session (`manual-session-started`/`-renewed`):
+//! native-cli, session-claimed, client-claimed. Read from the execution's start, never stored
+//! (`worker.PROVENANCE`, `_launches`).
 
 use std::collections::HashMap;
 
@@ -85,6 +92,33 @@ const RESULTS: &str = "SELECT r.execution, r.turn, s.caused_by, s.id FROM operat
      WHERE +r.act = 'result-returned' AND r.execution IN (SELECT value FROM json_each(?1)) \
      ORDER BY r.seq";
 
+/// `_launches`: how each execution these acts name was started, by `idx_operational_execution`.
+pub const LAUNCHES: &str = "SELECT execution, act FROM operational \
+     WHERE execution IN (SELECT value FROM json_each(?1)) \
+     AND +act IN ('manual-session-started', 'manual-session-renewed', 'execution-started')";
+
+/// `worker.PROVENANCE`: how far an act's recorded runtime and host are to be trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Provenance {
+    pub launch: &'static str,
+    pub runtime_source: &'static str,
+    pub host_source: &'static str,
+}
+
+/// A run Mentis dispatched: its runtime bound and its node placed by the server.
+pub const DISPATCHED: Provenance = Provenance {
+    launch: "mentis",
+    runtime_source: "server-bound",
+    host_source: "node-bound",
+};
+
+/// A hand-started session: its runtime and host as the session claimed them.
+pub const NATIVE_CLI: Provenance = Provenance {
+    launch: "native-cli",
+    runtime_source: "session-claimed",
+    host_source: "client-claimed",
+};
+
 /// `artifacts.RETURNED`, `artifacts.SUBMITTED`.
 const RETURNED: &str = "artifact-returned";
 const SUBMITTED: &str = "artifact-submitted";
@@ -146,6 +180,9 @@ pub struct ActRow {
     pub deleted: Option<DeletedMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_material: Option<String>,
+    /// How its execution was launched, where the record holds that execution's start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
 }
 
 /// The answer's one row: `matched` is every act the filters kept, beside the page returned.
@@ -172,7 +209,7 @@ impl ReadOp for History {
     /// The position, the acts, the actors' aliases, and for acts about an artifact what produced
     /// it, the results of those runs, and how the Conversation and Turns concerned now read.
     const BUDGET: Budget = Budget {
-        statements: 4 + 2 * STATEMENTS,
+        statements: 5 + 2 * STATEMENTS,
     };
 
     fn read(
@@ -293,6 +330,7 @@ impl ReadOp for History {
             about.push(here);
         }
         let marks = deleted_marks(scope, &artifacts)?;
+        let launched = launches(scope, &acts)?;
 
         let mut rows = Vec::with_capacity(acts.len());
         for (act, artifacts) in acts.iter().zip(about) {
@@ -325,6 +363,10 @@ impl ReadOp for History {
                 detail: act.detail()?.clone(),
                 deleted: mark.map(|(_, mark)| mark.clone()),
                 deleted_material: mark.map(|(artifact, _)| artifact.clone()),
+                provenance: act
+                    .execution
+                    .as_deref()
+                    .and_then(|execution| launched.get(execution).copied()),
             });
         }
         Ok(ReadAnswer {
@@ -339,6 +381,37 @@ impl ReadOp for History {
             not_searched: Vec::new(),
         })
     }
+}
+
+/// `_launches`: each execution these acts name whose start the record holds, as it was launched
+/// (a session's start wins over a run's, as Python's read lets it). One statement, or none.
+fn launches(
+    scope: &mut dyn ReadScope,
+    acts: &[Act],
+) -> Result<HashMap<String, Provenance>, OpError> {
+    let mut executions: Vec<&str> = acts
+        .iter()
+        .filter_map(|act| act.execution.as_deref())
+        .filter(|execution| !execution.is_empty())
+        .collect();
+    executions.sort_unstable();
+    executions.dedup();
+    let mut out = HashMap::new();
+    if executions.is_empty() {
+        return Ok(out);
+    }
+    let asked = mentis_rules::id_list(executions.into_iter());
+    scope.query(LAUNCHES, &[Param::Text(&asked)], &mut |row| {
+        if let (Some(execution), Some(act)) = (text(row, 0)?, text(row, 1)?) {
+            if act == "execution-started" {
+                out.entry(execution).or_insert(DISPATCHED);
+            } else {
+                out.insert(execution, NATIVE_CLI);
+            }
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(out)
 }
 
 /// `_deletion`: the record of an entry that now reads as deleted.
