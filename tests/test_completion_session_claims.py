@@ -1,9 +1,11 @@
 """WS-C review item 11: a session claims only its OWN work.
 
-Since WS-I every hand-started session has a participant of its own. Another
-session may still post the outcome of work a session recorded (that
-continuity is WS-I's), but the CLAIM is made only by the participant that
-recorded the request or carries it -- for another, after `take_up`.
+Since WS-I every hand-started session has a participant of its own. Since the
+release review of 2026-12-11 (A-2) another, unrelated session records no
+outcome on work a session recorded either: it says what it found with
+`contribute` or a post, and the work is handed on by the owner's grant or
+`delegate`. The CLAIM is made only by the participant that recorded the
+request or carries it.
 """
 
 from __future__ import annotations
@@ -23,9 +25,8 @@ def test_only_the_recording_participant_claims(world):
     exp = request["expectation"]
     status, other = second("record_outcome", expectation=exp,
                            outcome="Done by somebody else", result="done")
-    assert status == 200, other
-    assert other["claim"] is None and other["fulfilled_by"] is None
-    assert "take_up" in other["claim_why_not"]
+    assert status == 403, other
+    assert "not a request a hand-started session recorded" in other["error"], other
     assert not cv.expectation_state(exp)["satisfied_by"]
     status, own = first("record_outcome", expectation=exp,
                         outcome="Done by its recorder", result="done")

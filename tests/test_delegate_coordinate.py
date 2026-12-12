@@ -532,7 +532,9 @@ def test_no_run_at_any_depth_hands_work_to_the_owner_or_their_session(world,
     for grant in (carrying, deeper):
         for person in (world["who"]["@brian"], session):
             # The owner's session participant is refused as a CLI-session
-            # participant (WS-I), the owner as the person asking: both say a
-            # runtime would run as them.
-            with pytest.raises(NotPermitted, match="a runtime as"):
+            # participant with no one runtime of its own (D2: Mentis runs a CLI
+            # Participant only on its own runtime), the owner as the person
+            # asking (a runtime would run as them).
+            with pytest.raises(NotPermitted,
+                               match="a runtime as|no one runtime of its own"):
                 _delegate(world, grant, participant=person, work="you do it")
