@@ -217,7 +217,9 @@ pub fn read(
         // A failed model or record-position read is native availability, not Python
         // serialization. Python has the same record and is not a corrective fallback.
         Err(NotCurrent::Failed(_)) => return Read::Busy,
-        // An item whose server-only run observation cannot be projected remains compatibility.
+        // An incomplete cold model is native pressure. Once warm, an item whose server-only run
+        // observation cannot be projected remains genuine compatibility.
+        Ok(None) if kept.is_warming() => return Read::Busy,
         Ok(None) => return Read::NotOwned,
     };
     let mut counts: Vec<(String, Py)> = GROUPS.iter().map(|g| (g.to_string(), Py::int(0))).collect();

@@ -806,6 +806,25 @@ impl CurrentWork {
         wake.notify_all();
     }
 
+    /// Ask the keeper for another bounded pass and wait until it finishes, or until `wait`.
+    /// This lets a request waiting on cold projection yield without taking the update lock or
+    /// repeatedly re-reading the record position.
+    pub fn wait_for_pass(&self, wait: Duration) {
+        let (gate, changed) = &self.moved;
+        let mut seen = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let before = *seen;
+        self.want();
+        while *seen == before {
+            let (next, timed) = changed
+                .wait_timeout(seen, wait)
+                .unwrap_or_else(|e| e.into_inner());
+            seen = next;
+            if timed.timed_out() {
+                break;
+            }
+        }
+    }
+
     /// `current`: the model brought up to the record as it stood when asked (`target`), then
     /// `read` of it. Kept: the keeper is asked to catch up and this waits at most `wait`.
     /// Unkept (a test, a tool): brought up to date here.

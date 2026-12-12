@@ -210,9 +210,11 @@ fn from_model(
         let why = match current_work.current(record, WAIT, read) {
             Ok(Ok(got)) => return bound(record, brain_root, got, None),
             Ok(Err(_)) if current_work.is_warming() && Instant::now() < patience => {
-                // `current` woke the keeper and waited for a completed bounded pass. Keep the
-                // request out of the keeper's update lock; another bounded wait may observe the
-                // next batch without serialising this HTTP thread behind projection work.
+                // `current` woke the keeper; wait for its completed bounded pass. Keep the request
+                // out of the update lock and avoid repeatedly reading the record while it warms.
+                current_work.wait_for_pass(
+                    WAIT.min(patience.saturating_duration_since(Instant::now())),
+                );
                 continue;
             }
             // Still warming past the lane's patience: what it declines may be what it has not
