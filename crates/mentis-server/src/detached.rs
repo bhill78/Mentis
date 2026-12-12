@@ -85,9 +85,9 @@ pub(crate) fn arming(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<Result
 pub(crate) enum Unnamed {
     /// Refused: `arm_detached`, as its Python twin (`operational.detached.arm`) words it.
     Refused,
-    /// The carried request's own asking post: `submit_job` (native only). A run whose Work
-    /// grants only `submit_job` holds no `respond`, so it could never author a promise post of
-    /// its own to arm from (B4a); the request it carries is the one place its report belongs.
+    /// The carried request's own asking post: `submit_job` (native only). A run whose Work has no
+    /// `respond` authority cannot author a promise post of its own; the request it carries is the
+    /// one place its report belongs (B4a).
     RequestPost,
 }
 

@@ -1,8 +1,8 @@
 //! `GET /api/authority` through the real front (batch E, E-1): what an owner may grant a Work --
 //! the organising set and each governed operation with what it allows -- answered by the front
 //! with either route table, Python attached or not, behind the API door (the client header).
-//! Quiet offers exactly these, so the owner can grant a Work `submit_job` / `initiate_release`
-//! (and any governed operation added later) in the browser.
+//! Quiet offers exactly these, so the owner can grant a Work `initiate_release` (and any governed
+//! operation added later) in the browser. Mechanical `submit_job` offloading is not governed.
 
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
@@ -130,7 +130,7 @@ async fn the_owner_is_told_what_a_work_may_be_granted_with_either_route_table() 
             .iter()
             .filter_map(|g| g["operation"].as_str())
             .collect();
-        assert_eq!(ops, ["initiate_release", "submit_job"], "{table}");
+        assert_eq!(ops, ["initiate_release"], "{table}");
         for g in governed {
             assert!(!g["name"].as_str().unwrap().is_empty(), "{table}: {g}");
             assert!(g["allows"].as_str().unwrap().len() > 40, "{table}: {g}");

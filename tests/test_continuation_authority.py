@@ -381,7 +381,7 @@ def test_every_prompt_says_what_the_run_may_do_and_never_more_than_its_grant(wor
     cv = world["cv"]
     cid = a_conversation(world)
     ada = world["who"]["@Ada"]
-    for spec in ({}, {"coordinate": True}, {"authority": ["coordinate", "submit_job"]}):
+    for spec in ({}, {"coordinate": True}, {"authority": ["coordinate", "initiate_release"]}):
         out = say(world, cid, "@Ada plan it", action="ask-participant",
                   dispatch=[{"participant": ada, "work": "plan", **spec}])
         assert "error" not in out, out
@@ -399,11 +399,11 @@ def test_every_prompt_says_what_the_run_may_do_and_never_more_than_its_grant(wor
     bob = cv.create_participant("@Bob")
     _delegate(world, told[-1]["grant"], bob, "run the job")
     child = told[-1]
-    assert set(child["grant"].get("operations") or ()) == {"submit_job"}
+    assert set(child["grant"].get("operations") or ()) == {"initiate_release"}
     line = _authority_line(child["prompt"])
-    assert (f"governed operations only: submit_job (inherited from {parent}; narrowed by the "
+    assert (f"governed operations only: initiate_release (inherited from {parent}; narrowed by the "
             "owner's words)") in line, line
-    assert _named_operations(child["prompt"]) == {"submit_job"}
+    assert _named_operations(child["prompt"]) == {"initiate_release"}
 
 
 def test_the_runs_on_line_names_the_node_and_not_this_machine_s_address():

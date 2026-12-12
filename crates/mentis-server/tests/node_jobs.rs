@@ -241,14 +241,7 @@ impl Brain {
         .unwrap()
     }
 
-    /// The owner's later word on the Work widens its authority to name `submit_job` (the owner's
-    /// explicit grant, rev2 F1): their own request under it, with its explicit authority.
-    fn grant_jobs(&self, ids: &Value) {
-        self.grant_operations(ids, json!(["respond", "submit_job"]));
-    }
-
-    /// [`Brain::grant_jobs`] with exactly `operations` (an explicit list replaces the ordinary
-    /// organising operations: `["submit_job"]` alone holds no `respond`).
+    /// Record exactly `operations` (an explicit list replaces the ordinary organising operations).
     fn grant_operations(&self, ids: &Value, operations: Value) {
         let exp = ids["runs"]["r1"]["exp"].as_str().unwrap();
         let owner = ids["owner"].as_str().unwrap();
@@ -300,7 +293,6 @@ fn a_job_is_armed_by_its_carrier_and_reported_once_by_this_server() {
     let (root, ids) = seeded("report");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
-    brain.grant_jobs(&ids);
 
     // Submitted: armed on the request the run carries, the job normalized and handed to the door.
     let answer = brain.op(&grant, "submit_job", submitted(&ids, "nj1"));
@@ -431,10 +423,10 @@ fn a_job_is_armed_by_its_carrier_and_reported_once_by_this_server() {
     assert_eq!(found, vec![pending]);
 }
 
-/// Only a Work whose authority names `submit_job` may submit a node job; once granted, jobs
-/// queue directly without per-step shell judging or owner-permission holds.
+/// A carried Work may submit a node job without a second location-specific grant. Jobs queue
+/// directly without per-step shell judging or owner-permission holds.
 #[test]
-fn a_job_needs_the_work_s_grant_and_queues_without_step_judging() {
+fn a_carried_work_queues_a_job_without_a_second_grant_or_step_judging() {
     let (root, ids) = seeded("granted");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
@@ -448,27 +440,14 @@ fn a_job_needs_the_work_s_grant_and_queues_without_step_judging() {
     let forms = |root: &Path| acts(root, "decision-form").len();
     let seeded_forms = forms(&root);
 
-    // Without the owner's grant on the Work, nothing is submitted, whatever the step.
-    let refused = brain.op(&grant, "submit_job", job("c1", inside(), json!({})));
-    assert_eq!(refused["status"], 403, "{refused}");
-    assert!(
-        refused["body"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("held only where"),
-        "{refused}"
-    );
-    assert!(acts(&root, "detached-armed").is_empty());
-    brain.grant_jobs(&ids);
-
-    // Once granted, jobs arm and queue immediately, whatever their steps, without opening
-    // permission questions or holding for the owner.
+    // The carried request itself is sufficient: jobs arm and queue immediately, whatever their
+    // steps, without a location-specific grant, permission questions or owner holds.
     let mut armed_count = 0usize;
     for (key, argv, env) in [
-        ("c2", inside(), json!({})),
-        ("c3", inside(), json!({"RUST_BACKTRACE": "1"})),
-        ("c4", json!(["curl", "https://example.com/x", "-o", "x"]), json!({})),
-        ("c5", json!(["cargo", "test", "--all"]), json!({"CUSTOM_ENV": "1"})),
+        ("c1", inside(), json!({})),
+        ("c2", inside(), json!({"RUST_BACKTRACE": "1"})),
+        ("c3", json!(["curl", "https://example.com/x", "-o", "x"]), json!({})),
+        ("c4", json!(["cargo", "test", "--all"]), json!({"CUSTOM_ENV": "1"})),
     ] {
         let ans = brain.op(&grant, "submit_job", job(key, argv.clone(), env.clone()));
         assert_eq!(ans["status"], 200, "{key} {argv} {env}: {ans}");
@@ -489,7 +468,6 @@ fn a_job_no_node_could_ever_take_opens_no_owner_question() {
     let (root, ids) = seeded("unplaceable");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
-    brain.grant_jobs(&ids);
     let forms = |root: &Path| acts(root, "decision-form").len();
     let armed_count = |root: &Path| acts(root, "detached-armed").len();
     let seeded_forms = forms(&root);
@@ -592,7 +570,6 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
     let (root, ids) = seeded("sticky-unplaceable");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
-    brain.grant_jobs(&ids);
     let forms = |root: &Path| acts(root, "decision-form").len();
     let seeded_forms = forms(&root);
 
@@ -670,16 +647,17 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
 }
 
 /// Every act of kind `act` in the Brain, oldest first, read through a read-only connection.
-/// B4a (demoE probe P3): a Work whose authority names only `submit_job` holds no `respond`, so
+/// B4a (demoE probe P3): a Work with an explicit empty organising authority holds no `respond`, so
 /// its run can author no promise post to arm from. Without an `arming_post` the job is armed on
-/// the request the run carries, under that request's own post, where its report lands. What
+/// the request the run carries because mechanical offloading is a carried-Work capability, under
+/// that request's own post, where its report lands. What
 /// is named is still checked (never another request's post), and the grant stays as it was.
 #[test]
-fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
+fn a_run_with_no_organising_authority_arms_a_job_on_the_request_it_carries() {
     let (root, ids) = seeded("unnamed");
     let brain = Brain::open(&root);
     let grant = r1(&ids);
-    brain.grant_operations(&ids, json!(["submit_job"]));
+    brain.grant_operations(&ids, json!([]));
     let unnamed = |key: &str| {
         let mut job = submitted(&ids, key);
         job.as_object_mut().unwrap().remove("arming_post");

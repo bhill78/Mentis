@@ -4131,7 +4131,7 @@ fn a_delegation_that_continues_another_inherits_from_it() {
         .expect("the delegated Work inherits its parent's governed grant");
     assert_eq!(
         inherited["operations"],
-        json!(["initiate_release", "submit_job"]),
+        json!(["initiate_release"]),
         "the child receives exactly the parent's in-force authority: {inherited}"
     );
     let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
@@ -4212,18 +4212,13 @@ fn a_delegation_passes_on_only_the_governed_authority_its_parent_holds() {
     let got = ask(&run, "open_conversation", json!({"name": "elsewhere", "op_key": "go-o"}));
     assert!(got["forwarded"].as_str().unwrap_or_default()
         .contains("open_conversation not admitted by the authority in force"), "{got}");
-    // A governed operation the parent never held is not handed down either.
-    let got = ask(&run, "submit_job", json!({"command": "true", "op_key": "go-j"}));
-    assert_eq!(got["status"], 403, "{got}");
-    assert!(got["body"]["error"].as_str().unwrap_or_default().contains("submit_job is held only"),
-        "{got}");
     drop(writer);
     task.join();
 }
 
-/// A hand-started session's launch origin is not a second authorization boundary. The owner must
-/// have granted this session custody of the request, and the request must independently hold the
-/// existing governed submit_job authority. Both are read from the record in the writer job.
+/// A hand-started session's launch origin and a linked execution location are not additional
+/// authorization boundaries. The session must carry the request; the writer reads that custody
+/// from the record before the ordinary job checks run.
 #[test]
 fn a_session_submits_only_under_authorized_work_it_carries() {
     let (base, ids) = seeded("session-submit-job");
@@ -4258,20 +4253,14 @@ fn a_session_submits_only_under_authorized_work_it_carries() {
         ambient["body"]["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("authority on this Work"),
+            .contains("current carrier"),
         "{ambient}"
     );
 
-    // `plain` is explicitly granted to the session, but carries no submit_job authority.
-    let unauthorized = submit(Some(&ids["plain"]), "sj-unauthorized");
-    assert_eq!(unauthorized["status"], 403, "{unauthorized}");
-    assert!(
-        unauthorized["body"]["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("authority on this Work"),
-        "{unauthorized}"
-    );
+    // `plain` is explicitly carried by this session and needs no separate submit_job grant.
+    let plain = submit(Some(&ids["plain"]), "sj-plain");
+    assert_eq!(plain["status"], 200, "{plain}");
+    assert_eq!(plain["body"]["expectation"], ids["plain"], "{plain}");
 
     let authorized = submit(Some(&ids["job_request"]), "sj-authorized");
     assert_eq!(authorized["status"], 200, "{authorized}");

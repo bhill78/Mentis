@@ -1191,10 +1191,10 @@ mod tests {
             (vec![], None, None, "no organising operations: a worker's operations only"),
             (vec!["coordinate"], Some("explicit"), None, "organising operations: coordinate"),
             (
-                vec!["submit_job"],
+                vec!["initiate_release"],
                 Some("delegated"),
                 Some("opr-parent"),
-                "governed operations only: submit_job (inherited from opr-parent; narrowed by the owner's words)",
+                "governed operations only: initiate_release (inherited from opr-parent; narrowed by the owner's words)",
             ),
             (
                 vec!["respond", "coordinate", "initiate_release"],

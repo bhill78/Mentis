@@ -229,20 +229,10 @@ pub(crate) fn submit_job(
     world: &mut World<'_>,
 ) -> R<Answer> {
     const PLACING: &str = "submit a job of this request from it";
-    // HELD ONLY ON AN EXPLICIT WORK GRANT (rev2 F1): the owner's grant on the Work is what allows
-    // a submission at all; the authority in force is re-read, never the mirror's.
-    let held = match grant.expectation.as_deref() {
-        Some(request) => crate::turns::authority_in_force(rec, request)?
-            .iter()
-            .any(|operation| operation == "submit_job"),
-        None => false,
-    };
-    if !held {
-        return Ok(refused(
-            "submit_job is held only where the owner's authority on this Work names it \
-             (granted on the Work, as initiate_release); ask the owner, or run the step in your own shell",
-        ));
-    }
+    // Mechanical offloading needs no second authority merely because execution moves to an
+    // eligible linked machine. `detached::arming` below still requires carried, open Work and its
+    // current carrier; `spec` and the scheduler retain repository reach, commit, node, platform,
+    // capacity, resource, cancellation and provenance boundaries.
     let armed = match detached::arming(rec, grant, "submit_job")? {
         Ok(armed) => armed,
         Err(refusal) => return Ok(refusal),

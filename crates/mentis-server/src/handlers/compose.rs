@@ -268,7 +268,7 @@ mod tests {
             .iter()
             .filter_map(|v| v["operation"].as_str())
             .collect();
-        assert_eq!(governed, ["initiate_release", "submit_job"]);
+        assert_eq!(governed, ["initiate_release"]);
         assert!(body["governed"][0]["allows"].as_str().unwrap().contains("TEST"));
     }
 

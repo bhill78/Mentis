@@ -26,7 +26,7 @@ history in [`docs/history/`](history/).
 | Area | What |
 |---|---|
 | Work | whether work is eligible and admitted, who carries it, and when it resumes |
-| Mentis operations | every agent operation is checked at `/api/worker` against the run's grant (`mentis.worker.permitted`; `mentis-rules::permitted` in Rust). Organising operations such as `submit_job` or `initiate_release` are held only where the owner's authority on the Work names them |
+| Mentis operations | every agent operation is checked at `/api/worker` against the run's grant (`mentis.worker.permitted`; `mentis-rules::permitted` in Rust). Mechanical `submit_job` offloading is available under carried Work; operational state changes such as `initiate_release` remain held only where the owner's authority on the Work names them |
 | Delegation | delegation and lineage authority: what a child may organise is never wider than its parent's |
 | Resources | leases on shared resources |
 | Runtime | runtime, model and capacity selection |

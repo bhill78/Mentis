@@ -371,13 +371,14 @@ def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(wor
     assert held["operations"] == ["initiate_release"], held
     assert held["scope"] == "organising", held
     assert "initiate_release" in rows["shown"], rows["shown"]
-    # Neither `coordinate` nor organising operations reach the child's run, and nothing the
-    # parent was not granted (`submit_job`).
+    # Neither `coordinate` nor organising operations reach the child's grant. Mechanical job
+    # offloading is available as an ordinary carried-Work operation, not inherited authority.
     assert may_coordinate(held) is False, held
     for op in ("coordinate", "open_conversation", "submit_job"):
         assert op not in (held.get("operations") or ()), held
-        assert op not in rows["shown"], rows["shown"]
         assert op not in cv.authority_in_force(child_exp)["operations"]
+    assert "coordinate" not in rows["shown"] and "open_conversation" not in rows["shown"]
+    assert "submit_job" in rows["shown"], rows["shown"]
     # AT THE CHILD'S DOOR, with its own token: the inherited op passes the scope boundary
     # (Python serves no release, so what it answers is not a scope refusal); the two it never
     # received are refused at the scope boundary. The native door's rows, including the
@@ -386,10 +387,10 @@ def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(wor
     status, answer = rows["door"]["initiate_release"]
     assert answer.get("boundary") != "scope", (status, answer)
     assert "is not admissible for this execution" not in json.dumps(answer), answer
-    for op in ("submit_job", "open_conversation"):
-        status, answer = rows["door"][op]
-        assert status == 403, (op, status, answer)
-        assert "is not admissible for this execution" in json.dumps(answer), (op, answer)
+    status, answer = rows["door"]["submit_job"]
+    assert status == 403 and "served by the native Mentis server only" in json.dumps(answer), answer
+    status, answer = rows["door"]["open_conversation"]
+    assert status == 403 and "is not admissible for this execution" in json.dumps(answer), answer
 
 
 def test_an_explicit_governed_grant_reaches_the_run_python_dispatches(world, crew):
@@ -416,7 +417,7 @@ def test_an_explicit_governed_grant_reaches_the_run_python_dispatches(world, cre
     grant, shown = held["governed"]
     assert grant["operations"] == ["initiate_release"], grant
     assert grant["scope"] == "organising", grant
-    assert "initiate_release" in shown and "submit_job" not in shown, shown
+    assert "initiate_release" in shown and "submit_job" in shown, shown
     assert may_coordinate(grant) is False, grant
     assert not set(shown) & {"open_conversation", "open_topic", "respond"}, shown
 
@@ -425,4 +426,4 @@ def test_an_explicit_governed_grant_reaches_the_run_python_dispatches(world, cre
     _run(world, plain)
     grant, shown = held["plain"]
     assert grant["operations"] == ["open_conversation"], grant
-    assert not set(shown) & {"initiate_release", "submit_job"}, shown
+    assert "initiate_release" not in shown and "submit_job" in shown, shown

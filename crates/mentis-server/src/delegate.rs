@@ -791,7 +791,7 @@ pub(crate) fn delegate(
         return fwd("a run whose request the record does not hold");
     };
     // A governed grant belongs to the Work. A task this Work delegates receives the GOVERNED
-    // operations in force here (`initiate_release`, `submit_job`) and nothing else: organising
+    // operations in force here (`initiate_release`) and nothing else: organising
     // authority and `coordinate` are given per request by its requester, never handed down by a
     // delegation (a delegated specialist returns organising needs rather than doing them). The
     // ordinary ancestor narrowing keeps a later parent word from leaving the child with more

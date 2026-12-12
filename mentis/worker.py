@@ -212,15 +212,14 @@ LADDER_ACTS = ("record_material", "request_adoption", "challenge",
 WORKSPACE_READ = "workspace_objects"
 ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
-        "return_artifact", "read_artifact", "await_work", "arm_detached",
+        "return_artifact", "read_artifact", "await_work", "arm_detached", "submit_job",
         "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
         "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS + (
         "withdraw_decision",)
 
-# Operations whose tool is offered only when the carried Work's authority names it. They are not
-# part of ordinary organising authority and a hand-started session does not receive them merely by
-# existing. The native door re-reads the authority in force before acting.
-GOVERNED = ("initiate_release", "submit_job")
+# Operations whose tool is offered only when the carried Work's authority names it. Mechanical
+# node-job offloading is an ordinary carried-Work capability; deployment remains governed.
+GOVERNED = ("initiate_release",)
 
 #: WHAT ONLY THE OWNER DOES (delivery correction A2), act by act: (the act,
 #: where the owner does it, the operations a run may use to propose it, how it
@@ -809,8 +808,7 @@ def session_tools(tools: list[dict]) -> list[dict]:
 #: `submit_job` is different: a recorded request can name the session as its
 #: carrier, and its durable report belongs to that request even though no run
 #: identity is required for the submitting session itself to be resumed. It is
-#: a carried-under operation above and re-reads the request's explicit governed
-#: authority before accepting a job. Every
+#: an ordinary carried-under operation above. Every
 #: other carried op is a session's under a request it carries
 #: (`SESSION_CARRIED_UNDER`) -- withholding them all, as this once did, left a
 #: session that had recorded its work unable to answer it, return a file or
@@ -892,10 +890,7 @@ def permitted(scope: str | None, operations=None) -> tuple[str, ...]:
         held = tuple(o for o in permitted(
             "organising", AUTHORITY if operations is None else operations)
             if o not in SESSION_CARRIED)
-        # A conditional surface, not ambient execution authority: a session
-        # must name `under`, and the writer admits submit_job only after reading
-        # that recorded Work's authority in force.
-        return held + (("submit_job",) if "submit_job" not in held else ()) + SESSION_ACTS
+        return held + SESSION_ACTS
     # A MAGNET-SCOPED EXECUTION (`mentis.magnet.scope`; owner correction
     # ent-d85254fe5e1b). What its request granted, NARROWED to the operations
     # that can be confined to one Magnet's collection scope -- an
@@ -5043,8 +5038,9 @@ ACT_TOOLS = [
             "16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node "
             "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
             "where it may run and what it needs; it waits for room on a busy node and is never "
-            "refused for being busy. Offered only where the owner's authority on the Work names "
-            "submit_job."),
+            "refused for being busy. This is mechanical offloading of Work you carry, not a "
+            "separate operational grant; repository, commit, node eligibility, capacity, "
+            "resource and provenance checks still apply."),
         "inputSchema": {"type": "object", "properties": {
             "what": {"type": "string"},
             "arming_post": {"type": "string"},

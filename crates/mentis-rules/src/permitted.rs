@@ -33,7 +33,7 @@ const SOURCE_READS: [&str; 5] = [
 ];
 
 /// `worker.ASKS`, `LADDER_ACTS` included.
-const ASKS: [&str; 21] = [
+const ASKS: [&str; 22] = [
     "request_decision",
     "request_input",
     "answer",
@@ -43,6 +43,7 @@ const ASKS: [&str; 21] = [
     "read_artifact",
     "await_work",
     "arm_detached",
+    "submit_job",
     "propose_revision",
     "record_verdict",
     "propose_suitability",
@@ -78,24 +79,18 @@ const ORGANISES: [&str; 6] = [
 
 /// Operations exposed only when the carried Work's authority names them. They are deliberately
 /// absent from ordinary organising authority and from hand-started sessions' default authority.
-const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
+const GOVERNED: [&str; 1] = ["initiate_release"];
 
 /// WHAT EACH GOVERNED OPERATION ALLOWS, in the owner's words: what Quiet says beside the grant
 /// (`GET /api/authority`). Every name in [`GOVERNED`] has its words here, so an operation added
 /// there cannot be offered to the owner unexplained (the test below refuses it).
-const GOVERNED_ALLOWS: [(&str, &str, &str); 2] = [
+const GOVERNED_ALLOWS: [(&str, &str, &str); 1] = [
     (
         "initiate_release",
         "Deploy releases to TEST",
         "Deploy an existing release to TEST through the release tool, which runs every \
          preflight, drain, switch, smoke and recovery check itself. Never DAY-TO-DAY or \
          production: promoting a release stays yours.",
-    ),
-    (
-        "submit_job",
-        "Run jobs on linked machines",
-        "Run build, test or verification jobs on your linked machines (execution nodes): a \
-         pushed commit is checked out there and the job's steps run.",
     ),
 ];
 
@@ -288,9 +283,6 @@ const SESSION_ACTS: [&str; 4] = [
 /// `worker.SESSION_CARRIED`: what only a MARS run identity gives meaning to. Every other carried
 /// op is a session's under a request it carries (`worker.SESSION_CARRIED_UNDER`).
 const SESSION_CARRIED: [&str; 1] = ["arm_detached"];
-/// A governed operation offered conditionally to a hand-started session. The surface grants no
-/// execution authority: the writer requires `under` and re-reads that Work's authority in force.
-const SESSION_CONDITIONAL: [&str; 1] = ["submit_job"];
 
 /// `magnet.scope.MAY_CALL`: what a Magnet-scoped execution may call, whichever kind it is.
 const MAGNET_MAY_CALL: [&str; 18] = [
@@ -392,8 +384,7 @@ pub fn permitted(scope: Option<&str>, operations: Option<&[String]>) -> Vec<&'st
             let authority: Vec<&str> = ORGANISES.into_iter().chain([COORDINATE]).collect();
             organising(Some(names.unwrap_or(&authority)))
                 .into_iter()
-                .filter(|name| !SESSION_CARRIED.contains(name) && *name != "submit_job")
-                .chain(SESSION_CONDITIONAL)
+                .filter(|name| !SESSION_CARRIED.contains(name))
                 .chain(SESSION_ACTS)
                 .collect()
         }
@@ -587,17 +578,17 @@ mod tests {
         );
     }
 
-    /// rev2 F1: a node job runs commands on a node, so it is held only on the Work's explicit
-    /// authority, never by every dispatched run or a hand-started session.
+    /// Mechanical offloading is part of carrying Work, not a separate authority merely because
+    /// the same build or test runs on an eligible linked machine. A hand-started session still
+    /// has to name Work it carries; `jobs.rs` retains the carrier, repository, node and capacity
+    /// checks. Deployment remains governed separately.
     #[test]
-    fn a_node_job_is_only_on_a_carried_work_s_explicit_authority() {
-        assert!(!permitted(Some("worker"), None).contains(&"submit_job"));
-        assert!(!permitted(Some("organising"), Some(&["respond".into()])).contains(&"submit_job"));
-        assert!(!permitted(Some("organising"), None).contains(&"submit_job"));
+    fn a_node_job_is_an_ordinary_carried_work_capability() {
+        assert!(permitted(Some("worker"), None).contains(&"submit_job"));
+        assert!(permitted(Some("organising"), Some(&["respond".into()])).contains(&"submit_job"));
+        assert!(permitted(Some("organising"), None).contains(&"submit_job"));
         assert!(permitted(Some(SESSION_SCOPE), None).contains(&"submit_job"));
-        assert!(
-            permitted(Some("organising"), Some(&["submit_job".into()])).contains(&"submit_job")
-        );
+        assert!(!governed().iter().any(|(op, _, _)| *op == "submit_job"));
     }
 
     /// Every grant a run can be minted with: each scope, with no operations, every organising and

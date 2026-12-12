@@ -44,17 +44,18 @@ A run calls `submit_job` (MCP tool) with:
   a place of the node (an oracle interpreter, fixtures), it `requires` the node's own variable
   (`env:NAME`, below) instead of sending one.
 
-**Authority (rev2 F1).** A job runs commands on a node, so it is held to the Work's explicit
-grant. `submit_job` is a governed operation (`worker.GOVERNED`, with longrun's
-`initiate_release`): it is offered only when the owner's authority on the carried Work names it,
-and the door re-reads the authority in force before acting (never the minted grant). Ordinary
-dispatched runs and hand-started sessions do not hold it. The owner grants it on the Work. An
-explicit authority list is the whole of what the Work may organise (it replaces the ordinary
-organising operations, it does not add to them). A Work granted only `submit_job` holds no
-`respond`, so its run cannot post a promise of its own; it submits without `arming_post` and the
-job is armed on the request it carries (B4a; before that fix such a Work never submitted, live on
-TEST 12-04 and in demoE's probe P3). Grant `respond` too where the run should also say things in
-the thread.
+**Authority.** Mechanical offloading is part of carrying Work, not a separate operational grant
+merely because an eligible linked machine executes the same build, test or verification. A
+dispatched run may submit for the request it carries. A hand-started session must pass
+`under=<request>` and the record must show that its Participant carries that Work. Neither launch
+origin nor execution location adds another owner approval.
+
+The existing boundaries remain: only the current carrier of open Work can arm the job; the job
+schema bounds steps, paths, environment and time; a node must declare the repository, reach the
+pushed commit, match platform and capabilities, and have capacity; process containment,
+cancellation, durable reporting and execution provenance remain. Applicable owner constraints and
+governance still bind what the agent may do. `initiate_release` remains a governed operation
+because deployment changes shared operational state; `submit_job` does not.
 
 Mentis does not read or judge a job's steps (execution simplification, 2026-12-10;
 `docs/execution.md`): a job the grant admits and whose shape is valid (below) is queued. The
@@ -282,6 +283,5 @@ SHA-256, judge commit, accepted head); an operation already imported is skipped.
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
   owner, reads them there. Only small text records come back whole.
 - A hand-started CLI session is offered `submit_job` only as a carried-Work operation: it must pass
-  `under=<request>` for Work it carries, and that Work's authority in force must explicitly name
-  `submit_job`. Launch origin adds no restriction. The job report remains durable on the Work; a
-  hand-started session is not itself resumed. Dispatched runs use the same Work-authority check.
+  `under=<request>` for Work it carries. Launch origin and execution location add no restriction.
+  The job report remains durable on the Work; a hand-started session is not itself resumed.

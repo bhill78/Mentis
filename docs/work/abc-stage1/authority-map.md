@@ -147,7 +147,7 @@ grant, and it remains closed for production by design.**
 ```rust
 /// Operations exposed only when the carried Work's authority names them. They are deliberately
 /// absent from ordinary organising authority and from hand-started sessions' default authority.
-const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
+const GOVERNED: [&str; 1] = ["initiate_release"];
 ```
 
 The owner's own words beside the grant (`GOVERNED_ALLOWS`, same file, lines 87–92):
