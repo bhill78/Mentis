@@ -81,11 +81,23 @@ def seed(root):
                            because="continues", origin=out[key])
         return new
 
-    # S4: the trunk continued, and @Builder met its piece there.
+    def name(parent, of):
+        return {"routing": {"requirements": {"relation": {"value": "continues",
+                                                          "ref": [parent], "stated_by": of}}}}
+
+    # S4: the trunk continued, and @Builder met a piece there: nothing says which.
     line("s4")
     hand("s4_redo", again("s4", "pick this up"), coach, builder)
     run("s4_again", coach)
     run("s4_redo", builder, met=True)
+    # The same, the piece naming the part it continues.
+    line("named")
+    ask("named_redo", "the part again", builder, by=coach, caused_by=again("named", "pick this up"),
+        detail={"returns_to": coach, **name(out["named_part"], coach)})
+    act(coach, "work-delegated", out["named_again"], turn=out["named_redo_turn"],
+        about=[out["named_redo"]], detail={"participant": builder})
+    run("named_again", coach)
+    run("named_redo", builder, met=True)
     # The same, the continuation still going.
     line("going")
     hand("going_redo", again("going", "pick this up"), coach, builder)
@@ -107,13 +119,29 @@ def seed(root):
     run("s3", coach, "interrupted")
     again("s3", "go on")
     run("s3_again", coach)
-    # Handed to somebody else instead (U1's edge): taken over once met, and not before.
+    # Put to somebody else (U1's edge): the work, or a question about it -- the record can't say.
     for key, met in (("moved", True), ("asked_other", False)):
         ask(key, f"build {key}", coach)
         run(key, coach, "interrupted")
         ask(key + "_again", "take this over", builder,
             detail={"continues_request": out[key], "continues_as": "handed-over"})
         run(key + "_again", builder, met=met)
+
+    # The server died during these runs: nothing ended them. One was continued before this server
+    # began (`process_started` below), while it ran; one after.
+    for key in ("died", "died_followed"):
+        ask(key, f"build {key}", coach)
+        run(key, coach, "running")
+    ask("followed_up", "also do this", coach, detail={"continues_request": out["died_followed"]})
+    run("followed_up", coach)
+    clock[0] += 100.0
+    out["process_started"] = clock[0]
+    ask("died_again", "go on with it", coach, detail={"continues_request": out["died"]})
+    run("died_again", coach)
+    # Continued to its own carrier, and that continuation never ran.
+    ask("lost", "build lost", coach)
+    run("lost", coach, "interrupted")
+    ask("lost_again", "go on", coach, detail={"continues_request": out["lost"]})
 
     # Questions about stopped work (`dependency::ask_about`), by what became of the work.
     def question(key, of=owner):
@@ -133,6 +161,7 @@ def seed(root):
     act(coach, "expectation-met", out["q_met"])
     stopped("q_continued")
     again("q_continued", "go on")
+    run("q_continued_again", coach)
     stopped("q_ran")
     run("q_ran", coach, "running")
     stopped("q_still")

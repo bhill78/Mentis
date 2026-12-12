@@ -168,7 +168,7 @@ fn says(a: &Act, key: &str) -> Option<String> {
 }
 
 /// Whether a failed end is one the record lets go on without a decision: interrupted, or capacity.
-fn continuable(end: &Act) -> bool {
+pub(crate) fn continuable(end: &Act) -> bool {
     let terminal = says(end, "terminal").unwrap_or_default();
     let kind = end
         .detail_get("error")
@@ -424,6 +424,7 @@ fn stale_held(
                     &request,
                     Stall::StaleRun(start),
                     now,
+                    now,
                     &mut take,
                     &mut part,
                 )
@@ -519,7 +520,7 @@ pub fn pass(
                     if acted_on(&mut rec, &request.id, stall.basis()).map_err(stop)? {
                         continue;
                     }
-                    if act_on(&mut rec, &request, stall, now, &mut take, &mut part).map_err(stop)? {
+                    if act_on(&mut rec, &request, stall, now, process_started, &mut take, &mut part).map_err(stop)? {
                         decided += 1;
                     }
                 }
@@ -587,22 +588,28 @@ fn acted_on(rec: &mut Rec<'_, '_>, request: &str, basis: &str) -> R<bool> {
 
 /// Act on one stall. `false` when nothing was recorded: work that may be going on elsewhere is
 /// read again by the next pass.
+#[allow(clippy::too_many_arguments)]
 fn act_on(
     rec: &mut Rec<'_, '_>,
     request: &Act,
     stall: Stall,
     now: f64,
+    process_started: f64,
     new_id: &mut dyn FnMut(&str) -> String,
     out: &mut Pass,
 ) -> R<bool> {
     let acted_before = out.acted;
-    // The stall's own act: what continued the work counts only from there on.
-    let since = match &stall {
-        Stall::Abandoned(a) | Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a)
-        | Stall::NeedsAttention(a) => Some(a.seq),
+    // When the work stopped: what continued it counts only from there on.
+    let stopped = match &stall {
+        // Its run ended with the server that held it, before this one began.
+        Stall::Abandoned(_) => Some(process_started),
+        Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a)
+        | Stall::NeedsAttention(a) => crate::succession::stopped_at(a),
         // This process still holds the run: it is reported whoever else is working.
         Stall::StaleRun(_) => None,
     };
+    // The end this pass records for an abandoned run: what the next pass reads the stall from.
+    let mut ended_here = None;
     let own = rec.children(&request.id)?;
     let supervised: Vec<&Act> = own.iter().filter(|a| a.is(SUPERVISED)).collect();
     let relaunched = supervised
@@ -623,7 +630,7 @@ fn act_on(
                 "uncertain"
             };
             // Its end, recorded once: the process that held it has ended.
-            act_at(
+            ended_here = Some(act_at(
                 rec,
                 now,
                 new_id,
@@ -639,13 +646,14 @@ fn act_on(
                     ("terminal", Py::str("interrupted")),
                     ("supervisor", Py::Bool(true)),
                     ("sent", Py::str(sent)),
+                    (crate::succession::STOPPED_BEFORE, Py::Float(process_started)),
                     ("retrieval", crate::retrieval::lost()),
                     (
                         "causes",
                         crate::dependency::causes("environment", SYSTEM, &[&start.id]),
                     ),
                 ]),
-            )?;
+            )?);
             out.acted += 1;
             (start.id.clone(), "its run was abandoned", None, false)
         }
@@ -673,8 +681,12 @@ fn act_on(
             (start.id.clone(), "its runtime emitted no event within the stale-run bound", None, true)
         }
     };
-    let succession = match since {
-        Some(since) => crate::succession::succession(rec, request, since, now)?,
+    let succession = match stopped {
+        // A line this cannot read says nothing: the work is recovered as if nobody went on with it.
+        Some(stopped) => match crate::succession::succession(rec, request, stopped, now) {
+            Err(crate::artifacts::Stop::Forward(_)) => Succession::None,
+            read => read?,
+        },
         None => Succession::None,
     };
     let elsewhere = match succession {
@@ -685,14 +697,21 @@ fn act_on(
                 now,
                 new_id,
                 "left",
-                &basis,
+                ended_here.as_deref().unwrap_or(&basis),
                 format!("liveness pass: {what}; not continued again, because the work was continued at {by}"),
                 vec![("continued_by", Py::str(&by))],
             )?;
             out.acted += 1;
             return Ok(true);
         }
-        Succession::Moving(_) => return Ok(out.acted > acted_before),
+        // Read again by the next pass, while the work is still among those a pass reads: then
+        // somebody is asked rather than the work forgotten.
+        Succession::Running(by) | Succession::Moving(by) => {
+            if now - request.at < WINDOW_S - 2.0 * PASS_EVERY_S {
+                return Ok(out.acted > acted_before);
+            }
+            Some(by)
+        }
         Succession::Unclear(by) => Some(by),
         Succession::None => None,
     };
@@ -727,9 +746,9 @@ fn act_on(
     };
     let words = match &elsewhere {
         Some(by) => format!(
-            "{} has stopped moving: {what} ({basis}). The work was continued since at {by}, which \
-             has ended without the record saying whether this part was done there, so the liveness \
-             pass did not run it again. Decide what happens next: continue it, or stop it if it \
+            "{} has stopped moving: {what} ({basis}). The work was continued since at {by}, and \
+             the record does not say whether this part was done there, so the liveness pass did \
+             not run it again. Decide what happens next: continue it, or stop it if it \
              is no longer needed.",
             request.id
         ),
@@ -748,7 +767,11 @@ fn act_on(
         &to,
         &words,
         "work stopped moving and the liveness pass may not continue it",
-        pyjson::dict([("stalled", Py::str(&request.id)), ("basis", Py::str(&basis))]),
+        pyjson::dict([
+            ("stalled", Py::str(&request.id)),
+            ("basis", Py::str(&basis)),
+            (crate::succession::STOPPED_AT, Py::Float(stopped.unwrap_or(now))),
+        ]),
     )?;
     record(
         rec,

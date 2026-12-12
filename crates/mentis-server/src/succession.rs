@@ -24,6 +24,11 @@ use crate::turns::act_at;
 const EXPECTATION: &str = "expectation-recorded";
 const STARTED: &str = "execution-started";
 const MET: &str = "expectation-met";
+const FAILED: &str = "delivery-failed";
+/// On the end of an abandoned run, and (`stopped_at`) on a question about stopped work: when the
+/// server that found it began, or when the work stopped.
+pub(crate) const STOPPED_BEFORE: &str = "stopped_before";
+pub(crate) const STOPPED_AT: &str = "stopped_at";
 const RETURNED: [&str; 2] = ["result-returned", "result-recovered"];
 const SYSTEM: &str = "mentis";
 
@@ -47,11 +52,14 @@ const TREE_MOST: usize = 200;
 /// What a later continuation says of work that stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Succession {
-    /// Nobody continued it, or the work it is part of, since.
+    /// Nobody continued it, or nothing that was continued concerns it.
     None,
-    /// The continuation carries this work, or its carrier met its part of it there.
+    /// Continued to the Participant who carries it, who handed it back or met it; or continued by
+    /// name and met.
     TakenOver(String),
-    /// A continuation that may be doing this work is still going.
+    /// Continued to the Participant who carries it, and running there now.
+    Running(String),
+    /// A continuation that may be doing this work has not ended.
     Moving(String),
     /// A continuation ended, and the record does not say whether it did this work.
     Unclear(String),
@@ -75,9 +83,26 @@ fn is_work(a: &Act) -> R<bool> {
         && !asked_by_system(a)?)
 }
 
-/// The requests recorded as continuing `id` (`lineage`'s continuation edge), by the owner or by
-/// the one who asked for `id`: somebody else's reply about the work decides nothing about it.
-fn continuing(rec: &mut Rec<'_, '_>, id: &str, owner: Option<&str>) -> R<Vec<Act>> {
+/// Whether a request says itself that it continues `id` (`requirements.relation`).
+fn says_it_continues(a: &Act, id: &str) -> R<bool> {
+    let routed = a.detail_get("routing")?.and_then(|r| r.get("requirements")).filter(|r| r.is_dict());
+    let Some(relation) = (match routed {
+        Some(requirements) => requirements.get("relation"),
+        None => a.detail_get("requirements")?.and_then(|r| r.get("relation")),
+    }) else {
+        return Ok(false);
+    };
+    Ok(relation.get("value").and_then(Py::as_str) == Some("continues")
+        && relation
+            .get("ref")
+            .and_then(Py::as_list)
+            .is_some_and(|refs| refs.iter().any(|r| r.as_str() == Some(id))))
+}
+
+/// The requests recorded as continuing `id`, each with whether it says so by name
+/// (`says_it_continues`) rather than by what it replied to, by one of `authors` or whoever asked
+/// for `id`: somebody else's reply about the work decides nothing about it.
+fn continuing(rec: &mut Rec<'_, '_>, id: &str, authors: &[String]) -> R<Vec<(Act, bool)>> {
     let Some(of) = rec.expectation(Some(id))? else {
         return Ok(Vec::new());
     };
@@ -109,11 +134,16 @@ fn continuing(rec: &mut Rec<'_, '_>, id: &str, owner: Option<&str>) -> R<Vec<Act
         let Some(a) = rec.expectation(Some(&c))? else {
             continue;
         };
-        if !is_work(&a)? || !(a.actor.as_deref() == owner && owner.is_some() || a.actor == of.actor) {
+        if !is_work(&a)?
+            || !(a.actor == of.actor || a.actor.as_ref().is_some_and(|by| authors.contains(by)))
+        {
             continue;
         }
-        if lineage::edge_of(rec, &a)?.is_some_and(|e| e.via == Via::Continued && e.to == id) {
-            out.push(a);
+        let named = says_it_continues(&a, id)?;
+        if named
+            || lineage::edge_of(rec, &a)?.is_some_and(|e| e.via == Via::Continued && e.to == id)
+        {
+            out.push((a, named));
         }
     }
     Ok(out)
@@ -144,19 +174,6 @@ fn tree(rec: &mut Rec<'_, '_>, root: &Act) -> R<Vec<Act>> {
     Ok(out)
 }
 
-/// Claimed met, and not by withdrawing or lapsing it.
-fn met(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
-    for a in rec.children(id)? {
-        if a.is(MET)
-            && !a.detail_get("withdrawn")?.is_some_and(Py::truthy)
-            && !a.detail_get("lapsed")?.is_some_and(Py::truthy)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Whether one request is going, waits by design, or moved within the pass's quiet time.
 fn moving(rec: &mut Rec<'_, '_>, a: &Act, now: f64) -> R<bool> {
     let standing = crate::resumption::standing_of_work(rec, &a.id)?;
@@ -183,21 +200,58 @@ fn moving(rec: &mut Rec<'_, '_>, a: &Act, now: f64) -> R<bool> {
     Ok(now - latest < crate::supervision::QUIET_S)
 }
 
-/// Whether work recorded after `since` (an act's `seq`) took over `work`, which stopped there.
+/// How one request's newest run left it: handed back, failed in a way the pass recovers by
+/// itself, or neither (never run, or failed for a reason somebody has to look at).
+enum Left {
+    Returned,
+    Recoverable,
+    Stuck,
+}
+
+fn left(rec: &mut Rec<'_, '_>, id: &str) -> R<Left> {
+    let Some(start) = rec
+        .children(id)?
+        .into_iter()
+        .filter(|a| a.is(STARTED))
+        .max_by_key(|a| a.seq)
+    else {
+        return Ok(Left::Stuck);
+    };
+    let end = rec
+        .children(&start.id)?
+        .into_iter()
+        .filter(|a| a.is(FAILED) || RETURNED.iter().any(|r| a.is(r)))
+        .max_by_key(|a| a.seq);
+    Ok(match end {
+        Some(end) if !end.is(FAILED) => Left::Returned,
+        Some(end) if crate::supervision::continuable(&end) => Left::Recoverable,
+        _ => Left::Stuck,
+    })
+}
+
+/// What became of `work`, which stopped at `stopped` (a time), by what was recorded from then on.
 ///
-/// - A continuation of `work` itself (or of the system's question about it) to the same carrier
-///   IS that work going on, whatever state it is in: the pass looks after it as its own request.
-/// - One to another carrier took it over once it is claimed met.
-/// - A continuation of the work `work` was handed out under took it over once the Participant that
-///   carries `work` has met a piece of it there: the same part, handed to the same carrier again.
+/// - Continued itself (or by a reply to the system's question about it) to the Participant who
+///   carries it: it goes on there, and is taken over once handed back or met. One that never ran,
+///   or failed for good, took nothing over.
+/// - Continued by name (`requirements.relation`, "continues") by anybody responsible for it: taken
+///   over once met, whoever carries it.
+/// - Put to another Participant by reply: that may be the work or a question about it, so once it
+///   ended the record does not say.
+/// - The work it was handed out under continued: while that goes on it may hand this part out
+///   again. Ended, with work there for this part's carrier, the record does not say which part it
+///   was; with none, it did not concern this part.
 pub(crate) fn succession(
     rec: &mut Rec<'_, '_>,
     work: &Act,
-    since: i64,
+    stopped: f64,
     now: f64,
 ) -> R<Succession> {
-    let owner = crate::turns::owner(rec)?.filter(|o| !o.is_empty());
     let carrier = carrier_of(rec, work)?;
+    let mut authors: Vec<String> = crate::turns::owner(rec)?
+        .filter(|o| !o.is_empty())
+        .into_iter()
+        .collect();
     // The work itself, the system's questions about it, then what it was handed out under.
     let mut line: Vec<(String, bool)> = vec![(work.id.clone(), true)];
     for a in rec.children(&work.id)? {
@@ -206,40 +260,36 @@ pub(crate) fn succession(
         }
     }
     if let Some(above) = lineage::lineage(rec, &work.id)? {
-        for node in &above.nodes {
+        for node in above.nodes {
             match &node.edge {
                 Some(edge) if edge.via.assigns() => line.push((edge.to.clone(), false)),
                 _ => break,
             }
+            if let Some(up) = rec.expectation(line.last().map(|(id, _)| id.as_str()))? {
+                authors.extend(carrier_of(rec, &up)?);
+            }
         }
     }
-    let (mut going, mut unclear) = (None, None);
+    let (mut taken, mut running, mut going, mut unclear) = (None, None, None, None);
     for (id, direct) in line {
-        for c in continuing(rec, &id, owner.as_deref())? {
-            if c.seq <= since || c.id == work.id {
+        for (c, named) in continuing(rec, &id, &authors)? {
+            if c.at < stopped || c.id == work.id {
                 continue;
             }
-            if crate::resumption::standing_of_work(rec, &c.id)?.withdrawn {
+            let standing = crate::resumption::standing_of_work(rec, &c.id)?;
+            if standing.withdrawn {
                 continue;
             }
-            if direct && carrier.is_some() && carrier_of(rec, &c)? == carrier {
-                return Ok(Succession::TakenOver(c.id));
+            let same = carrier.is_some() && carrier_of(rec, &c)? == carrier;
+            if direct && (same || named) && standing.met {
+                taken = Some(c.id);
+                continue;
+            }
+            if direct && same && standing.live {
+                running = Some(c.id);
+                continue;
             }
             let parts = tree(rec, &c)?;
-            if direct {
-                if met(rec, &c.id)? {
-                    return Ok(Succession::TakenOver(c.id));
-                }
-            } else {
-                for part in &parts {
-                    if carrier.is_some()
-                        && carrier_of(rec, part)? == carrier
-                        && met(rec, &part.id)?
-                    {
-                        return Ok(Succession::TakenOver(c.id));
-                    }
-                }
-            }
             let mut any = false;
             for part in &parts {
                 if moving(rec, part, now)? {
@@ -247,15 +297,46 @@ pub(crate) fn succession(
                     break;
                 }
             }
-            let held = if any { &mut going } else { &mut unclear };
-            *held = Some(c.id);
+            if any {
+                going = Some(c.id);
+                continue;
+            }
+            if direct && same {
+                match left(rec, &c.id)? {
+                    Left::Returned => taken = Some(c.id),
+                    Left::Recoverable => going = Some(c.id),
+                    Left::Stuck => unclear = Some(c.id),
+                }
+                continue;
+            }
+            let mut concerns = direct;
+            for part in &parts {
+                concerns = concerns || (carrier.is_some() && carrier_of(rec, part)? == carrier);
+            }
+            if concerns {
+                unclear = Some(c.id);
+            }
         }
     }
-    Ok(match (going, unclear) {
-        (Some(c), _) => Succession::Moving(c),
-        (None, Some(c)) => Succession::Unclear(c),
-        (None, None) => Succession::None,
-    })
+    Ok(taken
+        .map(Succession::TakenOver)
+        .or(running.map(Succession::Running))
+        .or(going.map(Succession::Moving))
+        .or(unclear.map(Succession::Unclear))
+        .unwrap_or(Succession::None))
+}
+
+/// When work stopped, read from the act its stall is read from: an end, when it was recorded --
+/// but a run the pass found abandoned had ended before this server began (`stopped_before`), which
+/// is as far back as anybody could have continued it. A start says nothing of when it stopped.
+pub(crate) fn stopped_at(basis: &Act) -> Option<f64> {
+    if basis.is(STARTED) {
+        return None;
+    }
+    match basis.detail_get(STOPPED_BEFORE).ok().flatten() {
+        Some(Py::Float(at)) => Some(*at),
+        _ => Some(basis.at),
+    }
 }
 
 /// Why a question of the system's about `work` is no longer worth asking, with the act that says
@@ -282,9 +363,10 @@ fn premise_ended(
         if !deps.iter().filter_map(Py::as_str).any(|d| waits.iter().any(|w| w == d)) {
             return Ok(Some(("the work no longer waits on what it named".into(), None)));
         }
-        question.seq
+        question.at
     } else {
-        // Stopped work: over when it ran again, or handed back what it was doing, since.
+        // Stopped work: over when it ran again, or handed back what it was doing, since. A run
+        // that then fails is reported as any failed run is.
         for start in own.iter().filter(|a| a.is(STARTED)) {
             if start.seq > question.seq {
                 return Ok(Some(("the work it asked about is running again, or ran since".into(), Some(start.id.clone()))));
@@ -297,12 +379,21 @@ fn premise_ended(
                 return Ok(Some(("the work it asked about returned a result since".into(), Some(end.id))));
             }
         }
-        // The stall it was read from: a continuation may be earlier than the question about it.
-        let basis = question.detail_get("basis")?.and_then(Py::as_str).map(str::to_owned);
-        rec.act(basis.as_deref())?.map_or(question.seq, |a| a.seq)
+        // Since the work stopped: a continuation may be earlier than the question about it.
+        match question.detail_get(STOPPED_AT)? {
+            Some(Py::Float(at)) => *at,
+            _ => {
+                let basis = question.detail_get("basis")?.and_then(Py::as_str).map(str::to_owned);
+                rec.act(basis.as_deref())?
+                    .and_then(|a| stopped_at(&a))
+                    .unwrap_or(question.at)
+            }
+        }
     };
     Ok(match succession(rec, work, since, now)? {
-        Succession::TakenOver(by) => Some((format!("the work it asked about was continued at {by}"), Some(by))),
+        Succession::TakenOver(by) | Succession::Running(by) => {
+            Some((format!("the work it asked about was continued at {by}"), Some(by)))
+        }
         _ => None,
     })
 }
@@ -361,8 +452,11 @@ pub(crate) fn settle_line(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<usize> {
-    let Some(line) = lineage::lineage(rec, ended)? else {
-        return Ok(0);
+    // A line this cannot read leaves its questions open; it never undoes what else the end did.
+    let line = match lineage::lineage(rec, ended) {
+        Ok(Some(line)) => line,
+        Ok(None) | Err(Stop::Forward(_)) => return Ok(0),
+        Err(stop) => return Err(stop),
     };
     let mut settled = 0;
     for node in line.nodes {

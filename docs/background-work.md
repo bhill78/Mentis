@@ -222,11 +222,13 @@ spent rediscovering that it still waits.
   window except to report/cancel a stale process-owned run. It never writes governance.
 - **Work somebody already went on with** (`succession.rs`, roadmap E13): before continuing stopped
   work by itself the pass reads what the owner, or whoever asked for it, recorded as continuing it
-  or the work it was handed out under, since it stopped. Taken over (continued to the same carrier;
-  met by the Participant it was handed to; or, for a part, met by its carrier under the
-  continuation): recorded `action: left` with `continued_by`, not run again. Still going: nothing is
-  recorded, and the next pass reads it again. Ended with nothing saying this part was done: asked,
-  not run twice. No Work is closed by any of it, and anybody may still continue the work by hand.
+  or the work it was handed out under, since it stopped. Taken over -- continued
+  to the Participant who carries it and handed back there, or continued by name (a delegation's
+  `relation: continues`) and met: recorded `action: left` with `continued_by`, not run again. Still
+  going: nothing is recorded, and the next pass reads it again (asked before it leaves the window).
+  Ended without the record saying whether this work was done there -- put to another Participant, or
+  its carrier given some piece under a continuation of the work above: asked once, not run twice.
+  A continuation with nothing for its carrier does not concern it. No Work is closed by any of it, and anybody may still continue the work by hand.
 - **Questions whose premise ended**: a pass first lapses (`expectation-met`, `lapsed.reason:
   premise-ended`) the system's own open questions -- stopped work, an ended contract, a suspension --
   when the work was met, withdrawn, stopped by the owner, ran again, returned, was taken over, or no

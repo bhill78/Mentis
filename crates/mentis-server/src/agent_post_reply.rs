@@ -381,14 +381,25 @@ pub(crate) fn continued_request(
 pub(crate) fn handed_over_request(
     rec: &mut Rec<'_, '_>,
     replying_to: &str,
+    addressee: &str,
 ) -> R<Option<String>> {
     let requests = requests_of_post(rec, replying_to)?;
     let mut answered = requests.iter().filter(|(_, recorded)| !recorded);
     Ok(match (answered.next(), answered.next()) {
         (Some((one, _)), None) => Some(one.clone()),
         (Some(_), Some(_)) => None,
-        // Several recorded on one post are the same words put to several Participants.
-        (None, _) => requests.into_iter().next().map(|(request, _)| request),
+        // Several recorded on one post are the same words put to several Participants: the
+        // addressee's own, where one is theirs.
+        (None, _) => {
+            for (request, _) in &requests {
+                if let Some(exp) = rec.expectation(Some(request))?
+                    && assigned_carrier(rec, &exp)?.0.as_deref() == Some(addressee)
+                {
+                    return Ok(Some(request.clone()));
+                }
+            }
+            requests.into_iter().next().map(|(request, _)| request)
+        }
     })
 }
 

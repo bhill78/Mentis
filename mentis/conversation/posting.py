@@ -1388,7 +1388,7 @@ def continued_request(cv, replying_to, carrier) -> str | None:
     return None
 
 
-def handed_over_request(cv, replying_to) -> str | None:
+def handed_over_request(cv, replying_to, addressee) -> str | None:
     """The request a replied-to post belongs to, when the reply continues none
     by `continuation` or `continued_request`: a result put to another
     Participant, or a post of work that granted nothing. Only the lineage
@@ -1400,6 +1400,11 @@ def handed_over_request(cv, replying_to) -> str | None:
     answered = [r["expectation"] for r in requests if r["role"] == "answered"]
     if answered:
         return answered[0] if len(answered) == 1 else None
+    # Several recorded on one post are the same words put to several
+    # Participants: the addressee's own, where one is theirs.
+    for r in requests:
+        if cv.assigned_carrier(r["expectation"])["carrier"] == addressee:
+            return r["expectation"]
     return requests[0]["expectation"] if requests else None
 
 
@@ -1538,7 +1543,8 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
     governed = spec.get("governed")
     governed_from = None
     handed_over = (None if continued
-                   else handed_over_request(cv, body.get("replies_to")))
+                   else handed_over_request(cv, body.get("replies_to"),
+                                            spec["participant"]))
     if governed is None and continued:
         carried = carried_governed(cv, continued)
         if carried:

@@ -1892,7 +1892,7 @@ fn owe(
     // to a request. Its lineage is told (`reply::handed_over_request`); nothing else is carried.
     if continued.is_none()
         && let Some(to) = asked.replies_to.as_deref()
-        && let Some(from) = reply::handed_over_request(rec, to)?
+        && let Some(from) = reply::handed_over_request(rec, to, &spec.participant)?
     {
         detail.push(("continues_request".into(), Py::str(from)));
         detail.push(("continues_as".into(), Py::str(crate::lineage::HANDED_OVER)));

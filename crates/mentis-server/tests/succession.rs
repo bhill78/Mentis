@@ -63,13 +63,18 @@ fn acts(writer: &Writer, act: &'static str) -> Vec<(String, Value)> {
         .unwrap()
 }
 
-/// What the pass did about each request: its newest action, after enough passes to reach them all
-/// (each pass acts on at most `ACT_MOST`).
-fn actions(writer: &Writer, base: &Path) -> BTreeMap<String, Value> {
-    for _ in 0..6 {
-        supervision::pass(writer, base, NOW, 0.0, &[], &fresh).unwrap();
+/// Every action the passes took on each request, in order, over enough passes to reach them all
+/// (each acts on at most `ACT_MOST`), each later than the quiet time after the one before.
+fn actions(writer: &Writer, base: &Path, process_started: f64) -> BTreeMap<String, Vec<Value>> {
+    for n in 0..12 {
+        let now = NOW + f64::from(n) * (supervision::QUIET_S + 1.0);
+        supervision::pass(writer, base, now, process_started, &[], &fresh).unwrap();
     }
-    acts(writer, "work-supervised").into_iter().collect()
+    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for (request, detail) in acts(writer, "work-supervised") {
+        out.entry(request).or_default().push(detail);
+    }
+    out
 }
 
 fn lapsed(writer: &Writer) -> BTreeMap<String, Value> {
@@ -86,32 +91,51 @@ fn work_somebody_went_on_with_is_not_run_again() {
     let id = |k: &str| ids[k].as_str().unwrap();
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let met_before = acts(&writer, "expectation-met").len();
-    let did = actions(&writer, &base);
-    let action = |k: &str| did.get(id(k)).map(|d| d["action"].as_str().unwrap().to_owned());
-    // S4: the same part met under a continuation of the trunk; and work handed to another
-    // Participant, and met there.
-    for (stopped, by) in [("s4_part", "s4_again"), ("moved", "moved_again")] {
-        assert_eq!(action(stopped).as_deref(), Some("left"), "{stopped}: {did:?}");
-        assert_eq!(did[id(stopped)]["continued_by"], ids[by], "{stopped}");
+    let did = actions(&writer, &base, ids["process_started"].as_f64().unwrap());
+    let all = |k: &str| -> Vec<&str> {
+        did.get(id(k)).map_or(Vec::new(), |d| d.iter().map(|a| a["action"].as_str().unwrap()).collect())
+    };
+    let action = |k: &str| all(k).first().copied();
+    // A part continued by name and met; and a run the server died under, continued after it. Left
+    // once, and not run by any later pass.
+    for (stopped, by) in [("named_part", "named_redo"), ("died", "died_again")] {
+        assert_eq!(all(stopped), ["left"], "{stopped}: {did:?}");
+        assert_eq!(did[id(stopped)][0]["continued_by"], ids[by], "{stopped}");
     }
     // S3: the request itself continued under its own name is passed over, as it always was.
     assert_eq!(action("s3"), None, "{did:?}");
-    // Still going: nothing is decided yet.
-    assert_eq!(action("going_part"), None, "{did:?}");
-    // It ended without saying: somebody decides, and the work is not run twice.
-    for stopped in ["aside_part", "asked_other"] {
-        assert_eq!(action(stopped).as_deref(), Some("asked"), "{stopped}: {did:?}");
+    // It ended without saying whether this was done there -- S4's own shape, work put to another
+    // Participant, a continuation that never ran: somebody is asked, once, and nothing is run twice.
+    for stopped in ["s4_part", "moved", "asked_other", "lost"] {
+        assert_eq!(all(stopped), ["asked"], "{stopped}: {did:?}");
     }
-    // Nobody went on with it, or only another agent remarked on it: recovered as before.
-    for stopped in ["alone_part", "remark_part"] {
-        assert_eq!(action(stopped).as_deref(), Some("relaunch"), "{stopped}: {did:?}");
+    // Nobody went on with it; the trunk was continued for something else; another agent remarked on
+    // it; or the follow-up came while it still ran: recovered as before.
+    for stopped in ["alone_part", "aside_part", "remark_part", "died_followed"] {
+        assert_eq!(action(stopped), Some("relaunch"), "{stopped}: {did:?}");
     }
     // The stopped work itself is closed by none of this.
     let closed = acts(&writer, "expectation-met");
     assert_eq!(closed.len() - met_before, lapsed(&writer).len(), "only lapses were written");
-    for stopped in ["s4_part", "s3", "moved", "aside_part", "going_part"] {
+    for stopped in ["s4_part", "s3", "named_part", "died", "aside_part", "going_part"] {
         assert!(closed.iter().all(|(c, _)| c != id(stopped)), "{stopped} stays open");
     }
+    drop(writer);
+    task.join();
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// While a continuation that may be doing the work has not ended, nothing is decided.
+#[test]
+fn a_continuation_still_going_is_waited_for() {
+    let (base, ids) = seeded("going");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let part = ids["going_part"].as_str().unwrap();
+    for n in 0..6 {
+        // This server began the continuation's run, so it is not read as abandoned.
+        supervision::pass(&writer, &base, NOW + f64::from(n), 0.0, &[], &fresh).unwrap();
+    }
+    assert!(acts(&writer, "work-supervised").iter().all(|(r, _)| r != part));
     drop(writer);
     task.join();
     let _ = std::fs::remove_dir_all(base);
