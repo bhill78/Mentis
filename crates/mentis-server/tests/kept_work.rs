@@ -558,6 +558,7 @@ struct Flaky {
     fails: std::sync::Mutex<u32>,
     permanent: bool,
     failed: std::sync::Mutex<Vec<String>>,
+    ended: std::sync::atomic::AtomicUsize,
 }
 
 impl mentis_ops::current_work::items::Projector for Flaky {
@@ -592,8 +593,45 @@ impl mentis_ops::current_work::items::Projector for Flaky {
         self.inner.git_moved(asked)
     }
     fn pass_ended(&self) {
+        self.ended.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.pass_ended()
     }
+}
+
+/// Cold startup stays bounded a scope-sized batch at a time, but those batches are one logical
+/// projection pass. The shared placed reads are released only after the final batch, not hundreds
+/// of times while a large Brain warms.
+#[test]
+fn a_cold_warm_keeps_one_projection_pass_across_bounded_batches() {
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "kept-work-one-pass");
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("one-pass.pickle");
+    let state = state.to_string_lossy().into_owned();
+    assert_eq!(side(&["step", &brain_dir, &state, "31", "init"]).trim(), "true");
+    for _ in 0..20 {
+        assert_eq!(side(&["step", &brain_dir, &state, "31", "request"]).trim(), "true");
+    }
+    let brain = Brain::open(&dir).unwrap();
+    let kept = CurrentWork::new();
+    let projector = std::sync::Arc::new(Flaky {
+        inner: KeptItems::new(dir.clone()),
+        fails: std::sync::Mutex::new(0),
+        permanent: false,
+        failed: Default::default(),
+        ended: std::sync::atomic::AtomicUsize::new(0),
+    });
+    kept.set_projector(projector.clone());
+    kept.refresh_bounded(&brain).unwrap();
+    let mut batches = 0;
+    while kept.is_warming() {
+        kept.refresh_bounded(&brain).unwrap();
+        batches += 1;
+        if kept.is_warming() {
+            assert_eq!(projector.ended.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+    }
+    assert!(batches >= 2, "the fixture warmed in only {batches} batch(es)");
+    assert_eq!(projector.ended.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 /// perf-reads (2026-12-07): AN ITEM THE RECORD WAS TOO SLOW FOR IS PROJECTED AGAIN. On a loaded
@@ -617,6 +655,7 @@ fn an_item_the_record_was_too_slow_for_is_projected_again_and_answered() {
             fails: std::sync::Mutex::new(if permanent { 1 } else { 2 }),
             permanent,
             failed: Default::default(),
+            ended: std::sync::atomic::AtomicUsize::new(0),
         });
         kept.set_projector(flaky.clone());
         kept.refresh(&brain).unwrap();

@@ -250,8 +250,22 @@ impl CurrentWork {
         now: f64,
         relations: &Arc<Relations>,
     ) -> Result<Vec<items::Projected>, OpError> {
+        self.project_pass(reader, trunks, now, relations, true)
+    }
+
+    /// Project part of one logical pass. A cold build is warmed in bounded batches, but all of
+    /// those batches are one projection pass: reads shared at the build's position stay shared
+    /// until the final batch, as they did before cold startup was split into bounded passes.
+    fn project_pass(
+        &self,
+        reader: &dyn RecordReader,
+        trunks: &[Arc<crate::acts::Act>],
+        now: f64,
+        relations: &Arc<Relations>,
+        finish: bool,
+    ) -> Result<Vec<items::Projected>, OpError> {
         let mut out = Vec::with_capacity(trunks.len());
-        self.project_each(reader, trunks, now, relations, &mut |batch| out.extend(batch))?;
+        self.project_each(reader, trunks, now, relations, finish, &mut |batch| out.extend(batch))?;
         Ok(out)
     }
 
@@ -263,19 +277,22 @@ impl CurrentWork {
         trunks: &[Arc<crate::acts::Act>],
         now: f64,
         relations: &Arc<Relations>,
+        finish: bool,
         keep: &mut dyn FnMut(Vec<items::Projected>),
     ) -> Result<(), OpError> {
         let Some(projector) = self.projector() else {
             return Ok(());
         };
         // what the items shared is let go however the pass ends
-        struct Ended<'a>(&'a dyn Projector);
+        struct Ended<'a>(&'a dyn Projector, bool);
         impl Drop for Ended<'_> {
             fn drop(&mut self) {
-                self.0.pass_ended();
+                if self.1 {
+                    self.0.pass_ended();
+                }
             }
         }
-        let _ended = Ended(projector.as_ref());
+        let _ended = Ended(projector.as_ref(), finish);
         let mut projected = 0;
         let expired = mentis_record::RecordError::ScopeExpired.to_string();
         for chunk in trunks.chunks(PROJECT_BATCH) {
@@ -433,15 +450,21 @@ impl CurrentWork {
     }
 
     fn warm(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
-        let batch: Vec<_> = {
+        let (batch, finish): (Vec<_>, bool) = {
             let mut queue = self.warming.lock().unwrap_or_else(|e| e.into_inner());
-            (0..PROJECT_BATCH).filter_map(|_| queue.pop_front()).collect()
+            let batch = (0..PROJECT_BATCH).filter_map(|_| queue.pop_front()).collect();
+            (batch, queue.is_empty())
         };
         if batch.is_empty() { return Ok(()); }
         let relations = self.with(|model| model.expect("core model").relations.clone());
-        let projected = match self.project(reader, &batch, wall(), &relations) {
+        let projected = match self.project_pass(reader, &batch, wall(), &relations, finish) {
             Ok(projected) => projected,
             Err(error) => {
+                // A failed warm is rebuilt on the next pass. Do not retain shared readings from
+                // the abandoned build.
+                if !finish && let Some(projector) = self.projector() {
+                    projector.pass_ended();
+                }
                 let mut queue = self.warming.lock().unwrap_or_else(|e| e.into_inner());
                 for act in batch.into_iter().rev() { queue.push_front(act); }
                 return Err(error);

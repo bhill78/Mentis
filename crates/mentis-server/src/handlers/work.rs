@@ -102,7 +102,10 @@ fn around_commits(context: &Context, read: impl Fn(Instant) -> Read) -> Reply {
         }
         return match got {
             Read::NotYet => Reply::Busy,
-            Read::Warming => Reply::Unavailable,
+            // Warming is native pressure, not a compatibility or availability case. Forwarding
+            // it makes Python repeat the same cold projection and can hold the request for tens
+            // of seconds after the client has gone.
+            Read::Warming => Reply::Busy,
             _ => Reply::NotOwned,
         };
     }
@@ -207,13 +210,15 @@ fn from_model(
         let why = match current_work.current(record, WAIT, read) {
             Ok(Ok(got)) => return bound(record, brain_root, got, None),
             Ok(Err(_)) if current_work.is_warming() && Instant::now() < patience => {
-                if current_work.refresh_bounded(record).is_ok() { continue; }
-                return Read::NotOwned;
+                // `current` woke the keeper and waited for a completed bounded pass. Keep the
+                // request out of the keeper's update lock; another bounded wait may observe the
+                // next batch without serialising this HTTP thread behind projection work.
+                continue;
             }
             // Still warming past the lane's patience: what it declines may be what it has not
             // evaluated yet, a transient state, never an unsupported shape (coordinator 12-05
-            // 00:25). Availability: an attached Python answers it as before; without Python it is
-            // the retryable "nothing was done" answer.
+            // 00:25). Report native pressure rather than asking Python to repeat the same cold
+            // projection; the front returns a retryable "nothing was done" answer.
             Ok(Err(_)) if current_work.is_warming() => return Read::Warming,
             Ok(Err(_)) => return Read::NotOwned,
             Err(why) => why,

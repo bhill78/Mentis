@@ -3,8 +3,9 @@
 //! `work_items::KeptItems`), never rebuilt from history.
 //!
 //! Answered here from the kept model caught up with the record as it stood when asked. If its
-//! keeper misses the ordinary wait, this read completes one pass through that same model before
-//! answering. Where the kept items are projected with no run observation
+//! keeper misses the ordinary wait, this read wakes it and waits for bounded completed passes
+//! without projecting on the request thread. Where the kept items are projected with no run
+//! observation
 //! (a model nothing observes for), an item with a run in its tree that no end names forwards the
 //! answer: Python words it by what its server observes of runs. The server's own model observes
 //! what the front holding MARS holds (`work_items::kept_front_observed`), so it answers them.
@@ -98,7 +99,7 @@ fn is_conversation(record: &dyn RecordReader, id: &str) -> Option<bool> {
 /// `Surface.work_lineage(work)`: `{work, lineage}`, or refused for an id that is not a request.
 fn work_lineage(record: &dyn RecordReader, work: &str) -> Read {
     let Ok(mut scope) = record.read_scope(ReadClass::Agent) else {
-        return Read::Unavailable;
+        return Read::Busy;
     };
     match mentis_ops::lineage::lineage(scope.as_mut(), work) {
         Ok(Some(lineage)) => Read::Body(
@@ -110,7 +111,7 @@ fn work_lineage(record: &dyn RecordReader, work: &str) -> Read {
             Some(shown) => refused(format!("{shown} is not a request in this record")),
             None => Read::NotOwned,
         },
-        Err(_) => Read::Unavailable,
+        Err(_) => Read::Busy,
     }
 }
 
@@ -164,7 +165,7 @@ pub fn read(
                 );
             }
             match is_conversation(record, stripped) {
-                None => return Read::Unavailable,
+                None => return Read::Busy,
                 Some(false) => {
                     let Some(shown) = python::repr(given) else {
                         return Read::NotOwned;
@@ -202,17 +203,9 @@ pub fn read(
     // -- the kept items in scope, as the overview orders them -------------------------------------
     let observes = kept.observes();
     kept.prioritize_conversation(cid.as_deref());
-    let mut got = kept.current(record, WAIT, |model| {
+    let got = kept.current(record, WAIT, |model| {
         kept_items(model, cid.as_deref(), observes)
     });
-    // A busy first build or tail pass used to turn this read into a Python forward. Finish one
-    // pass through the same kept model and its indexed tail updater; this neither creates a
-    // second model nor scans history in the ordinary caught-up case.
-    if !matches!(got, Ok(Some(_))) && kept.is_kept() && kept.refresh_bounded(record).is_ok() {
-        got = kept.current(record, std::time::Duration::ZERO, |model| {
-            kept_items(model, cid.as_deref(), observes)
-        });
-    }
     let items = match got {
         Ok(Some(items)) => items,
         // A saturated reader pool or a keeper that has not caught up is transient native
@@ -221,8 +214,9 @@ pub fn read(
         Err(NotCurrent::NotReady | NotCurrent::Behind { .. } | NotCurrent::Unchecked(_)) => {
             return Read::Busy;
         }
-        // A failed model or record-position read is availability, not Python serialization.
-        Err(NotCurrent::Failed(_)) => return Read::Unavailable,
+        // A failed model or record-position read is native availability, not Python
+        // serialization. Python has the same record and is not a corrective fallback.
+        Err(NotCurrent::Failed(_)) => return Read::Busy,
         // An item whose server-only run observation cannot be projected remains compatibility.
         Ok(None) => return Read::NotOwned,
     };
@@ -257,11 +251,11 @@ pub fn read(
 
     // -- each item shown, and whether the owner has since replied past it --------------------------
     let Ok(mut scope) = record.read_scope(ReadClass::Agent) else {
-        return Read::Unavailable;
+        return Read::Busy;
     };
     let viewer = match mentis_ops::window::classify::owner_of(scope.as_mut()) {
         Ok(v) => v,
-        Err(_) => return Read::Unavailable,
+        Err(_) => return Read::Busy,
     };
     let mut rec = Rec::reading(scope.as_mut(), root);
     let mut shown = Vec::new();
@@ -288,13 +282,15 @@ pub fn read(
                 row.set("owner_replied", replied);
             }
             Ok(None) => {}
-            Err(_) => return Read::NotOwned,
+            Err(crate::artifacts::Stop::Write(_)) => return Read::Busy,
+            Err(crate::artifacts::Stop::Forward(_)) => return Read::NotOwned,
         }
         // WHO COORDINATES IT, where the record names somebody (`coordination::current`).
         match crate::coordination::current(&mut rec, expectation) {
             Ok(Some(coordinator)) => row.set("coordinator", coordinator.py()),
             Ok(None) => {}
-            Err(_) => return Read::NotOwned,
+            Err(crate::artifacts::Stop::Write(_)) => return Read::Busy,
+            Err(crate::artifacts::Stop::Forward(_)) => return Read::NotOwned,
         }
         shown.push(row);
     }
