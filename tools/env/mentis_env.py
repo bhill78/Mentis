@@ -997,11 +997,14 @@ def has_gemini_adapter(manifest: pathlib.Path) -> bool:
 
 
 def has_kimi_adapter(manifest: pathlib.Path) -> bool:
+    """A prototype manifest alone does not opt a Kimi adapter into release builds."""
     if not manifest.is_file():
         return False
     data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-    return (data.get("package", {}).get("name") == "mars-kimi-adapter"
-            or any(entry.get("name") == "mars-kimi-adapter" for entry in data.get("bin", [])))
+    package = data.get("package", {})
+    opted_in = package.get("metadata", {}).get("mentis-release", {}).get("include") is True
+    return opted_in and (package.get("name") == "mars-kimi-adapter"
+                         or any(entry.get("name") == "mars-kimi-adapter" for entry in data.get("bin", [])))
 
 
 def components_of(comps: dict) -> dict:

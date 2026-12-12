@@ -112,6 +112,12 @@ def test_kimi_adapter_packaging_and_digest(stage, tmp_path):
     manifest = tmp_path / "Cargo.toml"
     assert not me.has_kimi_adapter(manifest)
     manifest.write_text('[package]\nname = "mars-kimi-adapter"\n', encoding="utf-8")
+    assert not me.has_kimi_adapter(manifest)
+    manifest.write_text('[package]\nname = "mars-kimi-adapter"\n[package.metadata.mentis-release]\ninclude = false\n', encoding="utf-8")
+    assert not me.has_kimi_adapter(manifest)
+    manifest.write_text('[package]\nname = "other"\n[package.metadata.mentis-release]\ninclude = true\n', encoding="utf-8")
+    assert not me.has_kimi_adapter(manifest)
+    manifest.write_text('[package]\nname = "mars-kimi-adapter"\n[package.metadata.mentis-release]\ninclude = true\n', encoding="utf-8")
     assert me.has_kimi_adapter(manifest)
 
 
