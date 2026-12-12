@@ -3657,14 +3657,35 @@ MCP_INSTRUCTIONS = (
     "whether Mentis started them or, like a CLI session, they started "
     "directly.\n"
     "\n"
+    "Mentis is also the shared memory of the projects worked on here. "
+    "Architectural decisions, shared contracts, requirements, findings and "
+    "results from earlier Work may exist in other Conversations, established "
+    "by other people and agents, and may not appear in your current request "
+    "or repository.\n"
+    "\n"
+    "When undertaking project Work, use Mentis to understand relevant "
+    "existing knowledge and decisions before designing, implementing or "
+    "organizing the Work. Preserve and communicate relevant knowledge when "
+    "handing Work to others.\n"
+    "\n"
+    "If repository information conflicts with recorded decisions, investigate "
+    "their applicability, provenance and currency rather than assuming either "
+    "source is automatically correct.\n"
+    "\n"
+    "The extent and method of retrieval remain matters of judgment.\n"
+    "\n"
     "Your own tools remain how you do the work. Mentis adds what one "
     "session cannot hold alone:\n"
     "- What applies and what is known: recall(work=<the task in plain "
     "words>) composes the governance that applies (Personas, Workflows, "
-    "Disciplines, rules, decisions) and prior knowledge and experience, "
-    "each with its source and why it applies. Applicable governance binds "
-    "your work whether or not you look it up; recall is how you find it. "
-    "governed, owner_decisions, find and resolve look up specific items.\n"
+    "Disciplines, rules, established decisions) and knowledge recorded as "
+    "such (lessons, notes), each with its source and why it applies. It does "
+    "not search what was said in Conversations, where decisions and contracts "
+    "are often stated; find does. find matches your words as one continuous "
+    "phrase, so a project's name or one distinctive term reaches more than a "
+    "list of keywords. Applicable governance binds your work whether or not "
+    "you look it up; recall is how you find it. governed, owner_decisions "
+    "and resolve look up specific items.\n"
     "- Continuity: brief(conversation) and history(conversation) give a "
     "Conversation's posts, results and what is owed to you; resolve opens "
     "any reference; work_overview shows outstanding Work, including work "
@@ -3723,10 +3744,14 @@ TOOLS = [
     {
         "name": "recall",
         "description": (
-            "Recall what applies to a piece of work and what the Brain knows "
-            "about it, through the same relevance-based composition used by "
-            "GET /api/context?work=. Results are grouped as governing, adopted "
-            "knowledge and relevant experience. Compact by default; set full "
+            "Recall the governance that applies to a piece of work and the "
+            "recorded knowledge relevant to it (lessons, notes and other "
+            "material recorded as such), through the same relevance-based "
+            "composition used by GET /api/context?work=. It does not search "
+            "Conversations: a decision, contract or requirement stated only in "
+            "a post is not returned, and its absence here does not mean there "
+            "is none -- find reaches posts. Results are grouped as governing, "
+            "adopted knowledge and relevant experience. Compact by default; set full "
             "to include full text. Superseded material is not active. "
             "`guidance` points to standing Workflows and Disciplines whose "
             "'When it applies' meets the work, by reference: read one in "
@@ -3859,7 +3884,15 @@ TOOLS = [
     {
         "name": "find",
         "description": (
-            "Turn a name into a reference. Searches Participants, "
+            "Find Conversations, posts and other items by the words in them: "
+            "project decisions, contracts and earlier results stated in any "
+            "Conversation, or a name whose reference you need. `q` is matched as "
+            "one continuous phrase, ignoring case, not as separate keywords: "
+            "`units and thresholds` does not match `thresholds units`. A "
+            "project's name or one distinctive term reaches most; if a phrase "
+            "finds nothing, a shorter one may. Each hit is a reference with at "
+            "most a short excerpt: read it with resolve or history. Searches "
+            "Participants, "
             "Conversations, Topics and what was said in Turns -- and the titles "
             "and field labels of fillable blocks (forms, checklists, editable "
             "tables, pads), as `block` hits naming the post, block and field, "
@@ -3875,7 +3908,9 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"q": {"type": "string"},
+            "properties": {"q": {"type": "string",
+                                 "description": "one name, term or exact "
+                                                "phrase"},
                            "limit": {"type": "integer"}},
             "required": ["q"],
         },
