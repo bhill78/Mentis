@@ -206,7 +206,9 @@ fn from_model(
 ) -> Read {
     let read = |model: &Model| overview(model, asked).map(|a| (a, model.relations.clone()));
     current_work.prioritize_conversation(asked.conversation);
+    let mut saw_warming = current_work.is_warming();
     loop {
+        saw_warming |= current_work.is_warming();
         let why = match current_work.current(record, WAIT, read) {
             Ok(Ok(got)) => return bound(record, brain_root, got, None),
             Ok(Err(_)) if current_work.is_warming() && Instant::now() < patience => {
@@ -222,6 +224,10 @@ fn from_model(
             // 00:25). Report native pressure rather than asking Python to repeat the same cold
             // projection; the front returns a retryable "nothing was done" answer.
             Ok(Err(_)) if current_work.is_warming() => return Read::Warming,
+            // The last bounded pass may finish between `current` and this classification. A
+            // request that encountered the incomplete model is still pressure, even where the
+            // now-complete model reveals a genuine compatibility case for a later request.
+            Ok(Err(_)) if saw_warming => return Read::Warming,
             Ok(Err(_)) => return Read::NotOwned,
             Err(why) => why,
         };
