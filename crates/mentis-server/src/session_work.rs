@@ -696,7 +696,7 @@ pub(crate) fn carried(
 
 /// `worker.SESSION_CARRIED_UNDER`: what a hand-started session does with a request as its carried
 /// work, as a run does with the request it carries.
-pub const SESSION_CARRIED_UNDER: [&str; 11] = [
+pub const SESSION_CARRIED_UNDER: [&str; 12] = [
     "respond",
     "request_decision",
     "request_input",
@@ -708,6 +708,7 @@ pub const SESSION_CARRIED_UNDER: [&str; 11] = [
     "read_artifact",
     "record_verdict",
     "workspace_objects",
+    "submit_job",
 ];
 
 /// `worker.session_carried_grant(cv, grant, name, args)`: the ONE place a session's carried call

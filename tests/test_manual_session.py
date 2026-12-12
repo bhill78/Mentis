@@ -110,7 +110,7 @@ def test_session_sees_and_may_do_what_caretaker_may(world):
     caretaker = set(permitted("organising", AUTHORITY))
     # (Mark IV also took away its server-side web tools, which are gone.)
     assert set(permitted(SESSION_SCOPE)) == (
-        caretaker - set(SESSION_CARRIED)) | set(SESSION_ACTS)
+        caretaker - set(SESSION_CARRIED)) | set(SESSION_ACTS) | {"submit_job"}
     for op in ("summon_participant", "delegate", "open_conversation",
                "open_topic", "propose_material", "deep_dive", "orient"):
         assert op in permitted(SESSION_SCOPE)

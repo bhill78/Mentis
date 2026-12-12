@@ -86,7 +86,7 @@ pub const MAGNET_SERVED: [&str; 7] = [
 /// session's annotations on every act (`_session_annotations`).
 /// The carried ops among them act under the request the session names in `under`
 /// (`session_work::carried_grant`).
-pub const SESSION_SERVED: [&str; 30] = [
+pub const SESSION_SERVED: [&str; 31] = [
     "respond",
     "request_decision",
     "request_input",
@@ -117,6 +117,7 @@ pub const SESSION_SERVED: [&str; 30] = [
     "deep_dive",
     "delegate",
     "resume_intake",
+    "submit_job",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't

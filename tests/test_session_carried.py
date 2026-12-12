@@ -91,7 +91,7 @@ def test_the_carried_ops_are_offered_with_words_saying_when_under_is_needed():
     held = set(permitted(SESSION_SCOPE))
     assert set(SESSION_CARRIED_UNDER) <= held
     assert not set(SESSION_CARRIED) & held and "arm_detached" not in held
-    assert "submit_job" not in held and "initiate_release" not in held
+    assert "submit_job" in held and "initiate_release" not in held
     shown = {t["name"]: t for t in session_tools(
         [t for t in ALL_TOOLS if t["name"] in held])}
     for name in SESSION_CARRIED_UNDER:
@@ -111,7 +111,7 @@ def test_orient_lists_what_needs_a_request(world):  # noqa: F811
     status, got = op("orient")
     assert status == 200, got
     later = set(got["you_may_only_under_a_request"])
-    assert {"request_input", "await_work", "workspace_objects"} <= later
+    assert {"request_input", "await_work", "workspace_objects", "submit_job"} <= later
     assert not {"respond", "return_artifact", "read_artifact"} & later
     assert "respond" in got["you_may"]
 

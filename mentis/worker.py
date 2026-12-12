@@ -710,7 +710,7 @@ SESSION_COORDINATION = ("delegate", "summon_participant", "attach_follow_up",
 SESSION_CARRIED_UNDER = ("respond", "request_decision", "request_input",
                          "answer", "timer", "await_work", "return_artifact",
                          "propose_revision", "read_artifact", "record_verdict",
-                         WORKSPACE_READ)
+                         WORKSPACE_READ, "submit_job")
 
 #: Every op a session may name `under` for: the coordinating ones, those
 #: whose lineage needs carried work, and the carried ones.
@@ -720,7 +720,7 @@ SESSION_UNDER = SESSION_COORDINATION + ("record_discovered_work", "take_up",
 #: What a session may call only with `under`: refused without one.
 SESSION_NEEDS_UNDER = SESSION_COORDINATION + (
     "record_discovered_work", "take_up", "request_decision", "request_input",
-    "answer", "await_work", "record_verdict", WORKSPACE_READ)
+    "answer", "await_work", "record_verdict", WORKSPACE_READ, "submit_job")
 
 _NEEDS_UNDER_WORDS = ("Hand-started session: only with under=<a request this "
                       "session recorded with record_request, took up, or was "
@@ -804,8 +804,13 @@ def session_tools(tools: list[dict]) -> list[dict]:
 
 #: WHAT ONLY A MARS RUN IDENTITY GIVES MEANING TO, withheld from a session.
 #: Arming a detached helper needs the request's current carrier as a run, and a
-#: helper's report resumes a run; a session is neither (`submit_job` and
-#: `initiate_release` are not organising operations at all, `GOVERNED`). Every
+#: helper's report resumes a run; a session is neither. `initiate_release` is
+#: not an organising operation and remains unavailable to a session.
+#: `submit_job` is different: a recorded request can name the session as its
+#: carrier, and its durable report belongs to that request even though no run
+#: identity is required for the submitting session itself to be resumed. It is
+#: a carried-under operation above and re-reads the request's explicit governed
+#: authority before accepting a job. Every
 #: other carried op is a session's under a request it carries
 #: (`SESSION_CARRIED_UNDER`) -- withholding them all, as this once did, left a
 #: session that had recorded its work unable to answer it, return a file or
@@ -884,9 +889,13 @@ def permitted(scope: str | None, operations=None) -> tuple[str, ...]:
     # A HAND-STARTED SESSION: what @Caretaker may do, less what only a run
     # identity gives meaning to (`SESSION_SCOPE`, `SESSION_CARRIED`).
     if scope == SESSION_SCOPE:
-        return tuple(o for o in permitted(
+        held = tuple(o for o in permitted(
             "organising", AUTHORITY if operations is None else operations)
-            if o not in SESSION_CARRIED) + SESSION_ACTS
+            if o not in SESSION_CARRIED)
+        # A conditional surface, not ambient execution authority: a session
+        # must name `under`, and the writer admits submit_job only after reading
+        # that recorded Work's authority in force.
+        return held + (("submit_job",) if "submit_job" not in held else ()) + SESSION_ACTS
     # A MAGNET-SCOPED EXECUTION (`mentis.magnet.scope`; owner correction
     # ent-d85254fe5e1b). What its request granted, NARROWED to the operations
     # that can be confined to one Magnet's collection scope -- an

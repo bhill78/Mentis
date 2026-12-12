@@ -288,6 +288,9 @@ const SESSION_ACTS: [&str; 4] = [
 /// `worker.SESSION_CARRIED`: what only a MARS run identity gives meaning to. Every other carried
 /// op is a session's under a request it carries (`worker.SESSION_CARRIED_UNDER`).
 const SESSION_CARRIED: [&str; 1] = ["arm_detached"];
+/// A governed operation offered conditionally to a hand-started session. The surface grants no
+/// execution authority: the writer requires `under` and re-reads that Work's authority in force.
+const SESSION_CONDITIONAL: [&str; 1] = ["submit_job"];
 
 /// `magnet.scope.MAY_CALL`: what a Magnet-scoped execution may call, whichever kind it is.
 const MAGNET_MAY_CALL: [&str; 18] = [
@@ -389,7 +392,8 @@ pub fn permitted(scope: Option<&str>, operations: Option<&[String]>) -> Vec<&'st
             let authority: Vec<&str> = ORGANISES.into_iter().chain([COORDINATE]).collect();
             organising(Some(names.unwrap_or(&authority)))
                 .into_iter()
-                .filter(|name| !SESSION_CARRIED.contains(name))
+                .filter(|name| !SESSION_CARRIED.contains(name) && *name != "submit_job")
+                .chain(SESSION_CONDITIONAL)
                 .chain(SESSION_ACTS)
                 .collect()
         }
@@ -590,7 +594,7 @@ mod tests {
         assert!(!permitted(Some("worker"), None).contains(&"submit_job"));
         assert!(!permitted(Some("organising"), Some(&["respond".into()])).contains(&"submit_job"));
         assert!(!permitted(Some("organising"), None).contains(&"submit_job"));
-        assert!(!permitted(Some(SESSION_SCOPE), None).contains(&"submit_job"));
+        assert!(permitted(Some(SESSION_SCOPE), None).contains(&"submit_job"));
         assert!(
             permitted(Some("organising"), Some(&["submit_job".into()])).contains(&"submit_job")
         );

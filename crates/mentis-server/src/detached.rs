@@ -60,7 +60,9 @@ pub(crate) fn arming(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<Result
         return fwd("no such expectation, which Python words");
     };
     let (carrier, _) = crate::session_work::assigned_carrier(rec, &exp)?;
-    if carrier.as_deref() != Some(w.actor.as_str()) {
+    let session_carries =
+        grant.scope == "manual-session" && crate::session_work::granted(rec, &parent, &w.actor)?;
+    if carrier.as_deref() != Some(w.actor.as_str()) && !session_carries {
         return Ok(Err(carrier_needed()));
     }
     if !exp.is(EXPECTATION) {

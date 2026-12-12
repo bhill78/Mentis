@@ -281,5 +281,7 @@ SHA-256, judge commit, accepted head); an operation already imported is skipped.
 
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
   owner, reads them there. Only small text records come back whole.
-- A hand-started CLI session is not offered `submit_job` (it is not resumed by a report); a
-  dispatched Builder or Reviewer run is, when the owner's authority on its Work names `submit_job`.
+- A hand-started CLI session is offered `submit_job` only as a carried-Work operation: it must pass
+  `under=<request>` for Work it carries, and that Work's authority in force must explicitly name
+  `submit_job`. Launch origin adds no restriction. The job report remains durable on the Work; a
+  hand-started session is not itself resumed. Dispatched runs use the same Work-authority check.

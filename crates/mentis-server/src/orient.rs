@@ -25,7 +25,7 @@ pub const MOVED: [&str; 1] = ["orient"];
 
 /// `worker.SESSION_NEEDS_UNDER`: what a hand-started session may call only under a request it
 /// carries.
-const SESSION_NEEDS_UNDER: [&str; 14] = [
+const SESSION_NEEDS_UNDER: [&str; 15] = [
     "delegate",
     "summon_participant",
     "attach_follow_up",
@@ -40,6 +40,7 @@ const SESSION_NEEDS_UNDER: [&str; 14] = [
     "await_work",
     "record_verdict",
     "workspace_objects",
+    "submit_job",
 ];
 
 /// `worker.ORIENT_PAGE`: Conversations a page holds when `limit` names none.

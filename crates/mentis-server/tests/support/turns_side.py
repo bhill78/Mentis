@@ -296,6 +296,16 @@ def seed(root, disputed=False, closing=False, fresh=False):
                   caused_by=plain, about=[plain, session], because="carry it",
                   detail={"participant": session, "request": plain,
                           "scope": "carry-and-coordinate"})
+    job_turn = cv.say(c1, owner, [text("Run the commit-pinned mechanical check")])
+    job_request = cv.expect(job_turn, of=coach, kind="result", by=owner,
+                            because="mechanical verification")
+    cv.grant_authority(job_request, ["submit_job"], by=owner, source="explicit",
+                       because="the owner authorized remote mechanical execution")
+    cv.record_act(actor=owner, act="session-coordination-granted", conversation=c1,
+                  caused_by=job_request, about=[job_request, session],
+                  because="carry the authorized mechanical work",
+                  detail={"participant": session, "request": job_request,
+                          "scope": "carry-and-coordinate"})
     # Work a hand-started session closes (`record_outcome`): a request of its own with nothing
     # under it, a child of one (its trunk unfinished), one claimed not-met before, one whose
     # Workflow its carrier changed, one handed more work after a met claim, one to be closed
@@ -760,6 +770,7 @@ def seed(root, disputed=False, closing=False, fresh=False):
         "renamed_req": renamed_req, "renamed": renamed, "runs": runs, "anchors": anchors,
         "contributions": contributions, "session": session, "other_session": other_session,
         "s_req": s_req, "s_other": s_other, "s_parked": s_parked, "s_retried": s_retried,
+        "job_request": job_request,
         "s_under_parked": s_under_parked, "persona": persona, "draft": draft,
         "workflow": workflow, "t_free": t_free, "t_ask": t_ask, "t_chosen": t_chosen,
         "t_dismissed": t_dismissed, "t_awaiting": t_awaiting, "t_deferred": t_deferred,

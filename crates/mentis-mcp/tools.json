@@ -123,6 +123,7 @@
   "write_source",
   "deep_dive",
   "resume_intake",
+  "submit_job",
   "record_request",
   "record_outcome",
   "take_up",
@@ -142,7 +143,8 @@
   "answer",
   "await_work",
   "record_verdict",
-  "workspace_objects"
+  "workspace_objects",
+  "submit_job"
  ],
  "needs_under_words": "Hand-started session: only with under=<a request this session recorded with record_request, took up, or was granted>; refused without it. ",
  "session_under_optional": {
@@ -2520,6 +2522,10 @@
       "required": [
        "source"
       ]
+     },
+     "under": {
+      "type": "string",
+      "description": "hand-started session: a request it carries (recorded with record_request, took up, or was granted) to act under, as a dispatched run acts under its own"
      }
     },
     "required": [

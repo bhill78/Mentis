@@ -4221,6 +4221,73 @@ fn a_delegation_passes_on_only_the_governed_authority_its_parent_holds() {
     task.join();
 }
 
+/// A hand-started session's launch origin is not a second authorization boundary. The owner must
+/// have granted this session custody of the request, and the request must independently hold the
+/// existing governed submit_job authority. Both are read from the record in the writer job.
+#[test]
+fn a_session_submits_only_under_authorized_work_it_carries() {
+    let (base, ids) = seeded("session-submit-job");
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let session = session_grant(&ids, "S-job", Some("devbox"));
+    let mut n = 0;
+    let mut submit = |under: Option<&Value>, key: &str| {
+        n += 1;
+        let mut args = json!({
+            "what": "bounded mechanical smoke",
+            "steps": [{"name": "version", "argv": ["git", "--version"]}],
+            "wall_clock_s": 60,
+            "op_key": key
+        });
+        if let Some(under) = under {
+            args["under"] = under.clone();
+        }
+        rust_answer(
+            &writer,
+            &w,
+            &json!({
+                "grant": session.clone(), "op": "submit_job", "args": args, "at": T0 + n as f64,
+                "ids": (0..20).map(|i| format!("sj{n}-{i}")).collect::<Vec<_>>()
+            }),
+        )
+    };
+
+    let ambient = submit(None, "sj-ambient");
+    assert_eq!(ambient["status"], 403, "{ambient}");
+    assert!(
+        ambient["body"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("authority on this Work"),
+        "{ambient}"
+    );
+
+    // `plain` is explicitly granted to the session, but carries no submit_job authority.
+    let unauthorized = submit(Some(&ids["plain"]), "sj-unauthorized");
+    assert_eq!(unauthorized["status"], 403, "{unauthorized}");
+    assert!(
+        unauthorized["body"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("authority on this Work"),
+        "{unauthorized}"
+    );
+
+    let authorized = submit(Some(&ids["job_request"]), "sj-authorized");
+    assert_eq!(authorized["status"], 200, "{authorized}");
+    assert_eq!(
+        authorized["body"]["expectation"], ids["job_request"],
+        "{authorized}"
+    );
+    assert!(
+        authorized["body"]["operation"].as_str().is_some(),
+        "{authorized}"
+    );
+    drop(submit);
+    drop(writer);
+    task.join();
+}
+
 #[test]
 fn concurrent_delegations_of_one_key_are_recorded_once() {
     sixteen_at_once(
