@@ -91,6 +91,30 @@ def test_gemini_adapter_packaging_and_digest(stage, tmp_path):
     assert me.has_gemini_adapter(manifest)
 
 
+def test_kimi_adapter_packaging_and_digest(stage, tmp_path):
+    (stage / "bin" / "mars-kimi-adapter.exe").write_bytes(b"windows kimi")
+    folder = linux_dir(tmp_path)
+    with pytest.raises(me.Refused, match="mars-kimi-adapter does not exist"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    (folder / "mars-kimi-adapter").write_bytes(b"linux kimi")
+    provenance = folder / "PROVENANCE.json"
+    data = json.loads(provenance.read_text(encoding="utf-8"))
+    data["kimi_adapter_sha256"] = sha(b"wrong")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(me.Refused, match="Kimi adapter does not match"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    data["kimi_adapter_sha256"] = sha(b"linux kimi")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    nodes = me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    assert nodes["windows-x86_64"]["files"]["mars-kimi-adapter.exe"] == sha(b"windows kimi")
+    assert nodes["linux-x86_64"]["files"]["mars-kimi-adapter"] == sha(b"linux kimi")
+    assert me.components_of({"kimi_adapter": {}})["kimi_adapter"] == "mars"
+    manifest = tmp_path / "Cargo.toml"
+    assert not me.has_kimi_adapter(manifest)
+    manifest.write_text('[package]\nname = "mars-kimi-adapter"\n', encoding="utf-8")
+    assert me.has_kimi_adapter(manifest)
+
+
 def test_old_prototype_is_not_mistaken_for_distributable_adapter(tmp_path):
     manifest = tmp_path / "Cargo.toml"
     assert not me.has_agy_adapter(manifest)
