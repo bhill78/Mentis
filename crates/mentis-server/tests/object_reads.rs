@@ -1050,9 +1050,8 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Once a Source is declared, `/api/references` adds acquired material after the record's hits
-/// (`source_reads::find_acquired`); its answers are Python's bytes. The agent door's `find` is not
-/// this route and still forwards such a Brain.
+/// Once a Source is declared, both `/api/references` and the agent door's `find` add acquired
+/// material after the record's hits; their answers are Python's bytes.
 #[test]
 fn a_brain_with_a_source_declared_answers_references_with_python_s_bytes() {
     let (brain, world) = world();
@@ -1077,23 +1076,27 @@ fn a_brain_with_a_source_declared_answers_references_with_python_s_bytes() {
         match answered("references", &context, "/api/references", &query) {
             Reply::Answer { status: 200, body, .. } => assert_eq!(
                 Some(String::from_utf8(body).unwrap().as_str()),
-                python["body"].as_str(),
+                python["http"]["body"].as_str(),
                 "{q}"
             ),
-            other => panic!("{q}: {other:?}, Python said {python}"),
+            other => panic!("{q}: {other:?}, Python said {}", python["http"]),
         }
         let mut args = Map::new();
-        args.insert("q".to_owned(), json!(q));
+        // The HTTP oracle percent-decodes `%20`; give the agent door the same question.
+        args.insert("q".to_owned(), json!(if q == "%20" { " " } else { q }));
+        let Read::Body(got) = object_worker_reads::read(
+            "find",
+            &args,
+            &*context.record,
+            &context.window,
+            &NO_IDENTITY,
+        ) else {
+            panic!("{q}: agent find must be native once the source content path is covered")
+        };
         assert_eq!(
-            object_worker_reads::read(
-                "find",
-                &args,
-                &*context.record,
-                &context.window,
-                &NO_IDENTITY,
-            ),
-            Read::NotOwned,
-            "{q}"
+            Some(String::from_utf8(got).unwrap().as_str()),
+            python["agent"]["body"].as_str(),
+            "agent find {q}"
         );
     }
     assert!(answered_here >= 5, "too few answered: {answered_here}");

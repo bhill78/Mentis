@@ -23,6 +23,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use mentis_ops::find::{self as finding, FindAsk, Rows};
+use mentis_ops::pyjson::Py;
 use mentis_ops::python;
 use mentis_ops::stored::{Object, Stored};
 use mentis_ops::window::Window;
@@ -1068,7 +1070,7 @@ fn sources(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
 /// objects whose key or label holds the needle, then where the phrase occurs inside acquired text,
 /// each a row as Python's JSON, and the content scan's `not_searched` (`None` where no scan ran).
 #[derive(Debug)]
-pub enum Acquired {
+enum Acquired {
     Rows {
         named: Vec<Vec<u8>>,
         content: Vec<Vec<u8>>,
@@ -1079,16 +1081,138 @@ pub enum Acquired {
     Busy,
 }
 
+/// The complete `find` answer shared by the agent door and `/api/references`: record hits first,
+/// then acquired-name and acquired-content hits, with the content scan's honest coverage and
+/// pending-extraction provenance. A case Rust cannot spell exactly still forwards whole.
+pub fn find(record: &dyn RecordReader, window: &Window, class: ReadClass, ask: &FindAsk) -> Read {
+    let failed = |error: mentis_ops::OpError| {
+        if crate::pressure::under_pressure(&error) {
+            Read::Busy
+        } else if matches!(error, mentis_ops::OpError::Record(_)) {
+            Read::Unavailable
+        } else {
+            Read::NotOwned
+        }
+    };
+    let declared = match crate::pressure::patiently(crate::pressure::patience(), || {
+        finding::any_declared(record, class)
+    }) {
+        Ok(declared) => declared,
+        Err(error) => return failed(error),
+    };
+    if !declared {
+        return match crate::pressure::patiently(crate::pressure::patience(), || {
+            finding::find_in(record, class, ask, Some(window))
+        }) {
+            Ok(value) => Read::Body(value.dumps().into_bytes()),
+            Err(error) => failed(error),
+        };
+    }
+    let rows = match crate::pressure::patiently(crate::pressure::patience(), || {
+        finding::record_rows_in(record, class, ask, Some(window))
+    }) {
+        Ok(rows) => rows,
+        Err(error) => return failed(error),
+    };
+    let (mut rows, exact) = match rows {
+        Rows::Nothing(answer) => return Read::Body(answer.dumps().into_bytes()),
+        Rows::Found { rows, exact } => (rows, exact),
+    };
+    let Some(needle) = finding::needle_of(&ask.q) else {
+        return Read::NotOwned;
+    };
+    let raw = python::strip(&ask.q);
+    let (named, content, not_searched) = match find_acquired(record, window, class, &needle, raw) {
+        Acquired::Rows {
+            named,
+            content,
+            not_searched,
+        } => (named, content, not_searched),
+        Acquired::NotOwned => return Read::NotOwned,
+        Acquired::Unavailable => return Read::Unavailable,
+        Acquired::Busy => return Read::Busy,
+    };
+    for row in named.iter().chain(&content) {
+        let Some(row) = std::str::from_utf8(row)
+            .ok()
+            .and_then(mentis_ops::pyjson::loads)
+        else {
+            return Read::NotOwned;
+        };
+        rows.push(row);
+    }
+    let not_searched = match not_searched {
+        None => Py::None,
+        Some(text) => match std::str::from_utf8(&text)
+            .ok()
+            .and_then(mentis_ops::pyjson::loads)
+        {
+            Some(value) => value,
+            None => return Read::NotOwned,
+        },
+    };
+    let pending = find_pending(&not_searched);
+    Read::Body(
+        finding::answered(rows, exact, ask.limit, not_searched, pending)
+            .dumps()
+            .into_bytes(),
+    )
+}
+
+/// `worker._pending`: extraction work excluded from this answer, by payload type.
+fn find_pending(not_searched: &Py) -> Py {
+    let by_type = not_searched
+        .get("extraction")
+        .and_then(|extraction| extraction.get("extraction_pending"))
+        .cloned()
+        .unwrap_or(Py::Dict(Vec::new()));
+    let n: u64 = match &by_type {
+        Py::Dict(items) => items
+            .iter()
+            .map(|(_, count)| match count {
+                Py::Int(digits) => digits.parse().unwrap_or(0),
+                _ => 0,
+            })
+            .sum(),
+        _ => 0,
+    };
+    let mut out = mentis_ops::pyjson::dict([("extractions", Py::int(n)), ("by_type", by_type)]);
+    if n > 0 {
+        out.set(
+            "note",
+            Py::str(
+                "the text of these files is being extracted now and was not searched; ask \
+                 again shortly, or use search_sources, which waits for it a bounded time",
+            ),
+        );
+    }
+    out
+}
+
 /// `find`'s acquired hits for `needle` (lowered, without its `@`/`#`) and content hits for `raw`
 /// (the question stripped). Blocking.
-pub fn find_acquired(record: &dyn RecordReader, window: &Window, needle: &str, raw: &str) -> Acquired {
+fn find_acquired(
+    record: &dyn RecordReader,
+    window: &Window,
+    class: ReadClass,
+    needle: &str,
+    raw: &str,
+) -> Acquired {
     let answered = crate::pressure::patiently_while(
         crate::pressure::patience(),
-        || reading_as(ReadClass::Foreground, || acquired_and_content(record, window.root(), needle, raw)),
+        || {
+            reading_as(class, || {
+                acquired_and_content(record, window.root(), needle, raw)
+            })
+        },
         |answered| matches!(answered, Err(Forward::Pressure)),
     );
     match answered {
-        Ok((named, content, not_searched)) => Acquired::Rows { named, content, not_searched },
+        Ok((named, content, not_searched)) => Acquired::Rows {
+            named,
+            content,
+            not_searched,
+        },
         Err(Forward::Pressure) => Acquired::Busy,
         Err(Forward::Unreadable) => Acquired::Unavailable,
         Err(Forward::Case | Forward::Refused(_)) => Acquired::NotOwned,
