@@ -57,6 +57,23 @@ def test_recent_used_and_live_units_are_kept(tmp_path):
     assert all(r["action"] == "keep" for r in pg.plan([root], 3.0, None))   # scan failed: nothing
 
 
+def test_default_roots_exclude_general_workspace_and_evidence():
+    # Aged notes, evidence, and user folders are not made disposable by their location.
+    assert not any(pg.norm(p) == pg.norm(r"C:\Work") for p in pg.DEFAULT_ROOTS)
+    assert not any(pg.in_evidence(p) for p in pg.DEFAULT_ROOTS)
+
+
+def test_failed_process_scan_does_not_prune_file_in_scratch(tmp_path):
+    root = tmp_path / "scratch"
+    root.mkdir()
+    old = root / "old.txt"
+    old.write_text("notes")
+    t = time.time() - 20 * 86400
+    os.utime(old, (t, t))
+    assert not any(r["action"] == "prune" for r in pg.plan([root], 3.0, None))
+    assert any(r["unit"] == str(old) and r["action"] == "prune" for r in pg.plan([root], 3.0, []))
+
+
 def test_a_shared_cargo_target_is_reproducible_whole(tmp_path):
     root = tmp_path / "cargo-target"
     u = _unit(root, "old-branch", {"release/x.exe": "bin", "debug/y": "bin"})

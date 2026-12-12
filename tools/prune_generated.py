@@ -72,9 +72,12 @@ import time
 
 DEFAULT_ROOTS = [r"C:\tmp", r"C:\Work\Mentis-Test-Server", r"C:\Work\Mentis-workspace",
                  r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\Mentis-wt", r"C:\Work\MARS-wt",
-                 r"C:\Work\Mentis-env\cargo-target", r"C:\Work\evidence", r"C:\Work\Mentis-env\evidence",
+                 r"C:\Work\Mentis-env\cargo-target",
                  r"C:\Work\Mentis-env\build", r"C:\Work\Mentis-env\candidate",
-                 r"C:\Work\Mentis-env\test\workspace", r"C:\Work"]
+                 r"C:\Work\Mentis-env\test\workspace"]
+# The workspace root and evidence roots are not scratch. Their direct children can be unrelated
+# user files or the only copy of an outcome; age and a filename do not establish disposability.
+# Dedicated scratch roots above retain their existing retention and output-cleanup rules.
 #: THE RETENTION LIMIT (owner, 2026-11-28, tools/reclaim.py MAX_IDLE_DAYS): a unit inactive longer
 #: than this is removed WHOLE -- reports, screenshots and logs included. Before that, reproducible
 #: output in a unit idle for `--days` (3) is pruned early.
@@ -622,7 +625,7 @@ def plan(roots, days, procs, now=None, max_idle=MAX_IDLE_DAYS, live=(), refs=Non
                     age = (now - unit.stat().st_mtime) / 86400
                 except OSError:
                     continue
-                if (max_idle and age > max_idle and not any(norm(p) == norm(unit) for p in PERMANENT)
+                if (procs is not None and max_idle and age > max_idle and not any(norm(p) == norm(unit) for p in PERMANENT)
                         and not any(norm_cmd(str(unit)) in c for c in (procs or []))):
                     out.append({"unit": str(unit), "action": "prune", "file": True,
                                 "why": f"inactive {age:.0f} days: past the retention limit",
