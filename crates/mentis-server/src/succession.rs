@@ -83,7 +83,9 @@ fn is_work(a: &Act) -> R<bool> {
         && !asked_by_system(a)?)
 }
 
-/// Whether a request says itself that it continues `id` (`requirements.relation`).
+/// Whether whoever made a request stated that it continues `id` (`requirements.relation`). One
+/// nobody stated is filled in from the post replied to or an earlier hand-off for the same step
+/// (`source: inherited`): it says where the work came from, not that it is the same work.
 fn says_it_continues(a: &Act, id: &str) -> R<bool> {
     let routed = a.detail_get("routing")?.and_then(|r| r.get("requirements")).filter(|r| r.is_dict());
     let Some(relation) = (match routed {
@@ -92,7 +94,8 @@ fn says_it_continues(a: &Act, id: &str) -> R<bool> {
     }) else {
         return Ok(false);
     };
-    Ok(relation.get("value").and_then(Py::as_str) == Some("continues")
+    Ok(relation.get("source").and_then(Py::as_str) == Some("stated")
+        && relation.get("value").and_then(Py::as_str) == Some("continues")
         && relation
             .get("ref")
             .and_then(Py::as_list)

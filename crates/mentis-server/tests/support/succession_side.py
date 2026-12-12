@@ -81,9 +81,9 @@ def seed(root):
                            because="continues", origin=out[key])
         return new
 
-    def name(parent, of):
+    def name(parent, source="stated"):
         return {"routing": {"requirements": {"relation": {"value": "continues",
-                                                          "ref": [parent], "stated_by": of}}}}
+                                                          "ref": [parent], "source": source}}}}
 
     # S4: the trunk continued, and @Builder met a piece there: nothing says which.
     line("s4")
@@ -93,11 +93,19 @@ def seed(root):
     # The same, the piece naming the part it continues.
     line("named")
     ask("named_redo", "the part again", builder, by=coach, caused_by=again("named", "pick this up"),
-        detail={"returns_to": coach, **name(out["named_part"], coach)})
+        detail={"returns_to": coach, **name(out["named_part"])})
     act(coach, "work-delegated", out["named_again"], turn=out["named_redo_turn"],
         about=[out["named_redo"]], detail={"participant": builder})
     run("named_again", coach)
     run("named_redo", builder, met=True)
+    # Another piece of the same step, handed to the same Participant: Mentis fills in a relation
+    # nobody stated, and it is not this part.
+    line("filled")
+    ask("filled_next", "a different piece", builder, by=planner, caused_by=out["filled_plan"],
+        detail={"returns_to": planner, **name(out["filled_part"], "inherited")})
+    act(planner, "work-delegated", out["filled_plan"], turn=out["filled_next_turn"],
+        about=[out["filled_next"]], detail={"participant": builder})
+    run("filled_next", builder, met=True)
     # The same, the continuation still going.
     line("going")
     hand("going_redo", again("going", "pick this up"), coach, builder)
@@ -124,7 +132,8 @@ def seed(root):
         ask(key, f"build {key}", coach)
         run(key, coach, "interrupted")
         ask(key + "_again", "take this over", builder,
-            detail={"continues_request": out[key], "continues_as": "handed-over"})
+            detail={"continues_request": out[key], "continues_as": "handed-over",
+                    **name(out[key], "inherited")})
         run(key + "_again", builder, met=met)
 
     # The server died during these runs: nothing ended them. One was continued before this server

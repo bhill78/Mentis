@@ -111,7 +111,7 @@ fn work_somebody_went_on_with_is_not_run_again() {
     }
     // Nobody went on with it; the trunk was continued for something else; another agent remarked on
     // it; or the follow-up came while it still ran: recovered as before.
-    for stopped in ["alone_part", "aside_part", "remark_part", "died_followed"] {
+    for stopped in ["alone_part", "aside_part", "filled_part", "remark_part", "died_followed"] {
         assert_eq!(action(stopped), Some("relaunch"), "{stopped}: {did:?}");
     }
     // The stopped work itself is closed by none of this.
