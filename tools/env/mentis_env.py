@@ -976,7 +976,7 @@ COMPONENT_SOURCE = {"front": "mentis", "launcher": "mentis", "mars": "mars"}
 #: Built with the front but optional in a release: a release without it gives runs the
 #: Python bridge (`core.service.rust_bridge`), as every release before M3 did.
 OPTIONAL_BINARIES = {"mcp": "mentis-mcp.exe"}
-MARS_ADAPTER_BINARIES = {"agy_adapter": "agy-adapter.exe"}
+MARS_ADAPTER_BINARIES = {"agy_adapter": "agy-adapter.exe", "gemini_adapter": "mars-gemini-adapter.exe"}
 
 
 def has_agy_adapter(manifest: pathlib.Path) -> bool:
@@ -986,6 +986,14 @@ def has_agy_adapter(manifest: pathlib.Path) -> bool:
     data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     return (data.get("package", {}).get("name") == "agy-adapter"
             or any(entry.get("name") == "agy-adapter" for entry in data.get("bin", [])))
+
+
+def has_gemini_adapter(manifest: pathlib.Path) -> bool:
+    if not manifest.is_file():
+        return False
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    return (data.get("package", {}).get("name") == "mars-gemini-adapter"
+            or any(entry.get("name") == "mars-gemini-adapter" for entry in data.get("bin", [])))
 
 
 def components_of(comps: dict) -> dict:
@@ -1646,6 +1654,13 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
                 run([cargo, "build", "--release", "--locked", "--manifest-path", str(adapter_manifest),
                      "--bin", "agy-adapter"], cwd=work / "src", env=env, timeout=7200)
                 files["agy_adapter"] = adapter_name
+            gemini_manifest = work / "src" / "adapters" / "gemini" / "Cargo.toml"
+            if a.component == "mars" and has_gemini_adapter(gemini_manifest):
+                adapter_name = MARS_ADAPTER_BINARIES["gemini_adapter"]
+                (target / "release" / adapter_name).unlink(missing_ok=True)
+                run([cargo, "build", "--release", "--locked", "--manifest-path", str(gemini_manifest),
+                     "--bin", "mars-gemini-adapter"], cwd=work / "src", env=env, timeout=7200)
+                files["gemini_adapter"] = adapter_name
             for name in files.values():
                 needs = vc_runtime_imports(target / "release" / name)
                 if needs:
@@ -1671,7 +1686,10 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
                     "component": comp, "file": name, "repository": str(src["repo"]), "commit": commit,
                     "how": (f"built by this tool: git archive {commit}; cargo build --release --locked "
                             "--manifest-path examples/agy-adapter/Cargo.toml --bin agy-adapter"
-                            if comp == "agy_adapter" else how),
+                            if comp == "agy_adapter" else
+                            f"built by this tool: git archive {commit}; cargo build --release --locked "
+                            "--manifest-path adapters/gemini/Cargo.toml --bin mars-gemini-adapter"
+                            if comp == "gemini_adapter" else how),
                     "cargo": run([cargo, "--version"]).stdout.strip(), "at": now(),
                     **({"inputs": inputs[comp]} if inputs.get(comp) else {})}
             write_json(stage / "PROVENANCE.json", {"commit": commit, "source_commit": commit, "files": entries})
@@ -1774,7 +1792,8 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
                           "has none on record")
         return nodes
     adapter_file = "agy-adapter.exe" if OWN_PLATFORM.startswith("windows-") else "agy-adapter"
-    own = {name: sha_file(stage / "bin" / name) for name in [*_node_names(OWN_PLATFORM), adapter_file]
+    gemini_file = "mars-gemini-adapter.exe" if OWN_PLATFORM.startswith("windows-") else "mars-gemini-adapter"
+    own = {name: sha_file(stage / "bin" / name) for name in [*_node_names(OWN_PLATFORM), adapter_file, gemini_file]
            if (stage / "bin" / name).is_file()}
     if "mentis-server.exe" in own:
         nodes[OWN_PLATFORM] = {"commit": front_commit, "mars_commit": mars_commit, "dir": "bin",
@@ -1792,7 +1811,8 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
     for platform, folder in named.items():
         server, mars, mcp = _node_names(platform)
         adapter = "agy-adapter.exe" if platform.startswith("windows-") else "agy-adapter"
-        required = (server, mars, "PROVENANCE.json", adapter) if adapter_file in own else (server, mars, "PROVENANCE.json")
+        gemini = "mars-gemini-adapter.exe" if platform.startswith("windows-") else "mars-gemini-adapter"
+        required = (server, mars, "PROVENANCE.json") + ((adapter,) if adapter_file in own else ()) + ((gemini,) if gemini_file in own else ())
         for need in required:
             if not (folder / need).is_file():
                 raise Refused(f"--node-from {platform}: {folder / need} does not exist")
@@ -1809,18 +1829,25 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
                     or not (folder / adapter).is_file()
                     or sha_file(folder / adapter) != adapter_digest.lower()):
                 raise Refused(f"--node-from {platform}: Agy adapter does not match its stated SHA-256")
+        gemini_digest = prov.get("gemini_adapter_sha256")
+        if gemini_digest is not None:
+            if (not isinstance(gemini_digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", gemini_digest)
+                    or not (folder / gemini).is_file() or sha_file(folder / gemini) != gemini_digest.lower()):
+                raise Refused(f"--node-from {platform}: Gemini adapter does not match its stated SHA-256")
         if front_commit.encode() not in (folder / server).read_bytes():
             raise Refused(f"--node-from {platform}: {server} does not embed commit {front_commit} "
                           f"(a build from that commit does): it was built from something else")
         target = stage / "nodes" / platform
         target.mkdir(parents=True, exist_ok=True)
         files = {}
-        for name in (server, mars, mcp, adapter):
+        for name in (server, mars, mcp, adapter, gemini):
             if (folder / name).is_file():
                 shutil.copy2(folder / name, target / name)
                 files[name] = sha_file(target / name)
                 if name == adapter and adapter_digest is not None and files[name] != adapter_digest.lower():
                     raise Refused(f"--node-from {platform}: copied Agy adapter does not match its stated SHA-256")
+                if name == gemini and gemini_digest is not None and files[name] != gemini_digest.lower():
+                    raise Refused(f"--node-from {platform}: copied Gemini adapter does not match its stated SHA-256")
         nodes[platform] = {"commit": front_commit, "mars_commit": mars_commit,
                            "dir": f"nodes/{platform}", "files": files,
                            "how": prov.get("how") or "given with --node-from",
@@ -1834,7 +1861,8 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
         source = base_dir / str(entry.get("dir") or "")
         files = entry.get("files") or {}
         adapter = "agy-adapter.exe" if platform.startswith("windows-") else "agy-adapter"
-        if adapter_file in own and adapter not in files:
+        gemini = "mars-gemini-adapter.exe" if platform.startswith("windows-") else "mars-gemini-adapter"
+        if (adapter_file in own and adapter not in files) or (gemini_file in own and gemini not in files):
             continue
         if not files or any(not (source / n).is_file() or sha_file(source / n) != d
                             for n, d in files.items()):

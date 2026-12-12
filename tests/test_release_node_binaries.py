@@ -67,6 +67,30 @@ def test_optional_agy_adapter_is_packaged_and_hashed_on_both_platforms(stage, tm
     assert "agy_adapter" not in me.components_of({})
 
 
+def test_gemini_adapter_packaging_and_digest(stage, tmp_path):
+    (stage / "bin" / "mars-gemini-adapter.exe").write_bytes(b"windows gemini")
+    folder = linux_dir(tmp_path)
+    with pytest.raises(me.Refused, match="mars-gemini-adapter does not exist"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    (folder / "mars-gemini-adapter").write_bytes(b"linux gemini")
+    provenance = folder / "PROVENANCE.json"
+    data = json.loads(provenance.read_text(encoding="utf-8"))
+    data["gemini_adapter_sha256"] = sha(b"wrong")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(me.Refused, match="Gemini adapter does not match"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    data["gemini_adapter_sha256"] = sha(b"linux gemini")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    nodes = me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    assert nodes["windows-x86_64"]["files"]["mars-gemini-adapter.exe"] == sha(b"windows gemini")
+    assert nodes["linux-x86_64"]["files"]["mars-gemini-adapter"] == sha(b"linux gemini")
+    assert me.components_of({"gemini_adapter": {}})["gemini_adapter"] == "mars"
+    manifest = tmp_path / "Cargo.toml"
+    assert not me.has_gemini_adapter(manifest)
+    manifest.write_text('[package]\nname = "mars-gemini-adapter"\n', encoding="utf-8")
+    assert me.has_gemini_adapter(manifest)
+
+
 def test_old_prototype_is_not_mistaken_for_distributable_adapter(tmp_path):
     manifest = tmp_path / "Cargo.toml"
     assert not me.has_agy_adapter(manifest)
