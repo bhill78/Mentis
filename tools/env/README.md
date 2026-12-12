@@ -181,6 +181,18 @@ reuses only crates none of whose files changed; the archive's commit times are n
 older commit built after a newer one is rebuilt. The binaries are removed from the target dir
 first. One build of a component at a time; `--cold` builds in a throwaway dir as before.
 
+When the archived MARS commit declares the `agy-adapter` binary, its separate Cargo package is
+built with the same commit and cache, recorded as its own MARS-sourced component and placed
+beside `mars.exe`. Older prototype-only commits remain unchanged. A supplied linked-node package
+must contain its platform's `agy-adapter` when the release carries the Windows adapter; its bytes
+are recorded in the node manifest. If `PROVENANCE.json` supplies `agy_adapter_sha256`, packaging
+also verifies that digest before copying. The node package's stated MARS commit is an operator
+provenance assertion for both binaries, not independent proof of their build source. The node
+updater verifies each offered file against its release-manifest digest before installation.
+Packaging does not register an adapter or switch a node. The
+existing node updater is keyed to the front commit, so a MARS-only release does not establish
+that a linked node has received these files.
+
 **Failure.** Nothing reports success for a partial deployment. `production` and `promote` end
 non-zero and print the eight conditions with what is missing; each attempt is appended to
 `<root>\lifecycle\<id>.json`. Source history is never rolled back, runs are never interrupted,

@@ -58,6 +58,7 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import tomllib
 import stat
 import subprocess
 import sys
@@ -975,12 +976,23 @@ COMPONENT_SOURCE = {"front": "mentis", "launcher": "mentis", "mars": "mars"}
 #: Built with the front but optional in a release: a release without it gives runs the
 #: Python bridge (`core.service.rust_bridge`), as every release before M3 did.
 OPTIONAL_BINARIES = {"mcp": "mentis-mcp.exe"}
+MARS_ADAPTER_BINARIES = {"agy_adapter": "agy-adapter.exe"}
+
+
+def has_agy_adapter(manifest: pathlib.Path) -> bool:
+    """Old commits may contain the experimental prototype, not the distributable bin."""
+    if not manifest.is_file():
+        return False
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    return (data.get("package", {}).get("name") == "agy-adapter"
+            or any(entry.get("name") == "agy-adapter" for entry in data.get("bin", [])))
 
 
 def components_of(comps: dict) -> dict:
     """{component: source} for what a release holds: the required ones, and each optional
     one it carries, which is then held to the same provenance rules."""
-    return {**COMPONENT_SOURCE, **{c: "mentis" for c in OPTIONAL_BINARIES if c in comps}}
+    return {**COMPONENT_SOURCE, **{c: "mentis" for c in OPTIONAL_BINARIES if c in comps},
+            **{c: "mars" for c in MARS_ADAPTER_BINARIES if c in comps}}
 
 _REMOTE_SEEN: dict = {}
 
@@ -1624,7 +1636,17 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
             env = {**os.environ, "CARGO_TARGET_DIR": str(target), "MENTIS_BUILD_COMMIT": commit}
             run([cargo, "build", "--release", "--locked", "-p", spec["package"]],
                 cwd=work / "src" / spec["dir"], env=env, timeout=7200)
-            for name in spec["files"].values():
+            files = dict(spec["files"])
+            adapter_manifest = work / "src" / "examples" / "agy-adapter" / "Cargo.toml"
+            if a.component == "mars" and has_agy_adapter(adapter_manifest):
+                # The independent adapter has its own Cargo workspace, but shares the
+                # existing release cache and is archived from the same pinned commit.
+                adapter_name = MARS_ADAPTER_BINARIES["agy_adapter"]
+                (target / "release" / adapter_name).unlink(missing_ok=True)
+                run([cargo, "build", "--release", "--locked", "--manifest-path", str(adapter_manifest),
+                     "--bin", "agy-adapter"], cwd=work / "src", env=env, timeout=7200)
+                files["agy_adapter"] = adapter_name
+            for name in files.values():
                 needs = vc_runtime_imports(target / "release" / name)
                 if needs:
                     raise Refused(
@@ -1640,14 +1662,17 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
             # WHAT EACH BINARY WAS BUILT FROM (Cargo's dep-info): lets a later commit that changes
             # none of these files (nor a manifest or build script) take this binary as its own
             inputs = {}
-            for comp, name in spec["files"].items():
+            for comp, name in files.items():
                 d = target / "release" / (name[:-4] + ".d" if name.endswith(".exe") else name + ".d")
                 inputs[comp] = _dep_info_inputs(d, work / "src")
-            for comp, name in spec["files"].items():
+            for comp, name in files.items():
                 shutil.copy2(target / "release" / name, stage / name)
                 entries[sha_file(stage / name)] = {
                     "component": comp, "file": name, "repository": str(src["repo"]), "commit": commit,
-                    "how": how, "cargo": run([cargo, "--version"]).stdout.strip(), "at": now(),
+                    "how": (f"built by this tool: git archive {commit}; cargo build --release --locked "
+                            "--manifest-path examples/agy-adapter/Cargo.toml --bin agy-adapter"
+                            if comp == "agy_adapter" else how),
+                    "cargo": run([cargo, "--version"]).stdout.strip(), "at": now(),
                     **({"inputs": inputs[comp]} if inputs.get(comp) else {})}
             write_json(stage / "PROVENANCE.json", {"commit": commit, "source_commit": commit, "files": entries})
             known = binaries(cfg)
@@ -1748,7 +1773,8 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
             raise Refused("node binaries need the front's source commit, and this release's front "
                           "has none on record")
         return nodes
-    own = {name: sha_file(stage / "bin" / name) for name in _node_names(OWN_PLATFORM)
+    adapter_file = "agy-adapter.exe" if OWN_PLATFORM.startswith("windows-") else "agy-adapter"
+    own = {name: sha_file(stage / "bin" / name) for name in [*_node_names(OWN_PLATFORM), adapter_file]
            if (stage / "bin" / name).is_file()}
     if "mentis-server.exe" in own:
         nodes[OWN_PLATFORM] = {"commit": front_commit, "mars_commit": mars_commit, "dir": "bin",
@@ -1765,7 +1791,9 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
         named[platform] = pathlib.Path(folder)
     for platform, folder in named.items():
         server, mars, mcp = _node_names(platform)
-        for need in (server, mars, "PROVENANCE.json"):
+        adapter = "agy-adapter.exe" if platform.startswith("windows-") else "agy-adapter"
+        required = (server, mars, "PROVENANCE.json", adapter) if adapter_file in own else (server, mars, "PROVENANCE.json")
+        for need in required:
             if not (folder / need).is_file():
                 raise Refused(f"--node-from {platform}: {folder / need} does not exist")
         prov = read_json(folder / "PROVENANCE.json") or {}
@@ -1775,21 +1803,29 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
         if prov.get("mars_commit") != mars_commit:
             raise Refused(f"--node-from {platform}: its PROVENANCE.json says MARS "
                           f"{prov.get('mars_commit')!r}, but this release's MARS is {mars_commit}")
+        adapter_digest = prov.get("agy_adapter_sha256")
+        if adapter_digest is not None:
+            if (not isinstance(adapter_digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", adapter_digest)
+                    or not (folder / adapter).is_file()
+                    or sha_file(folder / adapter) != adapter_digest.lower()):
+                raise Refused(f"--node-from {platform}: Agy adapter does not match its stated SHA-256")
         if front_commit.encode() not in (folder / server).read_bytes():
             raise Refused(f"--node-from {platform}: {server} does not embed commit {front_commit} "
                           f"(a build from that commit does): it was built from something else")
         target = stage / "nodes" / platform
         target.mkdir(parents=True, exist_ok=True)
         files = {}
-        for name in (server, mars, mcp):
+        for name in (server, mars, mcp, adapter):
             if (folder / name).is_file():
                 shutil.copy2(folder / name, target / name)
                 files[name] = sha_file(target / name)
+                if name == adapter and adapter_digest is not None and files[name] != adapter_digest.lower():
+                    raise Refused(f"--node-from {platform}: copied Agy adapter does not match its stated SHA-256")
         nodes[platform] = {"commit": front_commit, "mars_commit": mars_commit,
                            "dir": f"nodes/{platform}", "files": files,
                            "how": prov.get("how") or "given with --node-from",
-                           "checked": "the server binary embeds the commit; MARS and the bridge "
-                                      "by PROVENANCE.json and digest"}
+                           "checked": "the server binary embeds the commit; other binaries' source commits "
+                                      "are PROVENANCE.json assertions, and copied bytes are digested"}
     for platform, entry in ((base_doc or {}).get("nodes") or {}).items():
         if platform in nodes or platform == OWN_PLATFORM or not base_dir:
             continue
@@ -1797,6 +1833,9 @@ def node_binaries(stage: pathlib.Path, front_commit, mars_commit, given, base_di
             continue
         source = base_dir / str(entry.get("dir") or "")
         files = entry.get("files") or {}
+        adapter = "agy-adapter.exe" if platform.startswith("windows-") else "agy-adapter"
+        if adapter_file in own and adapter not in files:
+            continue
         if not files or any(not (source / n).is_file() or sha_file(source / n) != d
                             for n, d in files.items()):
             continue
@@ -1912,6 +1951,10 @@ def cmd_build(cfg: Config, a) -> int:
         for name in optional.values():
             shutil.copy2(front_from / name, bindir / name)
         shutil.copy2(mars_from, bindir / "mars.exe")
+        adapters = {comp: name for comp, name in MARS_ADAPTER_BINARIES.items()
+                    if (mars_from.parent / name).is_file()}
+        for name in adapters.values():
+            shutil.copy2(mars_from.parent / name, bindir / name)
         front_prov = (read_json(front_from / "PROVENANCE.json")
                       or read_json(front_from / "FRONT-PROVENANCE.json") or {})
         mars_prov = (read_json(mars_from.parent / "PROVENANCE.json")
@@ -1925,15 +1968,18 @@ def cmd_build(cfg: Config, a) -> int:
         known = binaries(cfg)
         named = {}
         for comp, name in (("front", "mentis-server.exe"), ("launcher", "mentis-launch.exe"),
-                           ("mars", "mars.exe"), *optional.items()):
+                           ("mars", "mars.exe"), *optional.items(), *adapters.items()):
             entry = known.get(sha_file(bindir / name))
             if not entry or entry.get("component") != comp:
                 raise Refused(
                     f"{name} ({sha_file(bindir / name)[:12]}) is not a binary this tool knows the source "
                     f"commit of: a release names the exact commit of everything in it. Build it with "
-                    f"`build-binaries --component {'mars' if comp == 'mars' else 'front'} --commit C` and "
+                    f"`build-binaries --component {'mars' if comp == 'mars' or comp in MARS_ADAPTER_BINARIES else 'front'} --commit C` and "
                     f"pass --front-from / --mars-from, or have the owner attest it (`attest-binary`)")
             named[comp] = entry
+        for comp in adapters:
+            if named[comp].get("commit") != named["mars"].get("commit"):
+                raise Refused(f"{comp} was not built from this release's MARS commit")
         front_src = named["front"]["commit"]
         same = None
         if front_src:
@@ -1967,6 +2013,9 @@ def cmd_build(cfg: Config, a) -> int:
             "route_table": {"sha256": sha_file(stage / "route-table.json")},
         }
         for comp, name in optional.items():
+            components[comp] = {"sha256": sha_file(bindir / name),
+                                "source_commit": named[comp]["commit"], "how": named[comp]["how"]}
+        for comp, name in adapters.items():
             components[comp] = {"sha256": sha_file(bindir / name),
                                 "source_commit": named[comp]["commit"], "how": named[comp]["how"]}
         key = "|".join(str(components[c].get("digest") or components[c].get("sha256"))

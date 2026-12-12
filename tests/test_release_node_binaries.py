@@ -55,6 +55,69 @@ def test_the_own_platform_is_the_releases_bin_and_another_is_copied_with_its_dig
     assert "PROVENANCE.json" not in linux["files"]
 
 
+def test_optional_agy_adapter_is_packaged_and_hashed_on_both_platforms(stage, tmp_path):
+    (stage / "bin" / "agy-adapter.exe").write_bytes(b"windows adapter")
+    folder = linux_dir(tmp_path)
+    (folder / "agy-adapter").write_bytes(b"linux adapter")
+    nodes = me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    assert nodes["windows-x86_64"]["files"]["agy-adapter.exe"] == sha(b"windows adapter")
+    assert nodes["linux-x86_64"]["files"]["agy-adapter"] == sha(b"linux adapter")
+    assert (stage / "nodes" / "linux-x86_64" / "agy-adapter").read_bytes() == b"linux adapter"
+    assert me.components_of({"agy_adapter": {}})["agy_adapter"] == "mars"
+    assert "agy_adapter" not in me.components_of({})
+
+
+def test_old_prototype_is_not_mistaken_for_distributable_adapter(tmp_path):
+    manifest = tmp_path / "Cargo.toml"
+    assert not me.has_agy_adapter(manifest)
+    manifest.write_text('[package]\nname = "mars-agy-adapter-prototype"\n', encoding="utf-8")
+    assert not me.has_agy_adapter(manifest)
+    manifest.write_text('[package]\nname = "agy-adapter"\n', encoding="utf-8")
+    assert me.has_agy_adapter(manifest)
+    manifest.write_text('[package]\nname = "other"\n[[bin]]\nname = "agy-adapter"\n', encoding="utf-8")
+    assert me.has_agy_adapter(manifest)
+
+
+def test_node_package_cannot_omit_an_adapter_present_in_the_release(stage, tmp_path):
+    (stage / "bin" / "agy-adapter.exe").write_bytes(b"windows adapter")
+    folder = linux_dir(tmp_path)
+    with pytest.raises(me.Refused, match="agy-adapter does not exist"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+
+
+def test_stated_adapter_digest_is_checked_before_packaging(stage, tmp_path):
+    folder = linux_dir(tmp_path)
+    (folder / "agy-adapter").write_bytes(b"adapter")
+    provenance = folder / "PROVENANCE.json"
+    data = json.loads(provenance.read_text(encoding="utf-8"))
+    data["agy_adapter_sha256"] = sha(b"wrong")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(me.Refused, match="does not match its stated SHA-256"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    data["agy_adapter_sha256"] = sha(b"adapter")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    nodes = me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+    assert nodes["linux-x86_64"]["files"]["agy-adapter"] == sha(b"adapter")
+
+
+def test_stated_adapter_digest_is_checked_again_after_copy(stage, tmp_path, monkeypatch):
+    folder = linux_dir(tmp_path)
+    (folder / "agy-adapter").write_bytes(b"adapter")
+    provenance = folder / "PROVENANCE.json"
+    data = json.loads(provenance.read_text(encoding="utf-8"))
+    data["agy_adapter_sha256"] = sha(b"adapter")
+    provenance.write_text(json.dumps(data), encoding="utf-8")
+    copy = me.shutil.copy2
+    def changed_copy(source, target):
+        result = copy(source, target)
+        if pathlib.Path(target).name == "agy-adapter":
+            pathlib.Path(target).write_bytes(b"changed")
+        return result
+    monkeypatch.setattr(me.shutil, "copy2", changed_copy)
+    with pytest.raises(me.Refused, match="copied Agy adapter does not match"):
+        me.node_binaries(stage, FRONT, MARS, [f"linux-x86_64={folder}"])
+
+
 @pytest.mark.parametrize("kw, words", [
     ({"commit": "c" * 40}, "says commit"),
     ({"mars": "d" * 40}, "says MARS"),
