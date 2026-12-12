@@ -439,6 +439,33 @@ impl RecordReader for Stuck {
     }
 }
 
+/// A foreground position read refused because every reader is in use is native pressure. It must
+/// not become a second, Python work projection on the compatibility path.
+struct Saturated;
+
+impl RecordReader for Saturated {
+    fn read_scope(&self, _class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        Err(RecordError::Busy { class: "foreground" })
+    }
+
+    fn corpus_id(&self) -> &str {
+        "saturated"
+    }
+}
+
+#[test]
+fn work_overview_reader_saturation_is_busy_not_a_python_fallback() {
+    assert_eq!(
+        mentis_server::work_overview_op::read(
+            &serde_json::Map::new(),
+            &Saturated,
+            &CurrentWork::new(),
+            std::path::Path::new("unused"),
+        ),
+        mentis_server::worker_reads::Read::Busy,
+    );
+}
+
 /// `"failed"`'s words are each side's own error text.
 fn unworded(body: &str) -> String {
     let key = "\"failed\": \"";

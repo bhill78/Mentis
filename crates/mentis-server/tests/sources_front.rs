@@ -7,11 +7,15 @@
 //! here at all: the upstream is a closed port, so anything forwarded would fail.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use mentis_record::{Flow, ReadClass};
+use mentis_ops::window::Window;
+use mentis_record::{Brain, BrainOpener, Flow, ReadClass, RecordReader};
 use mentis_server::front::{self, Config};
-use serde_json::{Value, json};
+use mentis_server::object_worker_reads::{self, ReadIdentity};
+use mentis_server::worker_reads::Read;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -425,6 +429,35 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     assert_eq!(content.len(), 2, "{inside}");
     assert_eq!(inside["not_searched"]["unreadable"], 0, "{inside}");
     assert_eq!(inside["pending"]["extractions"], 0, "{inside}");
+
+    // Several native CLI readers can compose the same complete answer concurrently. This covers
+    // the acquired content, completeness accounting and provenance rows, not only record hits.
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
+    let window = Arc::new(Window::new(&root, &dir.join("dist")));
+    let expected = inside.clone();
+    std::thread::scope(|threads| {
+        for lane in 0..4 {
+            let record = Arc::clone(&record);
+            let window = Arc::clone(&window);
+            let expected = expected.clone();
+            threads.spawn(move || {
+                let args = Map::from_iter([("q".to_owned(), json!("prune"))]);
+                for attempt in 0..3 {
+                    let Read::Body(body) = object_worker_reads::read(
+                        "find",
+                        &args,
+                        &*record,
+                        &window,
+                        &ReadIdentity { execution: None },
+                    ) else {
+                        panic!("native find lane {lane}, attempt {attempt} did not answer")
+                    };
+                    let got: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(got, expected, "native find lane {lane}, attempt {attempt}");
+                }
+            });
+        }
+    });
     let nothing = get(address, "/api/references?q=zzz-nowhere").await;
     assert_eq!(nothing["matched"], 0, "{nothing}");
 

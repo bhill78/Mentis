@@ -333,12 +333,16 @@ def declare(brain):
 
 
 def declared_references(brain):
-    """`/api/references` on a Brain with a Source declared: Python's bytes for each question."""
+    """HTTP and agent `find` on a Brain with a Source declared: Python's bytes."""
     corpus, cv = python_side._open(brain)
     surface = worker.Surface(brain, corpus=corpus)
     out = {}
     for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such", "%20", "budget"]:
-        out[q] = _references(surface, f"q={q}")
+        agent_q = " " if q == "%20" else q
+        out[q] = {
+            "http": _references(surface, f"q={q}"),
+            "agent": _worker(surface, corpus, "find", {"q": agent_q}),
+        }
     print(json.dumps(out))
     corpus.close()
 

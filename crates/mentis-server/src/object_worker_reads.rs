@@ -6,7 +6,7 @@
 //! agent lane's patience (`crate::pressure`) and then answered `503`. A record Rust can't read forwards
 //! (availability), and so does whatever Python coerces (compatibility).
 
-use mentis_ops::find::{FindAsk, find_in};
+use mentis_ops::find::FindAsk;
 use mentis_ops::pyjson::Py;
 use mentis_ops::python::PythonInt;
 use mentis_ops::recall::{Place, RecallArgs, recall};
@@ -151,7 +151,6 @@ fn answered(
     identity: &ReadIdentity,
 ) -> Result<Py, OpError> {
     match op {
-        "find" => find_in(record, ReadClass::Agent, &find_args(args)?, Some(window)),
         "check_rendering" => check_rendering(
             args,
             window,
@@ -175,6 +174,13 @@ pub fn read(
     window: &Window,
     identity: &ReadIdentity,
 ) -> Read {
+    if op == "find" {
+        let asked = match find_args(args) {
+            Ok(asked) => asked,
+            Err(_) => return Read::NotOwned,
+        };
+        return crate::source_reads::find(record, window, ReadClass::Agent, &asked);
+    }
     let got = crate::pressure::patiently(crate::pressure::patience(), || {
         answered(op, args, record, window, identity)
     });

@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use mentis_ops::current_work::{CurrentWork, Model, WAIT};
+use mentis_ops::current_work::{CurrentWork, Model, NotCurrent, WAIT};
 use mentis_ops::python;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::{ReadClass, RecordReader};
@@ -215,7 +215,16 @@ pub fn read(
     }
     let items = match got {
         Ok(Some(items)) => items,
-        _ => return Read::NotOwned,
+        // A saturated reader pool or a keeper that has not caught up is transient native
+        // pressure. Forwarding it makes Python repeat the expensive projection on the same
+        // request and can occupy another lane; keep the retry at the native door instead.
+        Err(NotCurrent::NotReady | NotCurrent::Behind { .. } | NotCurrent::Unchecked(_)) => {
+            return Read::Busy;
+        }
+        // A failed model or record-position read is availability, not Python serialization.
+        Err(NotCurrent::Failed(_)) => return Read::Unavailable,
+        // An item whose server-only run observation cannot be projected remains compatibility.
+        Ok(None) => return Read::NotOwned,
     };
     let mut counts: Vec<(String, Py)> = GROUPS.iter().map(|g| (g.to_string(), Py::int(0))).collect();
     let mut stage_counts: Vec<(String, i64)> = STAGES.iter().map(|s| (s.to_string(), 0)).collect();
