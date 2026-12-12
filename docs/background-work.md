@@ -220,6 +220,19 @@ spent rediscovering that it still waits.
 - **What it may not do**: decide scope, change a Workflow, grants or coordination,
   override an owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the
   window except to report/cancel a stale process-owned run. It never writes governance.
+- **Work somebody already went on with** (`succession.rs`, roadmap E13): before continuing stopped
+  work by itself the pass reads what the owner, or whoever asked for it, recorded as continuing it
+  or the work it was handed out under, since it stopped. Taken over (continued to the same carrier;
+  met by the Participant it was handed to; or, for a part, met by its carrier under the
+  continuation): recorded `action: left` with `continued_by`, not run again. Still going: nothing is
+  recorded, and the next pass reads it again. Ended with nothing saying this part was done: asked,
+  not run twice. No Work is closed by any of it, and anybody may still continue the work by hand.
+- **Questions whose premise ended**: a pass first lapses (`expectation-met`, `lapsed.reason:
+  premise-ended`) the system's own open questions -- stopped work, an ended contract, a suspension --
+  when the work was met, withdrawn, stopped by the owner, ran again, returned, was taken over, or no
+  longer waits. It reads the work asked about by the newest 200 acts of each kind. A run's end does
+  the same for the work above it (`dependency::after_end`), so a question closes then rather than at
+  the next pass. Questions agents or the owner asked are never touched.
 - **Tests**: `tests/supervision.rs` (`the_liveness_pass_keeps_to_its_bounds`: one pass acts on at
   most 5, a stall is acted on once, no request is continued more than twice over ten passes, off
   means nothing is read or written; `a_run_this_process_holds_or_began_is_never_abandoned`;

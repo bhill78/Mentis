@@ -417,8 +417,9 @@ function Closed({ e, post, fresh }: { e: D.Ask; post: D.PostHead | null; fresh?:
           </span>
         </div>
         <p className="rb-dec-why">
-          The run that asked can no longer take an answer, so nothing you choose here would reach it.
-          Nothing was allowed by this question; the question stays in the record, unchanged.
+          {l.reason === 'premise-ended'
+            ? 'What it asked about has changed since, so there is nothing left to decide here. No answer was recorded for you; the question stays in the record, unchanged.'
+            : 'The run that asked can no longer take an answer, so nothing you choose here would reach it. Nothing was allowed by this question; the question stays in the record, unchanged.'}
         </p>
       </div>
     )

@@ -25,6 +25,10 @@ const EXPECTATION: &str = "expectation-recorded";
 const ASSIGNED: &str = "expectation-assigned";
 const DELEGATED: &str = "work-delegated";
 
+/// `continues_as`: a reply put to a Participant who does not carry the request it continues, or
+/// whose continuation carries nothing of it but what was said (`agent_post_reply`).
+pub(crate) const HANDED_OVER: &str = "handed-over";
+
 /// How a request reached the one above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Via {
@@ -469,9 +473,19 @@ pub(crate) fn items(rec: &mut Rec<'_, '_>, lineage: &Lineage) -> R<Vec<Item>> {
 /// not accessible to it; `None` when every one is. A-6: called again on every continuation.
 /// A required item that could not be checked is not accessible.
 pub(crate) fn required_refusal(rec: &mut Rec<'_, '_>, request: &str) -> R<Option<String>> {
-    let Some(lineage) = lineage(rec, request)? else {
+    let Some(mut lineage) = lineage(rec, request)? else {
         return Ok(None);
     };
+    // What was required of somebody else's assignment is told with whether this run can read it;
+    // only what this line of work was itself handed stops its run (a hand-over starts a line).
+    let mut kept = 0;
+    for node in &lineage.nodes {
+        kept += 1;
+        if node.act.detail_get("continues_as")?.and_then(Py::as_str) == Some(HANDED_OVER) {
+            break;
+        }
+    }
+    lineage.nodes.truncate(kept);
     let missing: Vec<String> = items(rec, &lineage)?
         .into_iter()
         .filter(|i| i.required && i.accessible != Some(true))

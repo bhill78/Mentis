@@ -951,6 +951,9 @@ fn supervise_with(
 ) {
     match crate::supervision::pass(&writer, &launch.root, epoch(), started, &held, &fresh) {
         Ok(done) => {
+            if done.lapsed > 0 {
+                say(&format!("liveness pass: {} question(s) no longer asked", done.lapsed));
+            }
             if done.acted > 0 {
                 say(&format!(
                     "liveness pass: read {}, {} act(s), {} continued, {} question(s) to agents",

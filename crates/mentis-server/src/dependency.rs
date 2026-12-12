@@ -985,7 +985,8 @@ pub struct AfterEnd {
 
 /// A RUN OF `ended` ENDED: (1) if it newly suspended on a dependency, its coordinator is asked
 /// once per declared wait; (2) if a continuation contract is in force, it is continued once or the
-/// contract ends. One writer transaction; nothing here waits or repeats.
+/// contract ends; (3) the system's questions it made moot lapse (`succession`). One writer
+/// transaction; nothing here waits or repeats.
 pub fn after_end(
     writer: &mentis_record::write::Writer,
     root: &std::path::Path,
@@ -1002,6 +1003,9 @@ pub fn after_end(
                 out.dispatch.push(routed);
             }
             let (go, ask) = continue_bounded(&mut rec, &ended, now, &mut *new_id).map_err(write_error)?;
+            // (3) The system's own questions about this work, or the work it continues or is part
+            // of, whose premise this run ended.
+            crate::succession::settle_line(&mut rec, &ended, now, &mut *new_id).map_err(write_error)?;
             out.continue_after = go;
             out.dispatch.extend(ask);
             Ok(out)

@@ -64,6 +64,11 @@ def route(kind, ref) -> str:
     return f"`read_artifact` ref={ref}"
 
 
+#: `continues_as`: a reply put to a Participant who does not carry the request
+#: it continues, or whose continuation carries nothing of it but what was said.
+HANDED_OVER = "handed-over"
+
+
 def edge_of(cv, exp) -> dict | None:
     """The active edge upward of one request (A-2): `{"to", "via", "source"}`,
     `source` being the act that carries what the assignment said."""
@@ -279,6 +284,13 @@ def required_refusal(cv, corpus, request) -> str | None:
     lin = lineage(cv, request)
     if lin is None:
         return None
+    # What was required of somebody else's assignment is told with whether this
+    # run can read it; only what this line of work was itself handed stops its
+    # run (a hand-over, `continues_as`, starts a line).
+    own = next((n for n, node in enumerate(lin["nodes"], 1)
+                if (node["act"].get("detail") or {}).get("continues_as")
+                == HANDED_OVER), len(lin["nodes"]))
+    lin = {**lin, "nodes": lin["nodes"][:own]}
     missing = [f"{i['id']} ({i['kind']}, required for {i['request']}): "
                f"{i['why_not'] or 'it could not be checked'}"
                for i in items(cv, corpus, lin)

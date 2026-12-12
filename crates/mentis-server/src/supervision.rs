@@ -28,6 +28,14 @@
 //! request over all passes and server starts (counted from the record: `work-supervised` acts).
 //! After that, or when it may not continue, one question per stall: a request of the coordinator
 //! (an agent's is dispatched; a person's is in what they carry, Needs You) or else the owner.
+//!
+//! Work somebody already went on with is not continued again (`succession`): when a later
+//! continuation took it over the pass records that it left it (`left`), and while one that may be
+//! doing it is still going it waits. When such a continuation ended and the record does not say
+//! whether it did this work, the pass asks rather than run the work twice. A pass first lapses the
+//! system's own earlier questions whose premise has ended; that closes no work and spends none of
+//! its acts.
+//!
 //! What it may not: decide scope, change a Workflow, grants or coordination, override an
 //! owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the window.
 
@@ -38,6 +46,7 @@ use mentis_record::write::Writer;
 use mentis_record::Flow;
 
 use crate::artifacts::{Act, R, Rec};
+use crate::succession::Succession;
 use crate::turns::act_at;
 
 pub const PASS_EVERY_S: f64 = 900.0;
@@ -86,6 +95,8 @@ pub struct Pass {
     /// Process-owned run starts whose runtime feed went stale. The caller cancels them only after
     /// the Activity / Needs You record above has committed.
     pub cancel: Vec<String>,
+    /// The system's own open questions closed because what they asked about is no longer so.
+    pub lapsed: usize,
 }
 
 /// What the front knows about one run this process still owns.
@@ -307,6 +318,43 @@ fn stall_of(
     Ok(None)
 }
 
+/// Lapse the system's own questions whose premise has ended (`succession::settle`), among the work
+/// it most recently asked about.
+fn settle(
+    writer: &Writer,
+    root: &std::path::Path,
+    now: f64,
+    new_id: &(dyn Fn(&str) -> String + Sync),
+) -> Result<usize, String> {
+    let said = |error: mentis_record::write::WriteError| {
+        format!("the supervision pass could not read its questions: {error}")
+    };
+    let asked = writer.run(crate::succession::asked_about).map_err(said)?;
+    let mut lapsed = 0;
+    for chunk in asked.chunks(CHUNK) {
+        let (chunk, root) = (chunk.to_vec(), root.to_path_buf());
+        // A few per piece of work at most: one per stall, suspension or ended contract.
+        let mut minted: Vec<String> = (0..CHUNK * 8).map(|_| new_id("opr")).collect();
+        lapsed += writer
+            .run(move |tx| {
+                let mut rec = Rec::new(tx, &root);
+                let mut done = 0;
+                for work in chunk {
+                    if minted.len() < CHUNK {
+                        break;
+                    }
+                    done += crate::succession::settle_readable(&mut rec, &work, now, &mut |_| {
+                        minted.pop().unwrap_or_default()
+                    })
+                    .map_err(stop)?;
+                }
+                Ok(done)
+            })
+            .map_err(said)?;
+    }
+    Ok(lapsed)
+}
+
 /// Inspect process-owned runs independently of the ordinary recent-request scan. The input is
 /// already bounded by this process's active-run registry; each lookup uses the record's unique id
 /// index (start, then its request). This is what prevents an old held run from escaping merely
@@ -423,6 +471,7 @@ pub fn pass(
     };
     out.enabled = true;
     out.read = ids.len().min(READ_MOST);
+    out.lapsed = settle(writer, root, now, new_id)?;
     let mut decided = 0usize;
     for chunk in held.chunks(CHUNK) {
         if decided >= ACT_MOST {
@@ -470,8 +519,9 @@ pub fn pass(
                     if acted_on(&mut rec, &request.id, stall.basis()).map_err(stop)? {
                         continue;
                     }
-                    decided += 1;
-                    act_on(&mut rec, &request, stall, now, &mut take, &mut part).map_err(stop)?;
+                    if act_on(&mut rec, &request, stall, now, &mut take, &mut part).map_err(stop)? {
+                        decided += 1;
+                    }
                 }
                 part.read = decided;
                 Ok(part)
@@ -535,6 +585,8 @@ fn acted_on(rec: &mut Rec<'_, '_>, request: &str, basis: &str) -> R<bool> {
         .any(|a| a.is(SUPERVISED) && says(a, "basis").as_deref() == Some(basis)))
 }
 
+/// Act on one stall. `false` when nothing was recorded: work that may be going on elsewhere is
+/// read again by the next pass.
 fn act_on(
     rec: &mut Rec<'_, '_>,
     request: &Act,
@@ -542,7 +594,15 @@ fn act_on(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
     out: &mut Pass,
-) -> R<()> {
+) -> R<bool> {
+    let acted_before = out.acted;
+    // The stall's own act: what continued the work counts only from there on.
+    let since = match &stall {
+        Stall::Abandoned(a) | Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a)
+        | Stall::NeedsAttention(a) => Some(a.seq),
+        // This process still holds the run: it is reported whoever else is working.
+        Stall::StaleRun(_) => None,
+    };
     let own = rec.children(&request.id)?;
     let supervised: Vec<&Act> = own.iter().filter(|a| a.is(SUPERVISED)).collect();
     let relaunched = supervised
@@ -613,8 +673,31 @@ fn act_on(
             (start.id.clone(), "its runtime emitted no event within the stale-run bound", None, true)
         }
     };
+    let succession = match since {
+        Some(since) => crate::succession::succession(rec, request, since, now)?,
+        None => Succession::None,
+    };
+    let elsewhere = match succession {
+        Succession::TakenOver(by) => {
+            record(
+                rec,
+                request,
+                now,
+                new_id,
+                "left",
+                &basis,
+                format!("liveness pass: {what}; not continued again, because the work was continued at {by}"),
+                vec![("continued_by", Py::str(&by))],
+            )?;
+            out.acted += 1;
+            return Ok(true);
+        }
+        Succession::Moving(_) => return Ok(out.acted > acted_before),
+        Succession::Unclear(by) => Some(by),
+        Succession::None => None,
+    };
     // A Work this server is draining for would only be held; the dispatch door decides that.
-    if !ask_now && relaunched < RELAUNCH_ATTEMPTS {
+    if !ask_now && elsewhere.is_none() && relaunched < RELAUNCH_ATTEMPTS {
         record(
             rec,
             request,
@@ -631,7 +714,7 @@ fn act_on(
             resumed_from,
             format!("liveness pass: continued because {what} ({basis})"),
         ));
-        return Ok(());
+        return Ok(true);
     }
     // Continuing is spent: somebody decides. The coordinator before the owner.
     let trunk = crate::dependency::trunk_of(rec, &request.id)?;
@@ -640,14 +723,23 @@ fn act_on(
         None => None,
     };
     let Some(to) = coordinator.or(crate::turns::owner(rec)?.filter(|o| !o.is_empty())) else {
-        return Ok(());
+        return Ok(out.acted > acted_before);
     };
-    let words = format!(
-        "{} has stopped moving: {what} ({basis}). It was continued {relaunched} time(s) by the \
-         liveness pass, which continues nothing more. Decide what happens next: continue it, \
-         change it, or stop it.",
-        request.id
-    );
+    let words = match &elsewhere {
+        Some(by) => format!(
+            "{} has stopped moving: {what} ({basis}). The work was continued since at {by}, which \
+             has ended without the record saying whether this part was done there, so the liveness \
+             pass did not run it again. Decide what happens next: continue it, or stop it if it \
+             is no longer needed.",
+            request.id
+        ),
+        None => format!(
+            "{} has stopped moving: {what} ({basis}). It was continued {relaunched} time(s) by the \
+             liveness pass, which continues nothing more. Decide what happens next: continue it, \
+             change it, or stop it.",
+            request.id
+        ),
+    };
     let asked = crate::dependency::ask_about(
         rec,
         now,
@@ -678,7 +770,7 @@ fn act_on(
     if let Some((request_id, true)) = asked {
         out.dispatch.push((request_id, format!("liveness question about {}", request.id)));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// `POST /api/supervision` `{enabled?, because}`: the owner turns supervision on or off

@@ -1388,6 +1388,21 @@ def continued_request(cv, replying_to, carrier) -> str | None:
     return None
 
 
+def handed_over_request(cv, replying_to) -> str | None:
+    """The request a replied-to post belongs to, when the reply continues none
+    by `continuation` or `continued_request`: a result put to another
+    Participant, or a post of work that granted nothing. Only the lineage
+    follows it, so the owner's earlier words stay told: no authority, runtime,
+    Workflow or activity comes with it. What the post answered comes before
+    what it asked for; a post that answered several names none of them."""
+    from mentis.conversation.threads import requests_of_post
+    requests = requests_of_post(cv, replying_to) if replying_to else []
+    answered = [r["expectation"] for r in requests if r["role"] == "answered"]
+    if answered:
+        return answered[0] if len(answered) == 1 else None
+    return requests[0]["expectation"] if requests else None
+
+
 #: What a dispatch spec says to choose explicitly no Persona. Absent or null
 #: is "nothing chosen" and is a different answer.
 NO_PERSONA = "none"
@@ -1511,6 +1526,7 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
     # reader see is what the request recorded (`addressed_persona`). Read
     # first, because whether this is review decides whether a default binds.
     from mentis.conversation.owner import _owner
+    from mentis.lineage import HANDED_OVER
     worn = addressed_persona(cv, spec, by_owner=body.get("author") == _owner(cv))
     continued = (plan.get("continues")
                  or continued_request(cv, body.get("replies_to"),
@@ -1521,6 +1537,8 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
     # the owner clearing it, and is respected.
     governed = spec.get("governed")
     governed_from = None
+    handed_over = (None if continued
+                   else handed_over_request(cv, body.get("replies_to")))
     if governed is None and continued:
         carried = carried_governed(cv, continued)
         if carried:
@@ -1656,6 +1674,12 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                              **({"continues_request": continued}
                                 if continued and continued != plan.get("continues")
                                 else {}),
+                             # HANDED OVER: nothing of this carrier's is
+                             # continued, and the post answered belongs to a
+                             # request. Its lineage is told, nothing else.
+                             **({"continues_request": handed_over,
+                                 "continues_as": HANDED_OVER}
+                                if handed_over else {}),
                              **({"activity": carried_activity,
                                  "activity_from": "continued"}
                                 if carried_activity else {}),

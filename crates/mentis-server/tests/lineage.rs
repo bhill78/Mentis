@@ -235,6 +235,10 @@ fn the_work_above_is_told_as_python_tells_it() {
     assert!(refusal.contains("opr-0000feedface") && refusal.contains(&id("doomed")));
     assert!(!refusal.contains(&id("rule")), "{refusal}");
     assert!(told["required_held"].1.is_none());
+    let over = above("handed_over");
+    assert!(told["handed_over"].1.is_none(), "{:?}", told["handed_over"].1);
+    assert!(over.contains("(entry; required; accessible: yes)") && over.contains("; required; accessible: no)"), "{over}");
+    assert!(over.contains("> Build the cache.\n> Do not touch the database."), "{over}");
 
     // And the run's admission carries both: the section where its situation is said, and the
     // refusal its hand-off records before anything is selected or sent.

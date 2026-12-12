@@ -450,6 +450,13 @@ pub(crate) fn pending_for_trash(
     Ok(w.detached.iter().any(|d| d.report.is_none() && now <= d.deadline))
 }
 
+/// Whether a question is still open with nobody working on it: no response, withdrawal or lapse,
+/// and no live run of it (`succession::settle`).
+pub(crate) fn still_asked(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+    let state = Reading::new(rec).state(id)?;
+    Ok(!state.present && state.live.is_empty())
+}
+
 /// Where one request stands, as far as running it again asks.
 pub(crate) struct Standing {
     pub(crate) met: bool,

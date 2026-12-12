@@ -372,6 +372,26 @@ pub(crate) fn continued_request(
 
 
 
+/// `posting.handed_over_request`: the request a replied-to post belongs to, when this reply
+/// continues none by [`plan`] or [`continued_request`] -- a result put to another Participant, or
+/// a post of work that granted nothing. The lineage follows it, so the owner's earlier words and
+/// what the work carried stay told; nothing else does: no authority, runtime, Workflow or activity
+/// comes with it. What the post answered comes before what it asked for; a post that answered
+/// several requests names none of them.
+pub(crate) fn handed_over_request(
+    rec: &mut Rec<'_, '_>,
+    replying_to: &str,
+) -> R<Option<String>> {
+    let requests = requests_of_post(rec, replying_to)?;
+    let mut answered = requests.iter().filter(|(_, recorded)| !recorded);
+    Ok(match (answered.next(), answered.next()) {
+        (Some((one, _)), None) => Some(one.clone()),
+        (Some(_), Some(_)) => None,
+        // Several recorded on one post are the same words put to several Participants.
+        (None, _) => requests.into_iter().next().map(|(request, _)| request),
+    })
+}
+
 /// `posting.carried_governed`: the Workflows the continued request names as governing it.
 /// Only a Workflow is carried (owner's scope item 6, 2026-10-29); a Discipline or other material
 /// named for the earlier request is not assumed for this one. Its step is carried with it (R4).

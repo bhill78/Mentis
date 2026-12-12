@@ -118,6 +118,11 @@ def seed(root):
         "required": [rule, "opr-0000feedface", doomed]})
     delete(cv, doomed, by=owner)
     cases["required_missing"] = needs
+    # The same put to somebody else by the owner (`continues_as`): told what was required, with
+    # whether it can be read, and not stopped by an assignment that was never its own.
+    over, _ = ask("Look at this.", of=tester, detail={
+        "continues_request": needs, "continues_as": lineage.HANDED_OVER})
+    cases["handed_over"] = over
     held, _ = delegate(trunk, lead, builder, "Has its contract.", detail={
         "references_more": [{"ref": rule, "kind": "entry"}], "required": [rule]})
     cases["required_held"] = held

@@ -1751,3 +1751,64 @@ fn a_linux_node_s_repository_is_recorded_as_that_node_names_it() {
         );
     }
 }
+
+/// U1 (2026-12-10), E7: a result put to ANOTHER Participant keeps the owner's earlier words. The
+/// new request's lineage follows the work the post belongs to, across two hand-overs, and nothing
+/// but what was said comes with it: no runtime, Workflow, activity or authority.
+#[test]
+fn a_reply_handed_to_another_participant_keeps_the_owners_earlier_words() {
+    let (base, ids) = seeded("handed-over");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let n = AtomicU64::new(0);
+    let ask = |to: &str, carrier: &str, op: &str| -> (String, String) {
+        let body = reply(&c1, &owner, to, json!([who(&s(carrier), json!({}))]), op);
+        let k = n.fetch_add(1, Ordering::Relaxed);
+        let minted: Vec<String> = (0..24).map(|i| format!("opr-{:012x}", 0xabc0_0000 + k * 100 + i)).collect();
+        let step = json!({"body": body, "at": T0 + k as f64, "ids": minted, "judge": {}});
+        let (answer, _) = rust_answer(&writer, &base, &step);
+        assert_eq!(answer["status"], 200, "{answer}");
+        (answer["dispatch"][0][0].as_str().unwrap().to_owned(),
+         answer["answer"]["post"].as_str().unwrap().to_owned())
+    };
+    let detail = |id: &str| -> Value {
+        let mut c = python();
+        c.arg("-c").arg(
+            "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\n\
+             row = c.execute('SELECT detail, caused_by FROM operational WHERE id = ?', (sys.argv[2],)).fetchone()\n\
+             grants = c.execute(\"SELECT count(*) FROM operational WHERE act = 'authority-granted' AND caused_by = ?\", (sys.argv[2],)).fetchone()\n\
+             print(json.dumps({'detail': json.loads(row[0] or '{}'), 'caused_by': row[1], 'grants': grants[0]}))",
+        ).arg(base.join("corpus.db")).arg(id);
+        serde_json::from_str(&ran(c)).unwrap()
+    };
+    let told = |id: &str| mentis_server::lineage::told_above(&writer, &base, id).unwrap().unwrap().0;
+
+    // @Coach's governed-by-nothing result, put to @Checker; then that post put to @Builder.
+    let (first, first_turn) = ask(&s("done_result"), "checker", "h1");
+    let got = detail(&first);
+    assert_eq!(got["detail"]["continues_request"], json!(s("done")), "{got}");
+    assert_eq!(got["detail"]["continues_as"], "handed-over");
+    assert_eq!(got["grants"], 0, "no authority travels: {got}");
+    assert!(got["caused_by"].is_null() && got["detail"].get("constraints").is_none(), "{got}");
+    assert!(told(&first).contains(&format!("The owner's request ({}):\n> please do done", s("done"))), "{}", told(&first));
+    let (second, _) = ask(&first_turn, "builder", "h2");
+    let above = told(&second);
+    let newer = above.find(&format!("The owner's request ({first}):\n> then h1")).unwrap_or_else(|| panic!("{above}"));
+    let earlier = above.find("> please do done").unwrap_or_else(|| panic!("{above}"));
+    assert!(newer < earlier, "newest owner words first: {above}");
+    // A governed result put to somebody else: the Workflow and its step stay with the carrier.
+    let (third, _) = ask(&s("governed_result"), "coach", "h3");
+    let got = detail(&third);
+    assert_eq!(got["detail"]["continues_request"], json!(s("governed")), "{got}");
+    for kept in ["governed", "activity", "constraints"] {
+        assert!(got["detail"].get(kept).is_none(), "{kept}: {got}");
+    }
+    // The same carrier's own result keeps what it always kept, and is no hand-over.
+    let (same, _) = ask(&s("done_result"), "coach", "h4");
+    let got = detail(&same);
+    assert_eq!(got["detail"]["constraints"]["runtime"], "codex", "{got}");
+    assert!(got["detail"].get("continues_as").is_none(), "{got}");
+    drop(writer);
+    task.join();
+}

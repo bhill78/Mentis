@@ -1888,6 +1888,15 @@ fn owe(
     {
         detail.push(("continues_request".into(), Py::str(continued)));
     }
+    // HANDED OVER: the reply continues nothing of this carrier's, and the post it answers belongs
+    // to a request. Its lineage is told (`reply::handed_over_request`); nothing else is carried.
+    if continued.is_none()
+        && let Some(to) = asked.replies_to.as_deref()
+        && let Some(from) = reply::handed_over_request(rec, to)?
+    {
+        detail.push(("continues_request".into(), Py::str(from)));
+        detail.push(("continues_as".into(), Py::str(crate::lineage::HANDED_OVER)));
+    }
     if let Some(activity) = &carried_activity {
         detail.push(("activity".into(), Py::str(activity)));
         detail.push(("activity_from".into(), Py::str("continued")));
