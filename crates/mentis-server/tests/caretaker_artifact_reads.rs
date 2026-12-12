@@ -352,7 +352,7 @@ async fn unavailable_evidence_and_external_corpus_and_operational_boundaries_sta
         )
         .await;
     assert!(ordinary.to_string().contains("at most"), "{ordinary}");
-    for op in ["open_conversation", "initiate_release", "submit_job"] {
+    for op in ["open_conversation", "initiate_release"] {
         for token in [&f.caretaker, &f.ordinary] {
             let (status, got) = f
                 .call(
@@ -363,6 +363,21 @@ async fn unavailable_evidence_and_external_corpus_and_operational_boundaries_sta
                 .await;
             assert_eq!(status, 403, "{op}: {got}");
         }
+    }
+    // Mechanical node execution is an ordinary use of carried Work; changing where the Work
+    // runs does not add another authority grant. Both runs therefore reach the write contract,
+    // while this deliberately incomplete request still cannot create a job.
+    for token in [&f.caretaker, &f.ordinary] {
+        let (status, got) = f
+            .call(
+                token,
+                "submit_job",
+                json!({"name":"unrelated", "conversation":f.ids["a"]}),
+            )
+            .await;
+        assert_eq!(status, 422, "submit_job: {got}");
+        assert_eq!(got["kind"], "UnsupportedShape", "submit_job: {got}");
+        assert_eq!(got["reason"], "a write with no op_key", "submit_job: {got}");
     }
     let foreign = f.root.join("another-brain");
     let got = f
